@@ -76,7 +76,7 @@ pub layer Order.Live: Order needs { golem.Api } {
 You need [Golem](https://golem.cloud) 1.6.5, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 16 or later with `wasm-ld`, and `curl`, on Linux. macOS should work as well, but nobody has tried it yet.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/vigoo/blood-golem/v0.1.0/sdk/golem-blood
+curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/v0.1.0/sdk/golem-blood
 sh golem-blood new my-shop && cd my-shop
 
 ./golem-blood doctor        # which tools are missing

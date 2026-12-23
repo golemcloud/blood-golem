@@ -1,7 +1,7 @@
 # @APP@
 
 A [Golem](https://golem.cloud) application in [Blood](https://blood-lang.org), with the
-[Blood SDK](https://github.com/vigoo/blood-golem).
+[Blood SDK](https://github.com/golemcloud/blood-golem).
 
 - `src/counter.blood` says what the agent offers, `src/live.blood` how it works, and
   `src/main.blood` puts the agents into a component.

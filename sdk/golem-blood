@@ -14,7 +14,7 @@
 set -eu
 
 # Where `new` gets the SDK. Both can be set from outside.
-SDK=${GOLEM_BLOOD_SDK:-https://github.com/vigoo/blood-golem.git}
+SDK=${GOLEM_BLOOD_SDK:-https://github.com/golemcloud/blood-golem.git}
 TAG=${GOLEM_BLOOD_TAG:-v0.1.0}
 
 say() { echo "golem-blood: $*" >&2; }
