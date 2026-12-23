@@ -169,3 +169,7 @@ blood run tools.snippets.main -- --check     # the code in this file and on the 
 ```
 
 [tests/README.md](tests/README.md) tells how to run every example on a real server. The bindings in `sdk/bindings` come from the Blood generator in a [fork of wit-bindgen](https://github.com/golemcloud/wit-bindgen). Do not edit them by hand.
+
+## License
+
+[Apache License 2.0](LICENSE).
