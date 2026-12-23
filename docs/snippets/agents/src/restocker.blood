@@ -1,0 +1,111 @@
+/// A recurring task: an agent that plans its own next call.
+namespace docs_agents;
+
+// snippet: restocker
+/// What a restocker remembers.
+@derive(std.Json)
+pub struct Watch {
+    pub sku: str,
+    /// Seconds between two checks.
+    pub every: u32,
+    pub checks: u64,
+    /// Checks in a row that could not reach the stock.
+    pub failures: u32,
+    pub running: bool,
+}
+
+/// Keeps the stock of one product filled: `Restocker("tea")`.
+@derive(golem.Agent)
+@golem.Agent(snapshot: "every 20")
+pub service Restocker {
+    fn new(sku: str) -> Watch
+
+    /// Starts checking every `seconds`.
+    fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError }
+
+    /// One check. It plans the next one before it ends.
+    fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError }
+
+    /// Stops after the check that is planned already.
+    fn stop(mut state: Watch)
+
+    /// How many checks there were.
+    fn checks(state: Watch) -> u64
+}
+// end: restocker
+
+/// Refills when fewer pieces are left.
+const LOW: u32 = 5
+
+/// The longest pause after failures, in seconds.
+const LONGEST_PAUSE: u32 = 3600
+
+// snippet: next-tick
+/// Plans the next `tick` of the restocker for `sku`, in `seconds`.
+fn plan_tick(sku: str, seconds: u32) needs { golem.Api } fails { golem.RemoteError } {
+    let me = Restocker.Client.new(sku)?
+    defer Restocker.Client.close(move me)
+
+    let when = std.time.Timestamp { ns: golem.now().ns + seconds.to_i64() * 1000000000 }
+    golem.Scheduled.close(me.tick_call().at(when)?)
+}
+
+/// The pause after `failures` failed checks in a row: twice as long after
+/// each one, up to an hour.
+fn pause(every: u32, failures: u32) -> u32 {
+    let seconds = every
+    for _ in 0..failures {
+        if seconds >= LONGEST_PAUSE / 2 { return LONGEST_PAUSE }
+        seconds = seconds * 2
+    }
+    seconds
+}
+// end: next-tick
+
+pub layer Restocker.Live: Restocker needs { golem.Api } {
+    fn new(sku: str) -> Watch { Watch { sku: sku.clone(), every: 60, checks: 0, failures: 0, running: false } }
+
+    fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError } {
+        if state.running { return }
+        state.every = seconds
+        state.running = true
+        plan_tick(state.sku, seconds)?
+    }
+
+    // snippet: tick
+    fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError } {
+        let (sku, running) = cx.with_state { mut w => (w.sku.clone(), w.running) }
+        if !running { return }
+
+        // The work. A failure to reach the stock counts, and makes the next pause longer.
+        let reached = try { refill_if_low(mut cx.io, sku)? } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.RemoteError.Denied(why) => fail golem.RemoteError.Denied(why),
+            _ => false,
+        }
+
+        let next = cx.with_state { mut w =>
+            w.checks = w.checks + 1
+            w.failures = if reached { 0 } else { w.failures + 1 }
+            pause(w.every, w.failures)
+        }
+
+        // Never drop this failure: without the next tick, the chain ends.
+        plan_tick(sku, next)?
+    }
+    // end: tick
+
+    fn stop(mut state: Watch) { state.running = false }
+
+    fn checks(state: Watch) -> u64 { state.checks }
+}
+
+/// Refills the stock when it runs low. Returns whether it reached the stock.
+fn refill_if_low(mut io: golem.Io, sku: str) -> bool needs { golem.Api } fails { golem.Cancelled, golem.RemoteError } {
+    let stock = Stock.Client.new(sku)?
+    defer Stock.Client.close(move stock)
+
+    let left = stock.count(mut io, 0)?
+    if left < LOW { let _ = stock.refill(mut io, 10)? }
+    true
+}
