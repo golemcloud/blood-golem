@@ -174,10 +174,11 @@ fn start_tests(g: Group) -> Running needs { Machine } fails { Wrong } {
 
 /// Blood has the last word: it also knows of tests that crashed, hung or did not compile.
 fn Run.results(mut run: Run, job: Job, g: Group) -> Vec<Verdict> needs { Machine } fails { Wrong } {
-    let choices = at(json(job.running.finish()?.out)?, ["choices"])?
+    let ended = job.running.finish()?
+    let choices = at(json(ended.out)?, ["choices"])?
     let out: Vec<Verdict> = []
     for i in 0..choices.len() {
-        let v = verdict_of(choices.at(i) ?? std.json.Value.Null)?
+        let v = verdict_of(choices.at(i) ?? std.json.Value.Null, ended.err)?
         match job.seen.find({ old => old.name == v.name }) {
             .Some(old) => {
                 v.ms = old.ms
@@ -195,12 +196,15 @@ fn Run.results(mut run: Run, job: Job, g: Group) -> Vec<Verdict> needs { Machine
     out
 }
 
-/// Reads how Blood tells about one test, and keeps all that the test has said.
-fn verdict_of(choice: std.json.Value) -> Verdict needs { Machine } fails { Wrong } {
+/// Reads how Blood tells about one test, and keeps all that the test has said. `errors` is what
+/// Blood itself has complained about.
+fn verdict_of(choice: std.json.Value, errors: str) -> Verdict needs { Machine } fails { Wrong } {
     let name = short_name(plain_text(at(choice, ["name"])?))
     let refusal = plain_text(at(choice, ["refusal"])?)
     if !refusal.is_empty() { return Verdict { how: "FAIL", name, why: refusal } }
 
+    // Blood sometimes ends before it has started all tests.
+    if (choice.get("observation") ?? std.json.Value.Null).is_null() { return Verdict { how: "FAIL", name, why: "Blood did not run it: ${short(errors, 1000)}" } }
     let seen = at(choice, ["observation"])?
     let log = "${plain_text(at(seen, ["detail"])?)}\n${plain_text(at(seen, ["stderr"])?)}"
     write_file(log_of(name), log)?
