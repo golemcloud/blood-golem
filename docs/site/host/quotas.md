@@ -67,7 +67,7 @@ The first three answer `{ ok: "the kettle boils water quickly" }`. The fourth an
 `enforcementAction` says what happens when there is not enough:
 
 - `reject`: `reserve` fails with `golem.QuotaExceeded`, whose `wait` tells when to try again, if Golem knows.
-- `throttle`: `reserve` waits until there is enough.
+- `throttle`: `reserve` waits until there is enough. It takes no `golem.Io`, so this wait holds up the whole agent: it cannot be raced against a timer or anything else, and a cancellation does not end it. Use `reject` when the agent must stay able to give up.
 - `terminate`: Golem stops the agent.
 
 The examples on this page use `Rate` with `reject`. `golem resource list` and `golem resource get model-tokens` show the definitions, and `golem resource update` changes one.

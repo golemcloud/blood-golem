@@ -146,6 +146,27 @@ golem agent invoke 'Ledger("acc-7")[a5ecaa44-3384-52f3-8153-cf4c2dd1437b]' balan
 
 It answers 0, because the copy set its balance to 0.
 
+## Waiting until the log is stored
+
+Golem writes the log as the agent runs, and stores it on its replicas a moment later. `golem.commit(replicas)` waits until everything so far is stored on that many replicas. Call it before the agent tells someone outside about a change, so that a crash of the executor cannot lose what the outside already saw:
+
+<!-- snippet: docs/snippets/host/src/ledger.blood#commit -->
+```blood
+fn deposit_safely(mut state: u64, cents: u64) -> u64 {
+    state = state + cents
+    std.Log.info("deposited ${cents}", [.Uint("balance", state)])
+    // Waits until the log so far is stored on one replica.
+    golem.commit(1)
+    state
+}
+```
+
+`golem agent invoke 'Ledger("acc-9")' deposit_safely 40` answers 40. On the local server the wait is too short to notice. A durable step with `commit: true` does the same for its result; see [Durability](../reliability/durability.md).
+
+## Raw entries
+
+A log processor plugin receives entries as Golem stores them, and `batch.read` turns them into the readable form that `golem.read_log` gives. For raw entries that a processor kept with `batch.take_raw()`, `golem.read_raw_entries(environment, agent, revision, entries) { number, entry => .. }` does the same; `entries` is a list of pairs of an entry's number and the entry. `revision` is the revision of the component that the agent ran when it wrote them. See [Log processors](../plugins/log-processors.md).
+
 ## Permissions
 
 The auditor has a card that allows it to read the logs of ledgers, and to revert and fork them. The auditor gets it from `golem.yaml`:

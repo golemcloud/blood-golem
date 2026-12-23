@@ -9,6 +9,11 @@ pub struct Declined { pub reason: str }
 /// The proof that the bank took the money.
 @derive(golem.Schema, std.Json, Eq, Show)
 pub struct Receipt { pub id: str, pub cents: u64 }
+
+/// The log of the agent does not fit its code any more. Somebody has to look at
+/// the payment by hand.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct CannotRecover { pub why: str }
 // end: types
 
 /// What a checkout remembers.
@@ -20,12 +25,12 @@ pub struct Basket { pub order: str, pub receipts: Vec<str>, pub notes: Vec<str> 
 pub service Checkout {
     fn new(order: str) -> Basket
 
-    /// Charges the card once, then waits `pause_seconds` before it answers.
+    /// Charges the card, then waits `pause_seconds` before it answers.
     fn pay(
         mut cx: golem.Cx<Basket>,
         cents: u64,
         pause_seconds: u64,
-    ) -> Receipt fails { golem.Cancelled, Declined }
+    ) -> Receipt fails { golem.Cancelled, Declined, CannotRecover }
 
     /// Waits for the courier, and writes down how the wait ended.
     fn hand_over(mut cx: golem.Cx<Basket>, wait_seconds: u64) -> str fails { golem.Cancelled }
@@ -38,32 +43,41 @@ pub service Checkout {
 }
 
 // snippet: charge
-/// Asks the bank for the money. A real agent would send an HTTP request here.
-fn charge(mut io: golem.Io, order: str, cents: u64) -> Result<Receipt, Declined>
+/// What the bank gets: the amount, and a key that the bank uses to recognize a
+/// payment that it has taken already.
+@derive(golem.Schema, Eq, Show)
+pub struct Charge { pub key: str, pub cents: u64 }
+
+/// Asks the bank for the money. A real agent would send an HTTP request here,
+/// with `charge.key` as its idempotency key.
+fn charge_card(mut io: golem.Io, order: str, charge: Charge) -> Result<Receipt, Declined>
     needs { golem.Api, std.Log }
     fails { golem.Cancelled }
 {
     golem.sleep(mut io, std.time.millis(20))?
-    if cents > 100000 { return .Err(Declined { reason: "over the limit" }) }
+    if charge.cents > 100000 { return .Err(Declined { reason: "over the limit" }) }
 
-    let id = "${order}-${golem.new_uuid()}"
-    std.Log.info("charged ${cents} cents", [.Str("receipt", id)])
-    .Ok(Receipt { id, cents })
+    let id = "${order}-${charge.key}"
+    std.Log.info("charged ${charge.cents} cents", [.Str("receipt", id)])
+    .Ok(Receipt { id, cents: charge.cents })
 }
 
-/// Charges once. After a crash the agent gets the recorded receipt, and the
-/// bank is not asked again.
+/// Charges the card. Once the step has ended, its receipt comes from the log,
+/// and the bank is not asked again. A crash before the end runs the step again,
+/// so the key is made outside of it: the second attempt sends the same key.
 fn pay_once(mut io: golem.Io, order: str, cents: u64) -> Receipt
     needs { golem.Api, std.Log }
-    fails { golem.Cancelled, Declined }
+    fails { golem.Cancelled, Declined, CannotRecover }
 {
+    let charge = Charge { key: std.text.show(golem.idempotency_key()), cents }
     let options = golem.DurableOptions { effect: .WriteRemote, commit: true }
 
-    let answer = golem.durable<u64, Result<Receipt, Declined>>(mut io, "charge", cents, options, { mut io =>
-        charge(mut io, order, cents)?
+    let answer = golem.durable<Charge, Result<Receipt, Declined>>(mut io, "charge", charge, options, { mut io =>
+        charge_card(mut io, order, charge)?
     }) catch {
-        // The log holds another step here: the code changed since it was written.
-        golem.BadValue { reason } => fail Declined { reason: "cannot recover: ${reason}" },
+        // The log holds another step here: the code changed since it was
+        // written. The bank may have the money already, so this is no `Declined`.
+        golem.BadValue { reason } => fail CannotRecover { why: reason.clone() },
         _ => ?,
     }
 
@@ -130,7 +144,7 @@ pub layer Checkout.Live: Checkout needs { golem.Api, std.Log } {
         mut cx: golem.Cx<Basket>,
         cents: u64,
         pause_seconds: u64,
-    ) -> Receipt fails { golem.Cancelled, Declined } {
+    ) -> Receipt fails { golem.Cancelled, Declined, CannotRecover } {
         let order = cx.with_state { mut s => s.order.clone() }
         let receipt = pay_once(mut cx.io, order, cents)?
 

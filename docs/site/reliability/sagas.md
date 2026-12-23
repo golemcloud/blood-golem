@@ -1,6 +1,6 @@
 # Sagas
 
-A saga runs work in steps and records how to take back each finished step. When a later step fails, `golem.saga` takes back the earlier ones, the newest first, so the work happens completely or not at all.
+A saga runs work in steps and records how to take back each one. When a later step fails, `golem.saga` takes back the earlier ones, the newest first. That brings the work back to where it started in most cases, but not in all: taking back can fail itself, and other agents see each step while the saga runs.
 
 ## A trip is a seat and a room, or neither
 
@@ -39,12 +39,14 @@ fn take_back(mut io: golem.Io, step: Undo) -> Result<(), str> needs { golem.Api 
 }
 ```
 
-The steps call `steps.done` right after each one has succeeded. An `.Err` ends the work:
+The planner chooses the code of each booking, records its undo with `steps.done`, and only then books. An `.Err` ends the work:
 
 <!-- snippet: docs/snippets/host/src/trip.blood#steps -->
 ```blood
-/// The steps of a trip. Each one calls `steps.done` with its undo as soon as
-/// it has succeeded. An `.Err` makes the saga take back what is done.
+/// The steps of a trip. The planner chooses the code of each booking, and calls
+/// `steps.done` with its undo before it books. So a booking whose answer got
+/// lost is taken back as well: cancelling a code that was never booked is fine.
+/// An `.Err` makes the saga take back what is recorded.
 fn trip_steps(
     mut io: golem.Io,
     mut steps: golem.Steps<Undo>,
@@ -54,20 +56,23 @@ fn trip_steps(
 ) -> Result<(str, str), str> needs { golem.Api } fails { golem.Cancelled } {
     let flights = Airline.Client.new(airline) catch { e => return .Err(std.text.show(e)) }
     defer Airline.Client.close(move flights)
-    let seat = flights.book(mut io, traveler) catch {
+    // Golem records the key, so it stays the same when the agent recovers.
+    let seat = "seat-${traveler}-${code_of(golem.idempotency_key())}"
+    steps.done(Undo.FreeSeat { airline: airline.clone(), code: seat.clone() })
+    flights.book(mut io, seat) catch {
         golem.Cancelled {} => fail golem.Cancelled {},
         e => return .Err(std.text.show(e)),
     }
-    steps.done(Undo.FreeSeat { airline: airline.clone(), code: seat.clone() })
 
     let hotel = Hotel.Client.new(city) catch { e => return .Err(std.text.show(e)) }
     defer Hotel.Client.close(move hotel)
-    let room = hotel.book(mut io, traveler) catch {
+    let room = "room-${traveler}-${code_of(golem.idempotency_key())}"
+    steps.done(Undo.FreeRoom { city: city.clone(), code: room.clone() })
+    hotel.book(mut io, room) catch {
         golem.Cancelled {} => fail golem.Cancelled {},
         Refused { why } => return .Err(why.clone()),
         e => return .Err(std.text.show(e)),
     }
-    steps.done(Undo.FreeRoom { city: city.clone(), code: room.clone() })
 
     .Ok((seat, room))
 }
@@ -98,28 +103,31 @@ fn book_trip(mut io: golem.Io, traveler: str, airline: str, city: str) -> Bookin
 Four travelers book a trip with the same airline and hotel:
 
 ```shell
-golem agent invoke 'TripPlanner("p1")' book '"tap"' '"lisbon"'
-golem agent invoke 'TripPlanner("p2")' book '"tap"' '"lisbon"'
-golem agent invoke 'TripPlanner("p3")' book '"tap"' '"lisbon"'
-golem agent invoke 'TripPlanner("p4")' book '"tap"' '"lisbon"'
-golem agent invoke 'Airline("tap")' seats
+golem agent invoke 'TripPlanner("ana")' book '"vueling"' '"faro"'
+golem agent invoke 'TripPlanner("ben")' book '"vueling"' '"faro"'
+golem agent invoke 'TripPlanner("cai")' book '"vueling"' '"faro"'
+golem agent invoke 'TripPlanner("dan")' book '"vueling"' '"faro"'
+golem agent invoke 'Airline("vueling")' seats
 ```
 
-The first three get `{ tag: "Booked", value: { seat: "seat-1-p1", room: "room-1-p1" } }` and so on. The fourth gets `{ tag: "Undone", value: "no room left" }`, and the airline lists only the three seats of the others.
+The first three get `{ tag: "Booked", value: { seat: "seat-ana-d574c93b", room: "room-ana-bc9cc90a" } }` and so on. The fourth gets `{ tag: "Undone", value: "no room left" }`, and the airline lists only the three seats of the others.
 
 ## How the steps are taken back
 
-- `work` gets `steps`, a `golem.Steps<U>`. Call `steps.done(undo)` as soon as a step has succeeded, with what `undo` needs to take it back.
-- When `work` answers `.Err(failure)`, the saga calls `undo` for each finished step, the last one first, and answers `.Err(.Undone(failure))`.
+- `work` gets `steps`, a `golem.Steps<U>`. Call `steps.done(undo)` with what `undo` needs to take a step back.
+- Call it before the step when you can, with an id that you chose, as the planner does with the codes. A call to another service can fail with an unknown outcome: the answer got lost, but the booking may have happened. A step that records its undo only after success leaves such a booking in place. Undo then has to accept an id that was never booked, as `cancel` does.
+- When `work` answers `.Err(failure)`, the saga calls `undo` for each recorded step, the last one first, and answers `.Err(.Undone(failure))`.
 - When `undo` answers `.Err`, the saga stops taking back and answers `.Err(.Stuck { failure, undo, left })`. `left` steps, that one and the earlier ones, are still in place.
 - When a failure leaves `work` with `?`, or the invocation is cancelled, the steps are taken back as well, and the failure then goes on to the caller. Only an answered `.Err` can tell that taking back got stuck.
 - Taking back runs inside a shield of 30 seconds, so a cancellation does not stop it halfway. See [Durability](./durability.md#cancellation-golem-cancelled-and-io-shield).
 
 Let `work` and `undo` answer their errors as `Result` values. A failure that leaves `undo` with `?` takes the place of the first one, and the earlier steps stay as they are.
 
-## A crash does not undo anything
+## Others see the steps, and a crash undoes nothing
 
-The agent is durable, so a crash in the middle of a saga is no failure. Golem brings the agent back to where it was, and the saga goes on with the next step. The steps that had finished are in the oplog and do not happen again.
+Each step is a real change at another agent or service, and others see it until it is taken back. While the fourth trip runs, its seat is booked, and another planner may find the flight full.
+
+The agent is durable, so a crash in the middle of a saga is no failure. Golem brings the agent back to where it was, and the saga goes on. The calls that had ended come from the oplog and do not happen again. The call that was running happens again, so it has to be safe to repeat: `book` with a code that is booked already changes nothing. The codes come from `golem.idempotency_key()`, which Golem records, so they are the same after a crash.
 
 A saga does not rewind time either: taking back a step is a new call, such as `cancel`, that shows up in the logs of both agents. Write the undo calls so that a second call does no harm, as `Airline.cancel` does for a code that is gone.
 
@@ -148,4 +156,4 @@ fn book_trip_until_done(mut io: golem.Io, traveler: str, airline: str, city: str
 }
 ```
 
-Without a retry rule of your own, Golem's rule `default` applies, and it allows three attempts in all. For the full hotel, `golem agent invoke 'TripPlanner("q")' book_until_done '"tap"' '"lisbon"'` answers `{ tag: "Undone", value: "gave up: no room left" }`, and the airline's log has three more `book` and three more `cancel` invocations. Between attempts the saga waits as long as the policy says; see [Retries](./retries.md).
+Without a retry rule of your own, Golem's rule `default` applies, and it allows three attempts in all. For the full hotel, `golem agent invoke 'TripPlanner("eva")' book_until_done '"vueling"' '"faro"'` answers `{ tag: "Undone", value: "gave up: no room left" }`, and the airline's log has three more `book` and three more `cancel` invocations. Between attempts the saga waits as long as the policy says; see [Retries](./retries.md).

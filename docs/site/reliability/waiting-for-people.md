@@ -127,7 +127,7 @@ golem agent invoke 'Manager("grace")' decide '"taxi-0412"' true
 
 ## Webhooks: an address that takes one POST
 
-A webhook is a promise with a URL. The first POST request to it completes the promise with its body. The agent needs an HTTP mount, and its type has to be part of an HTTP deployment in `golem.yaml`:
+A webhook is a promise with a URL. The first POST request to it completes the promise with its body. [Webhooks](../web/webhooks.md) shows a whole integration with an outside service; this section shows only the wait. The agent needs an HTTP mount, and its type has to be part of an HTTP deployment in `golem.yaml`:
 
 <!-- snippet: docs/snippets/host/src/approval.blood#webhook-service -->
 ```blood

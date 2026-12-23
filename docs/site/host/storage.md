@@ -112,7 +112,7 @@ A container also has `get` for a whole object, `has`, `info` with the size and t
 
 ## The cache
 
-The cache keeps values for a while, for every agent of the environment. `golem.cached` answers the value for a key, and runs its function only when the cache does not have it. Others who ask for the key in the meantime wait for that function instead of doing the same work:
+The cache keeps values for a while, for every agent of the environment. `golem.cached` answers the value for a key, and runs its function only when the cache does not have it. Other agents on the same executor that ask for the key in the meantime wait for that function instead of doing the same work. Golem keeps this claim on the key only in memory, so agents on another executor may run the function as well; the function must be safe to run twice:
 
 <!-- snippet: docs/snippets/host/src/catalog.blood#cache -->
 ```blood

@@ -1,6 +1,6 @@
 ---
 name: golem-wait-for-external-input-blood
-description: "Makes a Blood Golem agent wait for input from outside with golem.Promise, golem.PromiseId, golem.complete_json, deadlines with golem.Timer, and webhooks with golem.Webhook. Use when the user asks about promises, human approval, human-in-the-loop, waiting for an event, a callback URL, a webhook, or suspending an agent until data arrives, in a Blood Golem project."
+description: "Makes a Blood Golem agent wait for input from another agent or a person with golem.Promise, golem.PromiseId, golem.complete_json, and deadlines with golem.Timer. Use when the user asks about promises, human approval, human-in-the-loop, waiting for a decision or an event from another agent, or suspending an agent until data arrives, in a Blood Golem project. For a callback URL that an outside service POSTs to, use golem-add-webhook-blood."
 ---
 
 # Waiting for external input in Blood
@@ -12,8 +12,8 @@ A promise is a value that somebody else provides later. The waiting agent surviv
 Golem 1.6 runs the invocations of one agent strictly one after another. While a method waits for a promise, every other call to the same agent waits in the queue, reading calls too. So:
 
 - Never let a method wait for a promise that another method of the same agent completes. The agent waits forever, or until its deadline.
-- Never offer the promise id or a webhook URL through a method of the waiting agent. That call also waits in the queue.
-- What ends the wait comes from outside: another agent that calls `golem.complete_json`, a POST to a webhook, a stream, a timer, or Golem's API.
+- Never offer the promise id through a method of the waiting agent. That call also waits in the queue.
+- What ends the wait comes from outside: another agent that calls `golem.complete_json`, a stream, a timer, or Golem's API. For a POST from an outside service, load `golem-add-webhook-blood`.
 
 Hand the promise id to the one who completes it before waiting: as an argument of a `trigger` call to another agent, in an HTTP request, or in the log.
 
@@ -72,32 +72,6 @@ fn decide(mut state: Desk, expense: str, approved: bool) -> bool {
 - `promise.start()` gives a `golem.PromiseWait` for `io.any` next to a `golem.Timer.after(time)`. Close the wait before the promise; `defer` in that order does it.
 - `golem.complete(id, bytes)` and `golem.complete_json(id, value)` answer `false` when the promise was completed before. A promise whose waiter gave up at its deadline can still be completed, and nobody reads it.
 - `golem.read_json<T>(bytes)` fails with `golem.BadValue`.
-
-## Webhooks
-
-A `golem.Webhook` is a promise with a URL that takes one POST. The agent type needs `@golem.Agent(mount: "..")` and has to be in an `httpApi` deployment of `golem.yaml`:
-
-<!-- snippet: docs/snippets/host/src/approval.blood#webhook -->
-```blood
-fn wait_for_courier_post(mut io: golem.Io) -> Report
-    needs { golem.Api, std.Log }
-    fails { golem.Cancelled, Refused }
-{
-    let hook = golem.Webhook.new() catch {
-        golem.agent.host.WebhookError.PermissionDenied => fail Refused { why: "no webhooks allowed" },
-        golem.agent.host.WebhookError.InternalError(why) => fail Refused { why: why.clone() },
-    }
-    defer golem.Webhook.close(move hook)
-
-    // A real agent sends the address to the courier service. Here it goes to
-    // the log, which `golem agent invoke` and `golem agent stream` show.
-    std.Log.info("waiting for a POST", [.Str("url", hook.url())])
-
-    Report { body: std.text.from_utf8_lossy(hook.wait(mut io)?) }
-}
-```
-
-Golem answers the POST with 204, and `hook.wait` answers its body.
 
 ## Trying it
 
