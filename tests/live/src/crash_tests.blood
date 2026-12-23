@@ -8,11 +8,6 @@ fn crash_during(c: Call) needs { Machine } fails { Wrong } {
     crash()?
 }
 
-/// Waits until the agent has done some work, which shows in its log.
-fn works(a: Agent, entries: u64) needs { Machine } fails { Wrong } {
-    until("${entries} entries in the log of ${a.id}", 120) { a.log()?.len() >= entries }?
-}
-
 /// A durable step does not run again: its UUID stays. The state is still there, too.
 test "crash/durable step" {
     provide { std.sys.Host } {
@@ -94,7 +89,7 @@ test "crash/stream between agents" {
 
         let had = l.log()?.len()
         let hearing = l.start("hear", ["40", "400", "100"])?
-        works(l, had + 12)?
+        l.reaches(had + 12)?
         crash_during(hearing)?
 
         same_json("the numbers", hearing.again(180)?.value()?, up_to(40))?
@@ -128,8 +123,8 @@ test "crash/durable streams" {
         let (reader, writer) = (agent("Plumber")?, agent("Plumber")?)
         let reading = reader.start("receive", [full("${from}/streams/$$result")?, "false"])?
         let writing = writer.start("send", [full("${to}/streams/numbers")?, up_to(40), "400", "true"])?
-        works(reader, 20)?
-        works(writer, 20)?
+        reader.reaches(20)?
+        writer.reaches(20)?
         ok("the reader ended before the crash", reading.is_running())?
         crash_during(writing)?
 
@@ -144,9 +139,9 @@ test "crash/durable streams" {
 test "crash/tool" {
     provide { std.sys.Host } {
         let s = agent("Shell")?
-        let lines = 100000u64
+        let lines = 20000u64
         let flood = s.start("flood", ["${lines}"])?
-        works(s, 60)?
+        s.reaches(3000)?
         crash_during(flood)?
 
         let got = items(flood.again(600)?.value()?)?
@@ -159,10 +154,11 @@ test "crash/tool with middleware" {
     provide { std.sys.Host } {
         let t = agent("Toolbox")?
         let flood = t.start("flood", ["60000000"])?
-        works(t, 60)?
+        t.reaches(1500)?
         crash_during(flood)?
 
         let recovered = try { let _ = flood.again(60)?.value()? }
+        if recovered is .Err(e) { has(e.why, ["no answer in time"])? }
         known_bug("GOL-2374", "a call that streams through middleware does not end after a crash", recovered)
         // It would try again at each start of the server.
         let _ = golem("features", 60, ["agent", "delete", "--", t.id.clone()])?

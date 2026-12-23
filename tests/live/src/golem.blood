@@ -195,6 +195,17 @@ pub fn Agent.logs(a: Agent, words: str, times: u64) needs { Machine } fails { Wr
     }?
 }
 
+/// Waits until the log has an entry with this number. Unlike `log`, this does not read what
+/// follows, so it is quick also when the agent writes much.
+pub fn Agent.reaches(a: Agent, number: u64) needs { Machine } fails { Wrong } {
+    until("entry ${number} in the log of ${a.id}", 120) {
+        let look = begin_golem(a.app, 120, ["--format", "json", "agent", "oplog", "--from", "${number}", "--", a.id.clone()])?
+        until("an answer about the log", 120) { look.has_ended() || look.has_printed() }?
+        look.stop()
+        look.has_printed()
+    }?
+}
+
 /// Takes back the last invocations.
 pub fn Agent.revert(a: Agent, invocations: u64) needs { Machine } fails { Wrong } {
     let _ = golem_ok(a.app, 120, ["agent", "revert", "--number-of-invocations", "${invocations}", "--", a.id.clone()])?

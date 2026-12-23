@@ -90,6 +90,8 @@ pub fn start(cwd: str, limit: u64, args: [str], env: Vec<str>) -> Running needs 
 
 pub fn Running.has_ended(r: Running) -> bool needs { std.sys.Fs } { exists("${r.place}/code") }
 
+pub fn Running.has_printed(r: Running) -> bool needs { std.sys.Fs, std.sys.Stdio } { !(read_file("${r.place}/out") ?? "").is_empty() }
+
 /// Waits for the end.
 pub fn Running.finish(r: Running) -> Ended needs { Machine } fails { Wrong } {
     // The wrapper ends the program in time, so this waits for as long as it takes.
