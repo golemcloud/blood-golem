@@ -5,8 +5,8 @@
 namespace tools.refused;
 
 const CASES: str = "sdk/refused/cases.txt"
-/// Each case takes this place in the SDK for a moment.
-const PROBE: str = "sdk/src/tests/refused_probe_tests.blood"
+/// All cases are in this folder of the SDK while they are tried, each in a file of its own.
+const PLACE: str = "sdk/src/tests/refused_probe"
 
 /// Code that the compiler has to refuse.
 @derive(Eq, Show)
@@ -30,6 +30,21 @@ pub fn cases_of(text: str) -> Vec<Case> {
     cases
 }
 
+/// What the compiler says about one file. Each of its errors begins with a line such as
+/// `[load] rejected`, and names the file.
+pub fn errors_in(said: str, file: str) -> str {
+    let out = ""
+    let error = ""
+    for line in said.lines() {
+        if line.starts_with("[") {
+            if error.contains(file) { out = "$out$error" }
+            error = ""
+        }
+        error = "$error$line\n"
+    }
+    if error.contains(file) { "$out$error" } else { out }
+}
+
 /// What the compiler says about the SDK, and whether it takes it.
 fn check_sdk() -> (bool, str) needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command("blood")
@@ -38,17 +53,42 @@ fn check_sdk() -> (bool, str) needs { std.sys.Process } fails { std.sys.IoError 
     (run.status is .Code(0), "${run.stdout}${run.stderr}")
 }
 
-/// Tries each case, and returns how many the compiler does not refuse as it should.
+fn file_of(i: u64) -> str { "case_${i}.blood" }
+
+/// Tries the cases, and returns how many the compiler does not refuse as it should.
+///
+/// The compiler looks at all of them at once. But it stops after the first of its phases
+/// that finds errors, so the cases that it has refused make room for the others.
 fn try_all(cases: Vec<Case>) -> u64
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(PLACE)?
+    for i in 0..cases.len() {
+        std.sys.write_text("$PLACE/${file_of(i)}", "namespace golem.refused.case_${i};\n\n${cases[i].code}")?
+    }
+
+    let left = [i for i in 0..cases.len()]
     let wrong = 0
-    for case in cases {
-        std.sys.write_text(PROBE, "namespace golem.refused;\n\n${case.code}")?
-        let (taken, said) = check_sdk()?
-        if taken || !said.contains(case.message) {
-            wrong = wrong + 1
-            std.sys.Stdio.eprintln("not refused as expected: ${case.message}\n$said")
+    while !left.is_empty() {
+        let (_, said) = check_sdk()?
+        let later: Vec<u64> = []
+        for i in left {
+            let errors = errors_in(said, file_of(i))
+            if errors.is_empty() {
+                later.push(i)
+                continue
+            }
+            if !errors.contains(cases[i].message) {
+                wrong = wrong + 1
+                std.sys.Stdio.eprintln("not refused as expected: ${cases[i].message}\n$errors")
+            }
+            std.sys.Fs.remove("$PLACE/${file_of(i)}")?
         }
+
+        if later.len() == left.len() {
+            for i in later { std.sys.Stdio.eprintln("not refused: ${cases[i].message}") }
+            return wrong + later.len()
+        }
+        left = later
     }
     wrong
 }
@@ -64,7 +104,7 @@ pub fn main() -> u8
 
     let cases = cases_of(std.sys.Fs.read_text(CASES)?)
     let result = try try_all(cases)
-    std.sys.Fs.remove(PROBE)?
+    std.sys.Fs.remove_tree(PLACE)?
     let wrong = result?
     std.sys.Stdio.eprintln("${cases.len() - wrong} of ${cases.len()} refused")
     if wrong > 0 { 1 } else { 0 }

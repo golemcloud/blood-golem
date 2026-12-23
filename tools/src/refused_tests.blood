@@ -6,3 +6,11 @@ test "a case goes on until the next message, and text before the first is ignore
         Case { message: "c", code: "" }
     ]
 }
+
+test "an error belongs to the file it names, down to the next error" {
+    let said = "ok so far\n[load] bad\n --> case_1.blood:3\n[load] worse\n --> case_11.blood:3\n[type] bad again\n --> case_1.blood:9\n"
+
+    assert errors_in(said, "case_1.blood") == "[load] bad\n --> case_1.blood:3\n[type] bad again\n --> case_1.blood:9\n"
+    assert errors_in(said, "case_11.blood") == "[load] worse\n --> case_11.blood:3\n"
+    assert errors_in(said, "case_2.blood") == ""
+}
