@@ -1,2 +1,22 @@
-/// The code that the documentation quotes about: cli.
-namespace docs_cli;
+// snippet: main
+/// The entry point of the component. For another agent, add it to `needs` and `serve` of
+/// `App`, and its layer to the last `provide`.
+namespace docs_cli.main;
+
+/// Everything this component offers.
+layer App: golem.Component needs { golem.Api, docs_cli.Shelf } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        docs_cli.Shelf.serve(mut call)?
+    }
+}
+
+/// Golem enters the component here.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, docs_cli.Shelf.Live, App } {
+            golem.entry.dispatch(export, state, args)
+        }
+    }
+}
+// end: main
