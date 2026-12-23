@@ -4,6 +4,19 @@
 
 Write durable agents for [Golem](https://golem.cloud) in [Blood](https://blood-lang.org). An agent keeps its state and its place in the code through crashes and restarts, and the compiler checks what it may fail with, what it may wait for, and what it has to close.
 
+## What Golem does for your code
+
+Golem runs WebAssembly, on your machine with one binary, on your own servers, or on [Golem Cloud](https://golem.cloud/cloud/). An application has two building blocks. An **agent** is an object with methods, private memory and files of its own, and it keeps them between calls. A **tool** is a stateless command, and every call of it gets a fresh sandbox.
+
+- **[Durable execution](https://learn.golem.cloud/v1.6/concepts/durable-execution).** Golem records what an agent does with the outside world. After a crash it rebuilds the agent on another server, and the method goes on where it stopped, with its local variables, without repeating finished work. You write no checkpoints.
+- **[Scale to zero](https://learn.golem.cloud/v1.6/concepts/agent-lifecycle).** An agent that is idle, or waits weeks for an approval, is unloaded and uses no CPU and no memory, only storage. The next call or the awaited event brings it back.
+- **[A sandbox with permissions](https://learn.golem.cloud/v1.6/concepts/permissions).** Golem checks every connection, file, secret and call against the permission cards of the agent, whoever wrote the code. The default card is broad, so declare your own before you run code that you do not trust.
+- **Less infrastructure.** Calls to a busy agent wait in its queue, scheduled calls survive restarts, and [cached answers](https://learn.golem.cloud/v1.6/develop/read-only-methods) come back without waking the agent. Many applications then need no message broker, scheduler, worker pool or cache of their own.
+- **[Calls between agents](https://learn.golem.cloud/v1.6/concepts/communication) are typed and run exactly once,** also when the other agent is written in another language.
+- **A history you can read.** Every call and its result is in the log of the agent. You can search it, go back to an earlier point, or fork the agent from there.
+
+## An agent in Blood
+
 Here is an order that waits up to three days for its payment. This is all a caller needs to know:
 
 <!-- snippet: docs/snippets/readme/src/order.blood#agent -->

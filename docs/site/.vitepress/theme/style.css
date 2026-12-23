@@ -397,6 +397,16 @@
   margin: 0 0 40px;
 }
 
+/* The whole picture would fill the first screen of a desktop. This strip keeps
+   both logos and the face, and leaves room for the headline. */
+@media (min-width: 960px) {
+  .home .lede .banner {
+    aspect-ratio: 1200 / 340;
+    object-fit: cover;
+    object-position: 50% 12%;
+  }
+}
+
 .home .lede h1 {
   margin: 0;
   max-width: 18ch;

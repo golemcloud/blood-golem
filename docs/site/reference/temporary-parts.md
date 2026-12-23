@@ -1,6 +1,6 @@
 # What is temporary
 
-Blood is an early pre-alpha version, and Golem's own tools do not know it yet. So the SDK gets around a few gaps in ways that we do not want to keep. This page says what each workaround does, what it costs you, and what is going to replace it. None of them changes how you write an agent.
+Blood is an early pre-alpha version, and Golem's own tools do not know it yet. So the SDK gets around a few gaps in ways that we do not want to keep. This page says what each workaround does, what it costs you, and what is going to replace it. Most of them never show in the code you write, and the last two sections are about the ones that do.
 
 | Workaround | Why it exists | What replaces it |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Blood is an early pre-alpha version, and Golem's own tools do not know it yet. S
 
 ## The script golem-blood stands in for the Golem CLI
 
-For the official languages, `golem new` writes an application from a template, `golem build` knows how to compile it, and the CLI installs skills for coding agents. For Blood, `golem-blood` does all three. It lies in your application, so that everybody who checks it out can build it, and `golem.yaml` tells `golem build` to call it:
+For the official languages, `golem new` writes an application from a template, `golem build` knows how to compile it, and the CLI installs skills for coding agents. For Blood, `golem-blood` does all three. It is a file of your application, so that everybody who checks it out can build it, and `golem.yaml` tells `golem build` to call it:
 
 ```yaml
 componentTemplates:
