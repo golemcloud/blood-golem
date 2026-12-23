@@ -7,7 +7,7 @@ This page lists the versions that the SDK is built and tested with, the features
 | What | Version | Notes |
 | --- | --- | --- |
 | Blood | 0.0.19 | `blood --version` |
-| Golem | 1.6.6 | Server and CLI. The live tests ran on 1.6.5; 1.6.6 is a bug-fix release with the same WIT interfaces. `./golem-blood doctor` says `wrong` for a Golem that is not a 1.6. |
+| Golem | 1.6.6 | Server and CLI. The live tests ran on 1.6.5; 1.6.6 is a bug-fix release with the same WIT interfaces. `blood run .golem-blood.blood -- doctor` says `wrong` for a Golem that is not a 1.6. |
 | Clang and `wasm-ld` | Clang 16 or later | For the C part of the bindings. |
 | Binaryen | 134 | Downloaded by the build, or `WASM_OPT`, with `wasm-merge` in the same folder. |
 | wasm-tools | 1.248.0 | Downloaded by the build, or `WASM_TOOLS`. |

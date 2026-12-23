@@ -279,7 +279,7 @@ test "a counter adds, and refuses large steps" {
 ## Where to go next
 
 <ul class="roads">
-  <li><a href="./start/install.html">Install</a><span>Blood, Golem, Clang and the script <code>golem-blood</code>.</span></li>
+  <li><a href="./start/install.html">Install</a><span>Blood, Golem, Clang and the program <code>golem-blood</code>.</span></li>
   <li><a href="./start/first-app.html">A first application</a><span>From <code>golem-blood new</code> to a deployed counter.</span></li>
   <li><a href="./actors/define.html">Actors</a><span>Services, state, values, and calls between actors.</span></li>
   <li><a href="./reliability/durability.html">Reliability</a><span>Durable steps, sagas, retries, and waiting for people.</span></li>

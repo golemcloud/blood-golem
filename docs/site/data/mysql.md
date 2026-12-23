@@ -4,7 +4,7 @@
 
 ## Accounts with exact amounts
 
-After `./golem-blood add sql`:
+After `blood run .golem-blood.blood -- add sql`:
 
 <!-- snippet: docs/snippets/functions/ledger/src/ledger.blood#ledger -->
 ```blood

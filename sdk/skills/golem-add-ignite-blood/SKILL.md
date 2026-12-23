@@ -5,7 +5,7 @@ description: Connects a Blood Golem actor (agent) to Apache Ignite 2 with `golem
 
 # Apache Ignite from a Blood actor
 
-Run `./golem-blood add sql` next to the component's `package.blood`. It adds Blood's `sql` package and `golem.sql`, whose `IgniteDb(address)` layer implements `sql.Db` on Golem's Ignite 2 thin client. Code that asks for `sql.Db` (`sql"..."` queries, `@derive(sql.Row)`) runs unchanged inside the actor, including libraries written for Blood's `sql` package. The address has the form `ignite://host:10800`.
+Run `blood run .golem-blood.blood -- add sql` next to the component's `package.blood`. It adds Blood's `sql` package and `golem.sql`, whose `IgniteDb(address)` layer implements `sql.Db` on Golem's Ignite 2 thin client. Code that asks for `sql.Db` (`sql"..."` queries, `@derive(sql.Row)`) runs unchanged inside the actor, including libraries written for Blood's `sql` package. The address has the form `ignite://host:10800`.
 
 ## What a model gets wrong
 

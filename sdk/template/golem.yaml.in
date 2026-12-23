@@ -10,17 +10,17 @@ environments:
   cloud:
     server: cloud
 
-# How a Blood package becomes a component. `golem-blood` takes the rest from the SDK.
+# How a Blood package becomes a component. `.golem-blood.blood` takes the rest from the SDK.
 componentTemplates:
   blood:
     build:
-      - command: sh "{{ appRootDir }}/golem-blood" build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
+      - command: blood run "{{ appRootDir }}/.golem-blood.blood" -- build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
         sources: [src, package.blood, package.lock]
         targets: ["{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"]
     componentWasm: "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
   blood-log-processor:  # for a package with a `golem.LogProcessor`
     build:
-      - command: sh "{{ appRootDir }}/golem-blood" build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm" log-processor
+      - command: blood run "{{ appRootDir }}/.golem-blood.blood" -- build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm" log-processor
         sources: [src, package.blood, package.lock]
         targets: ["{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"]
     componentWasm: "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"

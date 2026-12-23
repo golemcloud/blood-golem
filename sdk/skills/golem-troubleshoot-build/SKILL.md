@@ -5,14 +5,14 @@ description: "Diagnoses failed builds and deployments of Blood Golem application
 
 # Troubleshooting Blood builds
 
-Lines that start with `sh |` come from `golem-blood build` (Blood, `clang`, `wasm-ld`, WebAssembly tools); `Failed to stage` and `Failed to deploy` come from the Golem server. `blood check` shows compiler errors faster, without Golem.
+Lines that start with `blood |` come from `golem-blood build` (Blood, `clang`, `wasm-ld`, WebAssembly tools); `Failed to stage` and `Failed to deploy` come from the Golem server. `blood check` shows compiler errors faster, without Golem.
 
 ## Tools
 
-`./golem-blood doctor` prints `ok`, `missing` or `wrong` for golem, blood, clang, wasm-ld and curl, and exits with 1 when one is missing or wrong (a Golem that is not a 1.6, or a Clang without WebAssembly such as Apple's).
+`blood run .golem-blood.blood -- doctor` prints `ok`, `missing` or `wrong` for golem, blood, clang, wasm-ld and curl, and exits with 1 when one is missing or wrong (a Golem that is not a 1.6, or a Clang without WebAssembly such as Apple's).
 
 - `could not start wasm-ld` with `hint: wasm-ld was not found`: install LLD, or set `BLOOD_WASM_LD`.
-- `golem-blood: line 30: blood: command not found`: Blood is not on the `PATH` of the shell that runs `golem`.
+- `Program 'blood' not found on PATH`: Blood is not on the `PATH` of the shell that runs `golem`.
 - `golem-blood: could not download https://github.com/WebAssembly/binaryen/...`: the first build downloads Binaryen and wasm-tools with `curl`. Set `WASM_OPT` and `WASM_TOOLS` to installed copies to skip that.
 
 ## Errors in the code

@@ -1,11 +1,11 @@
 ---
 name: golem-add-component
-description: "Adds a second Blood component to a Golem application with ./golem-blood component, or another actor (agent) to an existing component. Use when the user wants a new component, service, module or actor next to the existing ones, or wants to split an application into several components."
+description: "Adds a second Blood component to a Golem application with blood run .golem-blood.blood -- component, or another actor (agent) to an existing component. Use when the user wants a new component, service, module or actor next to the existing ones, or wants to split an application into several components."
 ---
 
 # Adding a component or an actor
 
-`golem new --template ...` has no Blood template; use the script that every Blood application has.
+`golem new --template ...` has no Blood template; use the program that every Blood application has.
 
 ## Another actor in the same component
 
@@ -42,12 +42,12 @@ A missing `needs` entry or layer fails `blood check`. A missing `serve` line com
 Components are separate WebAssembly files with their own package. Use one when parts must be deployed or updated apart, or need different packages.
 
 ```shell
-./golem-blood component billing billing
+blood run .golem-blood.blood -- component billing billing
 ```
 
-The first argument is the package and namespace name (small letters, digits and `_`), the second the folder. The script refuses other names and a folder that is not empty. It creates `billing/package.blood` with the same SDK release that `package.lock` of the first package names, and the template sources with an actor called `BillingCounter` on `/billing-counters/{name}`. The name differs from `Counter` on purpose: actor type names are unique in an environment, across components.
+The first argument is the package and namespace name (small letters, digits and `_`), the second the folder. The program refuses other names and a folder that is not empty. It creates `billing/package.blood` with the same SDK release that `package.lock` of the first package names, and the template sources with an actor called `BillingCounter` on `/billing-counters/{name}`. The name differs from `Counter` on purpose: actor type names are unique in an environment, across components.
 
-The script prints what to add to `golem.yaml`; it does not change the file:
+The program prints what to add to `golem.yaml`; it does not change the file:
 
 ```yaml
 components:

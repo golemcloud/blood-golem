@@ -3,7 +3,8 @@
 `golem-blood new` gives you an application with one working actor, a counter. This page runs it on a local Golem, calls it from the command line and over HTTP, and then replaces it with an actor of your own.
 
 ```shell
-curl -fsSL https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/golem-blood | sh -s new my-shop
+curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/.golem-blood.blood
+blood run .golem-blood.blood -- new my-shop
 cd my-shop
 blood test
 golem deploy --yes

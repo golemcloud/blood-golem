@@ -91,10 +91,10 @@ pub layer Order.Live: Order needs { golem.Api } {
 You need [Golem](https://golem.cloud) 1.6.6, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 16 or later with `wasm-ld`, and `curl`.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/v0.1.0/sdk/golem-blood
-sh golem-blood new my-shop && cd my-shop
+curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/.golem-blood.blood
+blood run .golem-blood.blood -- new my-shop && cd my-shop
 
-./golem-blood doctor        # which tools are missing
+blood run .golem-blood.blood -- doctor   # which tools are missing
 blood test                  # tests without a server
 golem server run &          # a local Golem
 golem deploy --yes
@@ -102,7 +102,7 @@ golem actor invoke 'Counter("first")' add 2
 curl http://my-shop.localhost:9006/counters/first/total
 ```
 
-The application has its own copy of the script `golem-blood`. It builds with the version of the SDK that `package.lock` names, adds components, databases and Blood's HTTP client, and moves to newer releases. It also installs skills for coding agents.
+The application has its own copy of the program `.golem-blood.blood`, which `blood run` starts. It builds with the version of the SDK that `package.lock` names, adds components, databases and Blood's HTTP client, and moves to newer releases. It also installs skills for coding agents.
 
 ## What Blood brings to actors
 
@@ -155,7 +155,7 @@ It is young, and so are the things below it: Blood is an early pre-alpha version
 
 | Folder | What it holds |
 | --- | --- |
-| `sdk` | The package `golem`, the script `golem-blood`, the template of a new application, and the skills |
+| `sdk` | The package `golem`, the program `.golem-blood.blood`, the template of a new application, and the skills |
 | `sdk-sql`, `sdk-http` | Golem behind Blood's own `sql.Db` and `http.Client` |
 | `examples` | Actors that use every feature. The live tests run them |
 | `docs` | The website, and the compiled code that it quotes |

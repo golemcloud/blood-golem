@@ -14,17 +14,24 @@ git init -q --bare "$1/sdk.git"
 git push -q "$1/sdk.git" main v0.1.0
 "#
 
-/// The next release has another last line in `golem-blood`.
+/// The next release has another last line in `.golem-blood.blood`.
 const PUBLISH_NEXT: str = r#"
 set -e
 cd "$1/sdk"
-echo '# the next release' >> sdk/golem-blood
+echo '// the next release' >> sdk/.golem-blood.blood
 git commit -qam 'the next release'
 git tag v0.1.1
 git push -q "$1/sdk.git" main v0.1.1
 "#
 
 fn inside(place: str, args: [str]) -> str needs { Machine } fails { Wrong } { run_ok(place, 1800, args, suite()?.outside_env())? }
+
+/// Runs the copy of `.golem-blood.blood` in the application.
+fn golem_blood(app: str, args: [str]) -> str needs { Machine } fails { Wrong } {
+    let all: Vec<str> = ["blood", "run", ".golem-blood.blood", "--"]
+    for a in args { all.push(a.clone()) }
+    inside(app, all)?
+}
 
 /// Publishes the SDK below `root`, and starts the application `my-shop` with it.
 fn new_application(root: str) -> str needs { Machine } fails { Wrong } {
@@ -33,7 +40,7 @@ fn new_application(root: str) -> str needs { Machine } fails { Wrong } {
     let env = suite()?.outside_env()
     env.push("GOLEM_BLOOD_SDK=file://${root}/sdk.git")
     let app = "${root}/my-shop"
-    let _ = run_ok(root, 1800, ["sh", "${root}/sdk/sdk/golem-blood", "new", app.clone()], env)?
+    let _ = run_ok(root, 1800, ["blood", "run", "${root}/sdk/sdk/.golem-blood.blood", "--", "new", app.clone()], env)?
     app
 }
 
@@ -87,9 +94,9 @@ const MORE_COMPONENTS: str = """
 
 /// Adds `billing` from the template, and `logs` with the processor of examples/watcher.
 fn more_components(app: str) needs { Machine } fails { Wrong } {
-    let advice = inside(app, ["./golem-blood", "component", "billing", "billing"])?
+    let advice = golem_blood(app, ["component", "billing", "billing"])?
     has(advice, ["  my-shop:billing:\n    dir: billing\n    templates: blood\n", "agents:\n  BillingCounter: {}\n"])?
-    let _ = inside(app, ["./golem-blood", "component", "logs", "logs"])?
+    let _ = golem_blood(app, ["component", "logs", "logs"])?
     let _ = inside(".", ["sh", "-c", r#"rm "$1"/* && cp examples/watcher/src/* "$1""#, "sh", "${app}/logs/src"])?
     edit("${app}/logs/package.blood", "name: \"logs\"", "name: \"watcher\"")?
 
@@ -106,15 +113,15 @@ fn more_components(app: str) needs { Machine } fails { Wrong } {
 /// `update` moves all three packages, the script and the skills.
 fn next_release(root: str, app: str) needs { Machine } fails { Wrong } {
     let _ = inside(".", ["sh", "-c", PUBLISH_NEXT, "sh", root.clone()])?
-    let _ = inside(app, ["./golem-blood", "update", "v0.1.1"])?
+    let _ = golem_blood(app, ["update", "v0.1.1"])?
     for part in ["", "/billing", "/logs"] {
         ok("the package in .${part} asks for another release", read_file("${app}${part}/package.blood")?.contains("tag: \"v0.1.1\""))?
         let lock = read_file("${app}${part}/package.lock")?
         ok("the lock of .${part} is for another release", lock.contains("refs/tags/v0.1.1") && !lock.contains("refs/tags/v0.1.0"))?
     }
-    ok("golem-blood is the old one", read_file("${app}/golem-blood")?.ends_with("# the next release\n"))?
+    ok("golem-blood is the old one", read_file("${app}/.golem-blood.blood")?.ends_with("// the next release\n"))?
 
-    let found = inside(app, ["./golem-blood", "doctor"])?
+    let found = golem_blood(app, ["doctor"])?
     for name in ["golem", "blood", "clang", "wasm-ld", "curl"] { has(found, ["ok       ${name}: "])? }
     let _ = golem_ok(app, 1800, ["deploy"])?
 }
@@ -128,18 +135,18 @@ test "application/more packages" {
         let root = place.path().clone()
         let app = new_application(root)?
         for name in ["sql", "http"] {
-            let _ = inside(app, ["./golem-blood", "add", name.clone()])?
+            let _ = golem_blood(app, ["add", name.clone()])?
             has(read_file("${app}/package.blood")?, ["name: \"golem.${name}\""])?
             let _ = inside(app, ["blood", "check"])?
         }
 
         let before = "${read_file("${app}/package.blood")?}${read_file("${app}/package.lock")?}"
-        let refused = run(app, 1800, ["./golem-blood", "update", "v9.9.9"], suite()?.outside_env())?
+        let refused = run(app, 1800, ["blood", "run", ".golem-blood.blood", "--", "update", "v9.9.9"], suite()?.outside_env())?
         ok("an update to a release that does not exist fails", refused.code != 0)?
         same("the files after it", "${read_file("${app}/package.blood")?}${read_file("${app}/package.lock")?}", before)?
 
         let _ = inside(".", ["sh", "-c", PUBLISH_NEXT, "sh", root.clone()])?
-        let _ = inside(app, ["./golem-blood", "update", "v0.1.1"])?
+        let _ = golem_blood(app, ["update", "v0.1.1"])?
         ok("all three packages of the SDK ask for the next release", !read_file("${app}/package.blood")?.contains("tag: \"v0.1.0\""))?
         let _ = inside(app, ["blood", "check"])?
     }

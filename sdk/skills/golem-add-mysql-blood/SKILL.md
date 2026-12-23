@@ -5,7 +5,7 @@ description: Connects a Blood Golem actor (agent) to MySQL with `golem.sql.Mysql
 
 # MySQL from a Blood actor
 
-Run `./golem-blood add sql` next to the component's `package.blood`. It adds Blood's `sql` package and `golem.sql`, whose `MysqlDb(address)` layer implements `sql.Db` on Golem's own MySQL client. Code that asks for `sql.Db` (`sql"..."` queries, `sql.tx`, `@derive(sql.Row)`) runs unchanged inside the actor, including libraries written for Blood's `sql` package. The address has the form `mysql://user:secret@host:3306/database`.
+Run `blood run .golem-blood.blood -- add sql` next to the component's `package.blood`. It adds Blood's `sql` package and `golem.sql`, whose `MysqlDb(address)` layer implements `sql.Db` on Golem's own MySQL client. Code that asks for `sql.Db` (`sql"..."` queries, `sql.tx`, `@derive(sql.Row)`) runs unchanged inside the actor, including libraries written for Blood's `sql` package. The address has the form `mysql://user:secret@host:3306/database`.
 
 ## What a model gets wrong
 

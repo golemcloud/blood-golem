@@ -4,14 +4,14 @@
 
 ## A build has four steps
 
-`golem build` runs `./golem-blood build`, which runs the script `build-component.sh` of the SDK version in `package.lock`:
+`golem build` runs `blood run .golem-blood.blood -- build`, which runs the script `build-component.sh` of the SDK version in `package.lock`:
 
 1. `blood build --target wasm32-unknown-unknown --emit cdylib` compiles the package, the SDK and its C runtime into one core WebAssembly module.
 2. `wasm-merge` adds a small stand-in module for the imports that only the other kind of component has. A component with actors never imports the interface of log processors, and a log processor never imports the one of actors.
 3. `wasm-opt --asyncify -O2` rewrites the module so that a waiting invocation can step aside. The [section on waiting](#a-waiting-call-unwinds-the-blood-stack) explains why.
 4. `wasm-tools component embed` adds the WIT world of the SDK, and `wasm-tools component new` wraps the module into a component.
 
-The script downloads Binaryen 134 (for `wasm-merge` and `wasm-opt`) and wasm-tools 1.248.0 once, checks their SHA-256 sums, and keeps them in `~/.cache/golem-blood`. Set `WASM_OPT` or `WASM_TOOLS` to use your own; `wasm-merge` must be in the same folder as `wasm-opt`. `./golem-blood doctor` lists the tools that you install yourself: Golem, Blood, Clang, `wasm-ld` and `curl`.
+The script downloads Binaryen 134 (for `wasm-merge` and `wasm-opt`) and wasm-tools 1.248.0 once, checks their SHA-256 sums, and keeps them in `~/.cache/golem-blood`. Set `WASM_OPT` or `WASM_TOOLS` to use your own; `wasm-merge` must be in the same folder as `wasm-opt`. `blood run .golem-blood.blood -- doctor` lists the tools that you install yourself: Golem, Blood, Clang, `wasm-ld` and `curl`.
 
 ::: tip
 `BLOOD_FLAGS=--symbols golem build` keeps the names of functions in the component, so that a trap shows a readable stack trace.

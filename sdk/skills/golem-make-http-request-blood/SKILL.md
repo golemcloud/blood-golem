@@ -1,6 +1,6 @@
 ---
 name: golem-make-http-request-blood
-description: Sends HTTP requests from a Blood Golem actor (agent) to other servers, either with the SDK's `golem.HttpRequest` or with Blood's own `http.Client` through the package `golem.http` (`./golem-blood add http`), which lets third-party Blood libraries run unchanged. Covers GET and POST with JSON, headers and tokens, status codes, timeouts, several requests at once, reading large bodies in parts, streamed uploads, deadlines, repeated requests after a crash, and errors. Use when an actor calls a REST API, fetches a page, posts JSON, or uses a Blood library that needs `http.Client`.
+description: Sends HTTP requests from a Blood Golem actor (agent) to other servers, either with the SDK's `golem.HttpRequest` or with Blood's own `http.Client` through the package `golem.http` (`blood run .golem-blood.blood -- add http`), which lets third-party Blood libraries run unchanged. Covers GET and POST with JSON, headers and tokens, status codes, timeouts, several requests at once, reading large bodies in parts, streamed uploads, deadlines, repeated requests after a crash, and errors. Use when an actor calls a REST API, fetches a page, posts JSON, or uses a Blood library that needs `http.Client`.
 ---
 
 # HTTP requests from an actor
@@ -167,7 +167,7 @@ fn upload(mut cx: golem.Cx<u32>, url: str, lines: Vec<str>) -> str fails { golem
 Add the package next to `package.blood`:
 
 ```shell
-./golem-blood add http
+blood run .golem-blood.blood -- add http
 ```
 
 It adds `golem.http`, Blood's `http`, and the grants that Blood asks for. Then provide the layer in `dispatch` in `main.blood`, after `golem.Machine`:

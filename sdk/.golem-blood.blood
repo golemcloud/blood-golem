@@ -1,0 +1,599 @@
+// Golem applications in Blood. Each application keeps a copy of this program next to its
+// golem.yaml, so that everybody who checks it out can build it. `USAGE` below lists what it
+// does; everything else comes from the version of the SDK that `package.lock` names.
+//
+// The name starts with a dot so that `blood check` and `blood test` leave it out: they compile
+// every other .blood file below a package.blood.
+
+const USAGE: str = r#"Golem applications in Blood. Each application keeps a copy of this program, so that everybody
+who checks it out can build it. Start it with `blood run .golem-blood.blood -- COMMAND`:
+
+  new DIR             start an application
+  component NAME DIR  add a component to it
+  add sql|http        add the package for databases, or for Blood's HTTP client
+  doctor              say which tools are missing
+  skills              install the coding agent skills of the SDK, or renew them
+  update TAG          move to another release of the SDK
+  build DIR OUT [log-processor]   what `golem build` runs
+
+Everything else comes from the version of the SDK that `package.lock` names.
+"#
+
+/// The name of this file, in the SDK and in each application.
+const SELF: str = ".golem-blood.blood"
+
+const PACKAGE: str = r#"Package {
+    name: "@NAME@"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi { symbols: ["blood_dispatch"] }
+}
+"#
+
+// Blood wants the root package to allow what `http` does. On Golem it does none of it.
+const GRANTS: str = r#"    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+"#
+
+const NEXT: str = r#"
+  cd @DIR@
+  blood test              # without Golem
+  golem server run &      # a local Golem
+  golem deploy --yes
+  golem actor invoke 'Counter("first")' add 2
+"#
+
+bundle Os = { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+
+/// Ends the program with this message. An empty one says nothing: the tool that failed has.
+struct Stop { why: str }
+
+/// Where the SDK comes from: a Git repository and a tag in it.
+struct Sdk { url: str, tag: str }
+
+/// What a failed command takes back: `new` and `component` the folder that they made, or what
+/// is in it if it was there before, and `update` the files that it changes.
+struct Undo { made: str, existed: bool, kept: Vec<(str, Option<str>)> }
+
+fn main() -> u8 {
+    provide { std.sys.Host } {
+        // On Ctrl-C this program goes on: the one that it runs ends, so that this one fails and
+        // takes back its work instead of leaving it half done.
+        let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch { _ => return 1 }
+        defer std.sys.Signals.close(move signals) catch { _ => () }
+        let undo = Undo { made: "", existed: false, kept: [] }
+        let code = try { golem_blood(std.os.args(), mut undo)? } catch {
+            Stop { why } => {
+                if !why.is_empty() { say(why) }
+                1
+            },
+            std.sys.IoError { kind, path } => {
+                say("${std.text.show(kind)}: $path")
+                1
+            },
+            std.sys.Nonzero { .. } => 1,
+        }
+        if code != 0 { take_back(undo) }
+        code
+    }
+}
+
+fn golem_blood(all: Vec<str>, mut undo: Undo) -> u8 needs { Os } fails { Stop, std.sys.IoError, std.sys.Nonzero } {
+    let command = all.get_cloned(0) ?? "help"
+    let args = if all.is_empty() { all.clone() } else { all.slice(1, all.len()) }
+
+    // Where `new` gets the SDK. Both can be set from outside.
+    let source = Sdk {
+        url: std.sys.Env.var("GOLEM_BLOOD_SDK") ?? "https://github.com/golemcloud/blood-golem.git"
+        tag: std.sys.Env.var("GOLEM_BLOOD_TAG") ?? "v0.1.0"
+    }
+
+    match command {
+        "new" => {
+            if args.len() != 1 { fail Stop { why: "usage: golem-blood new DIR" } }
+            if std.sys.which("blood", .BinaryOnly).is_none() { fail Stop { why: "Blood is missing: https://github.com/anomalyco/blood#get-started" } }
+            let dir = args[0].clone()
+            if std.sys.Fs.exists("$dir/golem.yaml")? { fail Stop { why: "$dir already has a golem.yaml" } }
+            let app = basename(dir)
+            let name = lower(app).replace("-", "_")
+            let sdk = component(source, name, dir, "Counter", mut undo)?
+            for file in ["golem.yaml", "AGENTS.md", "gitignore"] {
+                write("$dir/$file", read("$sdk/template/$file.in")?.replace("@NAME@", name).replace("@APP@", app))?
+            }
+            std.sys.Fs.rename("$dir/gitignore", "$dir/.gitignore")?
+            copy("$sdk/$SELF", "$dir/$SELF")?
+            skills(sdk, dir)?
+            say("created $dir. Next:")
+            std.sys.Stdio.eprintln(NEXT.replace("@DIR@", dir))
+        },
+
+        "component" => {
+            if args.len() != 2 { fail Stop { why: "usage: golem-blood component NAME DIR" } }
+            if !std.sys.Fs.exists("golem.yaml")? { fail Stop { why: "run this next to golem.yaml" } }
+            let package = sdk_package()?
+            if !package.is_empty() { use_locked_sdk(package, mut source)? }
+            let actor = "${pascal(args[0])}Counter"
+            let _ = component(source, args[0], args[1], actor, mut undo)?
+            say("created ${args[1]}. Add this to golem.yaml:")
+            let app = ""
+            for line in read("golem.yaml")?.lines() {
+                if line.starts_with("app:") {
+                    app = line[4..line.len()].trim_start()
+                    break
+                }
+            }
+            out("\ncomponents:\n  $app:${args[0]}:\n    dir: ${args[1]}\n    templates: blood\n\nagents:\n  $actor: {}\n\n")?
+        },
+
+        "add" => {
+            if !std.sys.Fs.exists("package.blood")? { fail Stop { why: "run this next to package.blood" } }
+            use_locked_sdk(".", mut source)?
+            let what = args.get_cloned(0) ?? ""
+            match what {
+                "sql" => {
+                    let _ = run(".", ["blood", "pkg", "add", "sql", "--caps", "Clock"])?
+                    add_sdk(source, ".", "golem.sql", "sdk-sql", "Clock")?
+                },
+                "http" => {
+                    let text = read("package.blood")?
+                    if !text.contains("grants:") {
+                        // The grants go in front of the last `}`.
+                        let last = text.rfind("}") ?? fail Stop { why: "package.blood has no closing }" }
+                        let before = std.text.trim_end(text[0..last])
+                        let after = std.text.trim_end(text[last..text.len()])
+                        write("package.blood", "$before\n$GRANTS$after\n")?
+                    }
+                    let caps = "Clock,Fs,Net,Process,Random,Scheduler"
+                    let _ = run(".", ["blood", "pkg", "add", "http", "--caps", caps.clone()])?
+                    add_sdk(source, ".", "golem.http", "sdk-http", caps)?
+                },
+                _ => fail Stop { why: "usage: golem-blood add sql|http" },
+            }
+            say("added golem.$what")
+        },
+
+        "update" => {
+            if args.len() != 1 { fail Stop { why: "usage: golem-blood update TAG" } }
+            if !std.sys.Fs.exists("golem.yaml")? { fail Stop { why: "run this next to golem.yaml" } }
+            let tag = args[0].clone()
+            let all = packages()?
+            for package in all {
+                keep("$package/package.blood", mut undo)?
+                let lock = lock_of(package)?
+                keep(if lock.is_empty() { "$package/package.lock" } else { lock }, mut undo)?
+            }
+
+            let moved: u64 = 0
+            for package in all {
+                let text = read("$package/package.blood")?
+                if !names(text, "golem", false) { continue }
+                write("$package/package.blood", with_tag(text, tag))?
+                let _ = run(package, ["blood", "pkg", "lock"]) catch { _ => fail Stop { why: "could not move $package to $tag; the files are as they were" } }
+                if !locked_at(package, tag)? { fail Stop { why: "$package does not get the SDK from a Git tag; the files are as they were" } }
+                moved = moved + 1
+            }
+            if moved == 0 { fail Stop { why: "no package below ${std.sys.Fs.resolve(".")?} uses the SDK" } }
+
+            let sdk = app_sdk()?
+            skills(sdk, ".")?
+            copy("$sdk/$SELF", SELF) catch { _ => fail Stop { why: "could not replace $SELF" } }
+            say("now at $tag")
+        },
+
+        "skills" => skills(app_sdk()?, ".")?,
+
+        "build" => {
+            if args.len() < 2 { fail Stop { why: "usage: golem-blood build DIR OUT [log-processor]" } }
+            let sdk = sdk_of(args[0])?
+            let build = std.sys.command("sh")
+            std.sys.arg(mut build, "$sdk/build-component.sh")
+            for a in args { std.sys.arg(mut build, a) }
+            build.stdout = .Inherit
+            build.stderr = .Inherit
+            return code_of(std.sys.Process.run_status(build)?.status)
+        },
+
+        "doctor" => {
+            let missing: u8 = 0
+            // What each tool is for, and what its version has to contain.
+            let tools: Vec<(str, str, str)> = [
+                ("golem", "https://golem.cloud, 1.6.6 or a later 1.6", " 1.6."),
+                ("blood", "https://github.com/anomalyco/blood#get-started", ""),
+                ("clang", "Clang 16 or later that compiles for WebAssembly, from your package manager (on macOS: brew install llvm)", ""),
+                ("wasm-ld", "part of LLD, from your package manager (on macOS: brew install lld)", ""),
+                ("curl", "from your package manager", ""),
+            ]
+            for (name, why, wanted) in tools {
+                let found = version_of(name)
+                // Apple's Clang cannot compile for WebAssembly.
+                if name == "clang" && !compiles_wasm() { found = "" }
+                if found.is_empty() {
+                    out("missing  $name: $why\n")?
+                    missing = 1
+                } else if !found.contains(wanted) {
+                    out("wrong    $name: $found, but needs $why\n")?
+                    missing = 1
+                } else {
+                    out("ok       $name: $found\n")?
+                }
+            }
+            return missing
+        },
+
+        "help" | "-h" | "--help" => out(USAGE)?,
+
+        _ => {
+            std.sys.Stdio.eprintln(std.text.trim_end(USAGE))
+            fail Stop { why: "there is no command $command" }
+        },
+    }
+    0
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("golem-blood: $line") }
+
+fn out(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(std.bytes.of_str(text))? }
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) }
+
+/// Writes a file that others may read, through a link if it is one. `std.sys.write_text` makes
+/// new files private, and would put a file in the place of a link.
+fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+/// Runs a program in `cwd`, and returns what it prints. What it says on stderr goes to ours.
+fn run(cwd: str, args: [str]) -> str needs { Os } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut command, args[i]) }
+    command.cwd = cwd.clone()
+    command.stderr = .Inherit
+    std.sys.Process.run(command)?.stdout
+}
+
+fn code_of(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        _ => 1,
+    }
+}
+
+/// The first line of `PROGRAM --version`, or nothing if there is no such program.
+fn version_of(program: str) -> str needs { Os } {
+    let command = std.sys.command(program)
+    std.sys.arg(mut command, "--version")
+    command.stderr = .Null
+    let output = std.sys.Process.run_status(command) catch { _ => return "" }
+    output.stdout.lines().get_cloned(0) ?? ""
+}
+
+fn compiles_wasm() -> bool needs { Os } {
+    let _ = run(".", ["clang", "--target=wasm32-unknown-unknown", "-c", "-x", "c", "/dev/null", "-o", "/dev/null"]) catch { _ => return false }
+    true
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(path) catch { _ => return false }
+    stat.kind is .Dir
+}
+
+/// The files of Blood's packages cannot be written, but the copies have to be.
+fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions { mode: .Default })?
+}
+
+fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        if entry.kind is .Dir { copy_tree("$from/${entry.name}", "$to/${entry.name}")? }
+        else { copy("$from/${entry.name}", "$to/${entry.name}")? }
+    }
+}
+
+/// Keeps what is in the file at `path` now, so that `take_back` can put it back.
+fn keep(path: str, mut undo: Undo) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let old: Option<str> = if std.sys.Fs.exists(path)? { .Some(read(path)?) } else { .None }
+    undo.kept.push((path.clone(), old))
+}
+
+fn take_back(undo: Undo) needs { std.sys.Fs } {
+    if !undo.made.is_empty() {
+        if undo.existed {
+            let entries = std.sys.Fs.list(undo.made) catch { _ => [] }
+            for entry in entries { std.sys.Fs.remove_tree("${undo.made}/${entry.name}") catch { _ => () } }
+        } else {
+            std.sys.Fs.remove_tree(undo.made) catch { _ => () }
+        }
+    }
+    for (path, old) in undo.kept {
+        match old {
+            .Some(text) => write(path, text) catch { _ => () },
+            .None => std.sys.Fs.remove_tree(path) catch { _ => () },
+        }
+    }
+}
+
+/// The text between `start` and the next `end`, or nothing.
+fn between(text: str, start: str, end: str) -> str {
+    let from = (text.find(start) ?? return "") + start.len()
+    let to = text.find_from(end, from) ?? return ""
+    text[from..to].clone()
+}
+
+/// Whether `text` has a `name:` with this value, or one that starts with it.
+fn names(text: str, value: str, exact: bool) -> bool {
+    let at: u64 = 0
+    while true {
+        let found = text.find_from("name:", at) ?? return false
+        at = found + 5
+        while at < text.len() && text.byte(at) == ' ' { at = at + 1 }
+        let quoted = "\"$value"
+        if text[at..text.len()].starts_with(if exact { "$quoted\"" } else { quoted }) { return true }
+    }
+    false
+}
+
+fn basename(path: str) -> str {
+    let trimmed = path.clone()
+    while trimmed.len() > 1 && trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
+    let slash = trimmed.rfind("/") ?? return trimmed
+    trimmed[slash + 1..trimmed.len()].clone()
+}
+
+fn lower(text: str) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        bytes.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// my_shop to MyShop.
+fn pascal(name: str) -> str {
+    let bytes: Vec<u8> = []
+    let first = true
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '_' {
+            first = true
+        } else {
+            bytes.push(if first && b >= 'a' && b <= 'z' { b - 32 } else { b })
+            first = false
+        }
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// MyShop to my-shop.
+fn kebab(name: str) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let before = if i > 0 { name.byte(i - 1) } else { 0 }
+        if b >= 'A' && b <= 'Z' && ((before >= 'a' && before <= 'z') || (before >= '0' && before <= '9')) { bytes.push('-') }
+        bytes.push(b)
+    }
+    lower(std.text.from_utf8_lossy(bytes))
+}
+
+/// Gives each `Dep { .. }` of golem, golem.sql and golem.http the tag `tag`, also when Blood
+/// has written all deps on one line, or one over several. A `rev:` or `branch:` becomes it.
+fn with_tag(text: str, tag: str) -> str {
+    let changed = ""
+    let at: u64 = 0
+    while true {
+        let start = text.find_from("Dep", at) ?? break
+        let open = start + 3
+        while open < text.len() && (text.byte(open) == ' ' || text.byte(open) == '\t' || text.byte(open) == '\n') { open = open + 1 }
+        if open >= text.len() || text.byte(open) != '{' {
+            changed.push(text[at..start + 3].clone())
+            at = start + 3
+            continue
+        }
+        let end = closing(text, open)
+        let dep = text[start..end].clone()
+        changed.push(text[at..start].clone())
+        let sdk = names(dep, "golem", true) || names(dep, "golem.sql", true) || names(dep, "golem.http", true)
+        changed.push(if sdk { retagged(dep, tag) } else { dep })
+        at = end
+    }
+    changed.push(text[at..text.len()].clone())
+    changed
+}
+
+/// Where the `{` at `open` ends, after its `}`.
+fn closing(text: str, open: u64) -> u64 {
+    let depth: u64 = 0
+    let i = open
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '"' {
+            i = text.find_from("\"", i + 1) ?? text.len()
+        } else if c == '{' {
+            depth = depth + 1
+        } else if c == '}' {
+            depth = depth - 1
+            if depth == 0 { return i + 1 }
+        }
+        i = i + 1
+    }
+    text.len()
+}
+
+/// The first `tag:`, `branch:` or `rev:` of a dependency becomes `tag: "TAG"`.
+fn retagged(dep: str, tag: str) -> str {
+    let first = dep.len()
+    let key = ""
+    for k in ["tag: \"", "branch: \"", "rev: \""] {
+        let found = dep.find(k) ?? continue
+        if found < first {
+            first = found
+            key = k.clone()
+        }
+    }
+    if key.is_empty() { return dep.clone() }
+    let end = dep.find_from("\"", first + key.len()) ?? return dep.clone()
+    "${dep[0..first]}tag: \"$tag\"${dep[end + 1..dep.len()]}"
+}
+
+/// Whether the lock of the package in `dir` has golem, golem.sql and golem.http only at `tag`.
+fn locked_at(dir: str, tag: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = lock_of(dir)?
+    if lock.is_empty() { return false }
+    let sdk = false
+    let found = false
+    for line in read(lock)?.lines() {
+        if names(line, "golem", true) || names(line, "golem.sql", true) || names(line, "golem.http", true) {
+            sdk = true
+        } else if line.contains("name: \"") {
+            sdk = false
+        } else if sdk && line.contains("ref: \"") {
+            if !line.contains("ref: \"refs/tags/$tag\"") { return false }
+            found = true
+        }
+    }
+    found
+}
+
+/// The folders of the packages below the application, apart from those that Blood fetched,
+/// and those in Golem's own folder.
+fn packages() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    look(".", mut found)?
+    found.sort()
+    [std.path.parent(file) ?? "." for file in found]
+}
+
+fn look(dir: str, mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind is .Dir {
+            if entry.name != ".blood" && path != "./golem-temp" { look(path, mut found)? }
+        } else if entry.name == "package.blood" {
+            found.push(path)
+        }
+    }
+}
+
+/// The first package that uses the SDK, for the commands that need one, or nothing.
+fn sdk_package() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for package in packages()? {
+        if names(read("$package/package.blood")?, "golem", true) { return package.clone() }
+    }
+    ""
+}
+
+/// The SDK of the application.
+fn app_sdk() -> str needs { Os } fails { Stop, std.sys.IoError, std.sys.Nonzero } {
+    let package = sdk_package()?
+    if package.is_empty() { fail Stop { why: "no package below ${std.sys.Fs.resolve(".")?} uses the SDK" } }
+    sdk_of(package)?
+}
+
+/// The folder of the SDK that the package in `dir` uses. Blood keeps the packages next to the
+/// workspace, which can be above the package.
+fn sdk_of(dir: str) -> str needs { Os } fails { Stop, std.sys.IoError, std.sys.Nonzero } {
+    if !std.sys.Fs.exists(std.path.join(dir, "package.blood"))? { fail Stop { why: "there is no package.blood in $dir" } }
+    let _ = run(dir, ["blood", "pkg", "fetch"])?
+    let info = run(dir, ["blood", "pkg", "info", "golem", "--json"]) catch { _ => "" }
+    let cached = between(info, "\"cache_path\":\"", "\"")
+    if cached.is_empty() { fail Stop { why: "the package in $dir does not depend on the SDK from Git" } }
+    if cached.starts_with("/") { return cached }
+    let place = std.sys.Fs.resolve(dir)?
+    while !is_dir(std.path.join(place, cached)) {
+        if place == "/" { fail Stop { why: "Blood has not fetched the SDK" } }
+        place = std.path.parent(place) ?? "/"
+    }
+    std.path.join(place, cached)
+}
+
+/// The package.lock of the package in `dir`: its own, or the one of its workspace above, or
+/// nothing.
+fn lock_of(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let place = std.sys.Fs.resolve(dir)?
+    while !std.sys.Fs.exists(std.path.join(place, "package.lock"))? {
+        if place == "/" { return "" }
+        place = std.path.parent(place) ?? "/"
+    }
+    std.path.join(place, "package.lock")
+}
+
+/// Takes the source and the release of the SDK that the package in `dir` is locked to.
+fn use_locked_sdk(dir: str, mut source: Sdk) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = lock_of(dir)?
+    if path.is_empty() { return }
+    let lock = read(path)?
+    let start = lock.find("name: \"golem\"") ?? return
+    let end = lock.find_from("hash:", start) ?? lock.len()
+    let locked = lock[start..end].clone()
+    let url = between(locked, "url: \"", "\"")
+    let tag = between(locked, "ref: \"refs/tags/", "\"")
+    if !url.is_empty() { source.url = url }
+    if !tag.is_empty() { source.tag = tag }
+}
+
+fn add_sdk(source: Sdk, dir: str, name: str, path: str, caps: str) needs { Os } fails { std.sys.IoError, std.sys.Nonzero } {
+    let args: Vec<str> = ["blood", "pkg", "add", source.url.clone(), "--tag", source.tag.clone(), "--name", name.clone(), "--path", path.clone(), "--allow-ffi"]
+    if !caps.is_empty() {
+        args.push("--caps")
+        args.push(caps.clone())
+    }
+    let _ = run(dir, args)?
+}
+
+/// Copies the template for one component, with its names filled in, and returns the folder
+/// of the SDK. The actor is called `actor`, since an application cannot have two actors with
+/// the same name.
+fn component(source: Sdk, name: str, dir: str, actor: str, mut undo: Undo) -> str needs { Os } fails { Stop, std.sys.IoError, std.sys.Nonzero } {
+    let good = !name.is_empty() && name.byte(0) >= 'a' && name.byte(0) <= 'z'
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') { good = false }
+    }
+    if !good { fail Stop { why: "a name has small letters, digits and _, but not: $name" } }
+    let existed = std.sys.Fs.exists(dir)?
+    if existed && (!is_dir(dir) || !std.sys.Fs.list(dir)?.is_empty()) { fail Stop { why: "$dir is not empty" } }
+
+    std.sys.Fs.make_dir_all(dir)?
+    undo.made = dir.clone()
+    undo.existed = existed
+    write("$dir/package.blood", PACKAGE.replace("@NAME@", name))?
+    add_sdk(source, dir, "golem", "sdk", "") catch { _ => fail Stop { why: "could not get the SDK ${source.tag} from ${source.url}" } }
+
+    let sdk = sdk_of(dir)?
+    std.sys.Fs.make_dir_all("$dir/src")?
+    for entry in std.sys.Fs.list("$sdk/template/src")? {
+        let text = read("$sdk/template/src/${entry.name}")?.replace("@NAME@", name).replace("@ACTOR@", actor).replace("@PATH@", "${kebab(actor)}s")
+        write("$dir/src/${std.text.strip_suffix(entry.name, ".in") ?? entry.name.clone()}", text)?
+    }
+    sdk
+}
+
+/// Copies the skills of the SDK into the application in `root`. Files of the user in the
+/// folder of a skill stay.
+fn skills(sdk: str, root: str) needs { Os } fails { Stop, std.sys.IoError } {
+    if !is_dir("$sdk/skills") { fail Stop { why: "the SDK in $sdk has no skills" } }
+    for entry in std.sys.Fs.list("$sdk/skills")? {
+        if !(entry.kind is .Dir) { continue }
+        let to = "$root/.agents/skills/${entry.name}"
+        copy_tree("$sdk/skills/${entry.name}", to) catch { _ => fail Stop { why: "could not write $to" } }
+    }
+    // Claude Code looks somewhere else for the same skills.
+    let link = "$root/.claude/skills"
+    if std.sys.Fs.exists(link)? {
+        let target = std.sys.Fs.read_link(link) catch { _ => "" }
+        if target != "../.agents/skills" { say("$link is not a link to ../.agents/skills, so Claude Code does not see the skills") }
+    } else {
+        try {
+            std.sys.Fs.make_dir_all("$root/.claude")?
+            std.sys.Fs.symlink("../.agents/skills", link)?
+        } catch {
+            std.sys.IoError { .. } => fail Stop { why: "could not link $link" },
+        }
+    }
+}

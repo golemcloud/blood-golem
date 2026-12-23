@@ -5,7 +5,7 @@ description: Connects a Blood Golem actor (agent) to PostgreSQL with `golem.sql.
 
 # PostgreSQL from a Blood actor
 
-Run `./golem-blood add sql` next to the component's `package.blood`. It adds Blood's `sql` package and `golem.sql`, whose `PostgresDb(address)` layer implements `sql.Db` on Golem's own Postgres client. Code that asks for `sql.Db` (`sql"..."` queries, `sql.tx`, `sql.migrate`, `@derive(sql.Table)`) runs unchanged inside the actor, including libraries written for Blood's `sql` package. Do not use `sql.pg`: it needs sockets, which Golem does not give actors.
+Run `blood run .golem-blood.blood -- add sql` next to the component's `package.blood`. It adds Blood's `sql` package and `golem.sql`, whose `PostgresDb(address)` layer implements `sql.Db` on Golem's own Postgres client. Code that asks for `sql.Db` (`sql"..."` queries, `sql.tx`, `sql.migrate`, `@derive(sql.Table)`) runs unchanged inside the actor, including libraries written for Blood's `sql` package. Do not use `sql.pg`: it needs sockets, which Golem does not give actors.
 
 ## What a model gets wrong
 

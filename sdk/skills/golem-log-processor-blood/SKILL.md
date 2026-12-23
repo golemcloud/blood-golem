@@ -104,7 +104,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 ## A component of its own
 
 ```shell
-./golem-blood component activity activity
+blood run .golem-blood.blood -- component activity activity
 ```
 
 This copies the actor template into `activity/`. Replace its `src/` with the two files above, and add the component to `golem.yaml` with the other template (leave out the actor that the command suggests):

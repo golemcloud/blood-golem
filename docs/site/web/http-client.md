@@ -98,7 +98,7 @@ $ golem actor invoke 'PriceCheck("shop")' item '"http://127.0.0.1:1/item"'
 | For | code that you write for Golem | Blood libraries that know nothing of Golem |
 | Waits | through `golem.Io`, next to timers, streams and other requests | blocking the whole actor |
 | Can be cancelled | yes, with `golem.Cancelled` | no |
-| Package | the SDK | `./golem-blood add http` |
+| Package | the SDK | `blood run .golem-blood.blood -- add http` |
 
 Use `golem.HttpRequest` unless a library asks for `http.Client`.
 
@@ -270,7 +270,7 @@ Three requests to a server that takes three seconds for each answer come back af
 The package `golem.http` puts Blood's `http.Client` on top of Golem's requests, so that a Blood library that asks for `http.Client` runs in an actor without a change. Add it next to `package.blood` of the component:
 
 ```shell
-./golem-blood add http
+blood run .golem-blood.blood -- add http
 ```
 
 This adds the packages `golem.http` and `http`, and the grants that `http` asks for in `package.blood`. Provide `golem.http.Live` in `main.blood`, after `golem.Machine`:

@@ -4,7 +4,7 @@
 
 ## Sessions in Ignite
 
-After `./golem-blood add sql`:
+After `blood run .golem-blood.blood -- add sql`:
 
 <!-- snippet: docs/snippets/functions/sessions/src/sessions.blood#sessions -->
 ```blood

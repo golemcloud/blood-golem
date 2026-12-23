@@ -4,7 +4,7 @@
 
 ## A library in Postgres
 
-After `./golem-blood add sql`:
+After `blood run .golem-blood.blood -- add sql`:
 
 <!-- snippet: docs/snippets/functions/library/src/library.blood#library -->
 ```blood

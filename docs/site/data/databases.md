@@ -5,7 +5,7 @@ An actor can use PostgreSQL, MySQL and Apache Ignite through Golem, which record
 ## Add the packages
 
 ```shell
-./golem-blood add sql
+blood run .golem-blood.blood -- add sql
 ```
 
 Run it next to the component's `package.blood`. It adds two dependencies: Blood's `sql` package, with queries, transactions, migrations and `@derive(sql.Row)`, and `golem.sql`, with a layer for each database:

@@ -1,6 +1,6 @@
 ---
 name: golem-add-blood-package
-description: "Adds a Blood package (library, dependency) to a Blood Golem component with blood pkg add or ./golem-blood add sql|http, and tells which packages work inside Golem. Use when the user asks to add a library or dependency, use one of Blood's packages such as csv, semver, decimal or yaml, talk to a database, or make HTTP requests with Blood's client."
+description: "Adds a Blood package (library, dependency) to a Blood Golem component with blood pkg add or blood run .golem-blood.blood -- add sql|http, and tells which packages work inside Golem. Use when the user asks to add a library or dependency, use one of Blood's packages such as csv, semver, decimal or yaml, talk to a database, or make HTTP requests with Blood's client."
 ---
 
 # Adding a Blood package
@@ -25,8 +25,8 @@ A component is WebAssembly, and its host is Golem, not an operating system.
 ## Packages the SDK brings
 
 ```shell
-./golem-blood add sql      # golem.sql: Postgres, MySQL and Ignite through Golem
-./golem-blood add http     # golem.http: Blood's `http` client, carried by Golem
+blood run .golem-blood.blood -- add sql      # golem.sql: Postgres, MySQL and Ignite through Golem
+blood run .golem-blood.blood -- add http     # golem.http: Blood's `http` client, carried by Golem
 ```
 
 Both add Blood's package (`sql` or `http`) and the matching SDK package from the same SDK release as `golem`. `add http` also writes the `grants` that Blood's `http` needs into `package.blood`. Load the Blood skills for databases and HTTP requests to use them.
@@ -34,7 +34,7 @@ Both add Blood's package (`sql` or `http`) and the matching SDK package from the
 ## Gotchas
 
 - Blood's `regex` package cannot be used with this SDK: every build fails with `external package 'regex' collides with item 'golem.param.regex'`. Remove it with `blood pkg remove regex`.
-- After `./golem-blood add http`, `blood pkg add schedule --caps Clock` fails with `exceeds its package.blood edge`: `http` reaches `schedule` already through the grants that `add http` wrote.
+- After `blood run .golem-blood.blood -- add http`, `blood pkg add schedule --caps Clock` fails with `exceeds its package.blood edge`: `http` reaches `schedule` already through the grants that `add http` wrote.
 - A package must not be in `deps` and `test_deps` at once. Test-only packages, such as `verify`, go to `blood pkg add NAME --test`.
-- `./golem-blood update TAG` moves `golem`, `golem.sql` and `golem.http` together; do not change their tags by hand.
+- `blood run .golem-blood.blood -- update TAG` moves `golem`, `golem.sql` and `golem.http` together; do not change their tags by hand.
 - Other packages of a Git repository: `blood pkg add github:owner/repo@v1.0.0`, with `--path` for a folder in it.

@@ -109,10 +109,10 @@ Golem may run several instances of the processor at the same time, also for the 
 
 ## A component of its own
 
-In an application, `./golem-blood component` adds a package for it:
+In an application, `blood run .golem-blood.blood -- component` adds a package for it:
 
 ```shell
-./golem-blood component activity activity
+blood run .golem-blood.blood -- component activity activity
 ```
 
 It copies the actor template. Replace the files in `activity/src` with the processor, and add the component with the template `blood-log-processor` instead of `blood`. Leave out the actor that the command suggests:

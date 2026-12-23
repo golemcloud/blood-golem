@@ -2,16 +2,17 @@
 
 This page lists the errors you meet when you build, test and deploy a Blood application, each with the message you see and the fix. Every message here comes from a real run with Blood 0.0.19 and Golem 1.6.5.
 
-Find the failing step first. Lines that start with `sh |` come from `golem-blood build`, which runs Blood, `clang`, `wasm-ld` and the WebAssembly tools. Messages with `Failed to stage` or `Failed to deploy` come from the Golem server. `blood check` shows compiler errors alone, faster and without Golem.
+Find the failing step first. Lines that start with `blood |` come from `golem-blood build`, which runs Blood, `clang`, `wasm-ld` and the WebAssembly tools. Messages with `Failed to stage` or `Failed to deploy` come from the Golem server. `blood check` shows compiler errors alone, faster and without Golem.
 
 ## Missing tools stop the build
 
-`./golem-blood doctor` prints `ok`, `missing` or `wrong` for `golem`, `blood`, `clang`, `wasm-ld` and `curl`, and exits with 1 when a tool is missing or wrong. A Clang without WebAssembly, such as the one of Apple, counts as missing. Run it first when a build fails before it compiles anything.
+`blood run .golem-blood.blood -- doctor` prints `ok`, `missing` or `wrong` for `golem`, `blood`, `clang`, `wasm-ld` and `curl`, and exits with 1 when a tool is missing or wrong. A Clang without WebAssembly, such as the one of Apple, counts as missing. Run it first when a build fails before it compiles anything.
 
 | Message | Fix |
 |---|---|
 | `could not start wasm-ld` with `hint: wasm-ld was not found` | Install LLD, or set `BLOOD_WASM_LD` to its path. |
-| `golem-blood: line 30: blood: command not found` | Put Blood on the `PATH` of the shell that runs `golem`. |
+| `Program 'blood' not found on PATH` | Put Blood on the `PATH` of the shell that runs `golem`. |
+| `blood: ./package.blood: ...` before anything else | `blood run .golem-blood.blood` reads the `package.blood` of its folder first. Repair that file. |
 | `golem-blood: could not download https://github.com/WebAssembly/binaryen/...` | The first build downloads Binaryen and wasm-tools with `curl`. Fix the network, or set `WASM_OPT` and `WASM_TOOLS` to installed copies. |
 
 ## Every actor needs three lines in main.blood
@@ -117,8 +118,8 @@ An unknown field in `golem.yaml` stops every command with ``unknown field `colou
 |---|---|
 | `Worker already exists` | `golem actor new` for an actor ID that exists. Calls create actors on their own; `actor new` is only needed for an actor without calls. |
 | `Plugin desk-watcher/1 is not available in this environment` | The plugin is registered but not granted to the environment. |
-| `golem-blood: a name has small letters, digits and _, but not: Bad-Name` | `./golem-blood component` takes names like `billing`. |
-| `../other-desk already has a golem.yaml` | `golem-blood new` makes only new applications; use `./golem-blood component` inside an existing one. |
+| `golem-blood: a name has small letters, digits and _, but not: Bad-Name` | `blood run .golem-blood.blood -- component` takes names like `billing`. |
+| `../other-desk already has a golem.yaml` | `golem-blood new` makes only new applications; use `blood run .golem-blood.blood -- component` inside an existing one. |
 
 ## Stale builds
 

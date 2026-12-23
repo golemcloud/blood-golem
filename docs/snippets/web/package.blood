@@ -2,7 +2,7 @@ Package {
     name: "docs_web"
     deps: [
         Dep { name: "golem", source: .Path { path: "../../../sdk" }, allow_ffi: true }
-        // What `./golem-blood add http` adds, here from this repository.
+        // What `blood run .golem-blood.blood -- add http` adds, here from this repository.
         Dep {
             name: "golem.http", source: .Path { path: "../../../sdk-http" }, allow_ffi: true
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]

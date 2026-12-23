@@ -4,13 +4,13 @@ Blood is an early pre-alpha version, and Golem's own tools do not know it yet. S
 
 | Workaround | Why it exists | What replaces it |
 | --- | --- | --- |
-| The script `golem-blood` | `golem` cannot create or build Blood applications | Blood as a language of the Golem CLI |
+| The program `.golem-blood.blood` | `golem` cannot create or build Blood applications | Blood as a language of the Golem CLI |
 | Binaryen's Asyncify pass | Blood cannot suspend a function in WebAssembly | Suspending functions in Blood, or in WebAssembly itself |
 | C code in the bindings | Blood does not know the component model | Bindings without C |
 | Stand-ins for unused exports | A Blood library cannot leave out an export | Exports that a library can choose |
 | The function `dispatch` in each application | A Blood library cannot export for its users | Exports from the library |
 
-## The script golem-blood stands in for the Golem CLI
+## The program golem-blood stands in for the Golem CLI
 
 For the official languages, `golem new` writes an application from a template, `golem build` knows how to compile it, and the CLI installs skills for coding agents. For Blood, `golem-blood` does all three. It is a file of your application, so that everybody who checks it out can build it, and `golem.yaml` tells `golem build` to call it:
 
@@ -18,14 +18,14 @@ For the official languages, `golem new` writes an application from a template, `
 componentTemplates:
   blood:
     build:
-      - command: sh "{{ appRootDir }}/golem-blood" build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
+      - command: blood run "{{ appRootDir }}/.golem-blood.blood" -- build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
 ```
 
-The script holds little itself. It asks Blood for the SDK version in `package.lock`, and runs the build of that version. The build downloads Binaryen and `wasm-tools` once, because there is no other way to get the same versions on every machine.
+The program holds little itself. It asks Blood for the SDK version in `package.lock`, and runs the build of that version. The build downloads Binaryen and `wasm-tools` once, because there is no other way to get the same versions on every machine.
 
-**What it costs:** you download a script instead of using the CLI that you have, and you update it with `./golem-blood update`.
+**What it costs:** you download a program instead of using the CLI that you have, and you update it with `blood run .golem-blood.blood -- update`. The program is Blood source, so a new release of Blood can refuse to compile it. `golem build` then stops with an error in `.golem-blood.blood`, and `update` cannot help, because it is a part of the same file. Download the file again, as [Install](../start/install.md#your-first-application) shows, or go back to the Blood release that [Compatibility](./compatibility.md) names.
 
-**What comes next:** Blood is meant to become a language of the official Golem CLI. Then the script, the `componentTemplates` section and the downloads go away. Your packages, actors and tests stay as they are.
+**What comes next:** Blood is meant to become a language of the official Golem CLI. Then the program, the `componentTemplates` section and the downloads go away. Your packages, actors and tests stay as they are.
 
 ## Asyncify stands in for async and await
 

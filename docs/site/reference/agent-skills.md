@@ -10,13 +10,13 @@ The skills cover the same ground as the official Golem skills for Rust, Go and M
 
 ## `golem-blood` installs them into the application
 
-`./golem-blood new` puts the skills into the new application, and two commands renew them later:
+`blood run .golem-blood.blood -- new` puts the skills into the new application, and two commands renew them later:
 
 | Command | What it does with the skills |
 | --- | --- |
 | `golem-blood new DIR` | Copies every skill of the SDK to `DIR/.agents/skills/NAME`. |
-| `./golem-blood skills` | Copies the skills of the SDK version in `package.lock` again. |
-| `./golem-blood update TAG` | Moves the application to another release of the SDK, and then copies its skills. |
+| `blood run .golem-blood.blood -- skills` | Copies the skills of the SDK version in `package.lock` again. |
+| `blood run .golem-blood.blood -- update TAG` | Moves the application to another release of the SDK, and then copies its skills. |
 
 Each copy writes the files of a skill over those of the same name, and leaves other files and folders in `.agents/skills` alone. So a skill or a file of your own survives, but a change to a file of the SDK is lost at the next `skills` or `update`: give your version another name. A file that a later release of a skill no longer has stays.
 

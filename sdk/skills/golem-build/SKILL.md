@@ -18,7 +18,7 @@ For a quick check of the code alone, `blood check` and `blood test` are faster a
 Each component uses the component template `blood` from `golem.yaml`. Its build step is
 
 ```text
-sh golem-blood build . golem-temp/blood/<component>.wasm
+blood run <application>/.golem-blood.blood -- build . golem-temp/blood/<component>.wasm
 ```
 
 run in the component's `dir`. `golem-blood build` finds the SDK that `package.lock` names and runs its build script, which:
@@ -46,5 +46,5 @@ golem build --yes --force-build
 
 - Do not call `blood build` yourself to make the component; it gives a core module, not a component Golem takes.
 - A build that fails inside `sh | ...` lines is a Blood or tool error, not a Golem one. Load `golem-troubleshoot-build`.
-- `./golem-blood doctor` lists missing tools.
+- `blood run .golem-blood.blood -- doctor` lists missing tools.
 - Golem writes generated TypeScript or Rust clients during `golem build` only when `golem.yaml` has a `bridge` section (see `golem-call-from-external-blood`).

@@ -40,7 +40,7 @@ httpApi:
 
 ## Names
 
-- Components are `app:name`. Each has a `dir` with its own `package.blood`; `./golem-blood component NAME DIR` makes one (load `golem-add-component`).
+- Components are `app:name`. Each has a `dir` with its own `package.blood`; `blood run .golem-blood.blood -- component NAME DIR` makes one (load `golem-add-component`).
 - Actors are keyed by the actor type name, which is the Blood service name (`Shelf`), or the `name:` in `@golem.Actor(..)`. A name under `agents:` without a service fails the deployment (`UnknownAgentReference`); a service that is not under `agents:` still deploys.
 - Environments are keyed by any name. The first is the default; `-E NAME` selects another.
 

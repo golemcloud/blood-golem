@@ -5,7 +5,7 @@ A Blood application is one or more Blood packages plus a `golem.yaml` that tells
 ```text
 my-shop/
 ├── golem.yaml            Golem: components, actors, environments, deployments
-├── golem-blood           the script that `golem build` runs; keep it in Git
+├── .golem-blood.blood    the program that `golem build` runs; keep it in Git
 ├── package.blood         Blood: the package, its dependencies
 ├── package.lock          Blood: the exact versions, including the SDK release
 ├── src/
@@ -63,13 +63,13 @@ environments:
 componentTemplates:
   blood:
     build:
-      - command: sh "{{ appRootDir }}/golem-blood" build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
+      - command: blood run "{{ appRootDir }}/.golem-blood.blood" -- build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
         sources: [src, package.blood, package.lock]
         targets: ["{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"]
     componentWasm: "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
   blood-log-processor:  # for a package with a `golem.LogProcessor`
     build:
-      - command: sh "{{ appRootDir }}/golem-blood" build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm" log-processor
+      - command: blood run "{{ appRootDir }}/.golem-blood.blood" -- build . "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm" log-processor
         sources: [src, package.blood, package.lock]
         targets: ["{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"]
     componentWasm: "{{ golemTempDir }}/blood/{{ componentName | to_snake_case }}.wasm"
@@ -98,7 +98,7 @@ httpApi:
 
 ## More components are more packages
 
-`./golem-blood component billing billing` adds a second package in `billing/`, with its own `package.blood` and the same SDK release:
+`blood run .golem-blood.blood -- component billing billing` adds a second package in `billing/`, with its own `package.blood` and the same SDK release:
 
 ```text
 my-shop/
@@ -111,7 +111,7 @@ my-shop/
     └── src/
 ```
 
-The script prints the entries for `golem.yaml`; add them yourself. The first package does not include `billing/`, because that folder has a `package.blood` of its own. Actor type names must differ across components, so the new actor is called `BillingCounter`.
+The program prints the entries for `golem.yaml`; add them yourself. The first package does not include `billing/`, because that folder has a `package.blood` of its own. Actor type names must differ across components, so the new actor is called `BillingCounter`.
 
 ## Generated folders stay out of Git
 
@@ -124,4 +124,4 @@ The script prints the entries for `golem.yaml`; add them yourself. The first pac
 
 ## Upgrading the SDK
 
-`./golem-blood update v0.2.0` changes the tag of `golem` (and of `golem.sql` and `golem.http`, if added) in every package, locks them again, renews the skills and replaces `./golem-blood` with the copy of the new release.
+`blood run .golem-blood.blood -- update v0.2.0` changes the tag of `golem` (and of `golem.sql` and `golem.http`, if added) in every package, locks them again, renews the skills and replaces `./golem-blood` with the copy of the new release.

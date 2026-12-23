@@ -1,6 +1,6 @@
 # Install
 
-To write Golem actors in Blood you need four tools: the Golem CLI, the Blood compiler, Clang with LLD, and curl. The script `golem-blood` then creates applications and builds them.
+To write Golem actors in Blood you need four tools: the Golem CLI, the Blood compiler, Clang with LLD, and curl. The program `.golem-blood.blood` then creates applications and builds them.
 
 ## The tools
 
@@ -18,12 +18,13 @@ Node.js and npm are only needed for `golem repl` and for TypeScript clients of y
 ## Your first application
 
 ```shell
-curl -fsSL https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/golem-blood | sh -s new my-shop
+curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/.golem-blood.blood
+blood run .golem-blood.blood -- new my-shop
 cd my-shop
-./golem-blood doctor
+blood run .golem-blood.blood -- doctor
 ```
 
-`new` fetches the SDK, writes the application into `my-shop`, and copies the script into it as `./golem-blood`. `doctor` checks the tools:
+`new` fetches the SDK, writes the application into `my-shop`, and copies the program into it as `.golem-blood.blood`. `doctor` checks the tools:
 
 ```text
 ok       golem: golem 1.6.6
@@ -45,19 +46,19 @@ This runs all of Golem in one process, in the foreground: start it in another te
 
 Continue with [your first application](./first-app.md).
 
-## What the script does
+## What the program does
 
-`golem-blood` is a short POSIX shell script that every application keeps a copy of, so that everyone who checks the application out can build it.
+`.golem-blood.blood` is a short Blood program that every application keeps a copy of, so that everyone who checks the application out can build it. `blood run` compiles it the first time, in about a second, and then starts it at once. Its name starts with a dot so that `blood check` and `blood test` of the application leave it out.
 
 | Command | What it does |
 |---|---|
-| `./golem-blood new DIR` | starts an application |
-| `./golem-blood component NAME DIR` | adds a component |
-| `./golem-blood add sql` or `add http` | adds the SDK's package for databases or for Blood's HTTP client |
-| `./golem-blood doctor` | says which tools are missing |
-| `./golem-blood skills` | installs or renews the coding agent skills in `.agents/skills` |
-| `./golem-blood update TAG` | moves the application to another release of the SDK |
-| `./golem-blood build DIR OUT` | what `golem build` runs for each component |
+| `blood run .golem-blood.blood -- new DIR` | starts an application |
+| `blood run .golem-blood.blood -- component NAME DIR` | adds a component |
+| `blood run .golem-blood.blood -- add sql` or `add http` | adds the SDK's package for databases or for Blood's HTTP client |
+| `blood run .golem-blood.blood -- doctor` | says which tools are missing |
+| `blood run .golem-blood.blood -- skills` | installs or renews the coding agent skills in `.agents/skills` |
+| `blood run .golem-blood.blood -- update TAG` | moves the application to another release of the SDK |
+| `blood run .golem-blood.blood -- build DIR OUT` | what `golem build` runs for each component |
 
 Everything else, such as the build, comes from the SDK release that `package.lock` names.
 
