@@ -5,6 +5,7 @@
 /// logic and the types here, and the rest on a server.
 namespace counter;
 
+// snippet: home-test
 test "a counter adds, and refuses large steps" {
     provide { golem.Rt, golem.raw.Raw } {
         provide { Counter.Live } {
@@ -18,6 +19,7 @@ test "a counter adds, and refuses large steps" {
         }
     }
 }
+// end: home-test
 
 test "the log shows the last steps" {
     provide { golem.Rt, golem.raw.Raw } {

@@ -4,11 +4,14 @@ namespace counter;
 /// The largest step that the counter accepts.
 const MAX_STEP: u64 = 1000
 
+// snippet: home-layer
 pub layer Counter.Live: Counter needs { golem.Api } {
+    // end: home-layer
     fn new(name: str) -> State {
         State { name: name.clone(), total: 0, log: [] }
     }
 
+    // snippet: home-layer
     // A method that takes `mut state` runs from start to end without a pause,
     // so it can change the state directly.
     fn add(mut state: State, by: u64) -> u64 fails { TooBig } {
@@ -18,6 +21,7 @@ pub layer Counter.Live: Counter needs { golem.Api } {
         state.log.push("+${by}")
         state.total
     }
+    // end: home-layer
 
     // The caller receives each kind of failure with its own type.
     fn add_entry(mut state: State, entry: Entry) -> u64 fails { TooBig, Blocked } {
@@ -60,6 +64,7 @@ pub layer Counter.Live: Counter needs { golem.Api } {
     ) -> u64 fails { golem.Cancelled, golem.RemoteError, TooBig } {
         let me = cx.with_state { mut s => s.name.clone() }
 
+        // snippet: home-handles
         // A client is a handle: whoever opens it closes it.
         let a = Counter.Client.new("${me}-a")?
         defer Counter.Client.close(move a)
@@ -71,6 +76,7 @@ pub layer Counter.Live: Counter needs { golem.Api } {
         defer golem.Pending.close(move pa)
         let pb = b.add_call(by * 2).start()
         defer golem.Pending.close(move pb)
+        // end: home-handles
 
         // The order of waiting does not matter.
         let sum: u64 = 0
@@ -87,4 +93,6 @@ pub layer Counter.Live: Counter needs { golem.Api } {
         cx.with_state { mut s => s.total = sum }
         sum
     }
+// snippet: home-layer
 }
+// end: home-layer
