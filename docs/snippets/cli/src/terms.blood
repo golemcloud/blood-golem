@@ -1,0 +1,97 @@
+/// The code of the page "Blood in ten terms": a kitchen scale and the labels it prints.
+namespace docs_cli.terms;
+
+// snippet: derive
+/// A weighed item. `@derive` writes the code that compares, shows and serializes it.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct Weight {
+    pub item: str,
+    /// `@golem.Schema(..)` is an attribute: it adds a unit to the schema that Golem shows.
+    @golem.Schema(unit: "g") pub grams: u32,
+}
+// end: derive
+
+// snippet: service
+/// Something that weighs items. A service only declares what it offers.
+pub service Scale {
+    fn weigh(item: str) -> u32
+}
+// end: service
+
+// snippet: layer
+/// A scale that always says 250 grams, for tests.
+pub layer Scale.Fixed: Scale {
+    fn weigh(item: str) -> u32 { 250 }
+}
+// end: layer
+
+// snippet: needs
+/// A label for an item. It uses whatever scale its caller provides.
+pub fn label(item: str) -> str needs { Scale } {
+    "${item}: ${Scale.weigh(item)} g"
+}
+// end: needs
+
+// snippet: fails
+/// Nothing can be split into zero portions.
+@derive(Eq, Show)
+pub struct NoPortions { pub item: str }
+
+/// How many grams each of `ways` portions gets.
+pub fn portion(item: str, ways: u32) -> u32 needs { Scale } fails { NoPortions } {
+    if ways == 0 { fail NoPortions { item: item.clone() } }
+    Scale.weigh(item) / ways
+}
+
+/// A label for one portion. `?` passes a failure of `portion` on to the caller.
+pub fn portion_label(item: str, ways: u32) -> str needs { Scale } fails { NoPortions } {
+    "${item}: ${portion(item, ways)?} g each"
+}
+// end: fails
+
+// snippet: catch
+/// A portion, or the whole item when `ways` is zero.
+pub fn portion_or_all(item: str, ways: u32) -> u32 needs { Scale } {
+    try { portion(item, ways)? } catch { NoPortions { .. } => Scale.weigh(item) }
+}
+
+/// The same with `??`, which replaces any failure with a value.
+pub fn portion_or_zero(item: str, ways: u32) -> u32 needs { Scale } {
+    portion(item, ways) ?? 0
+}
+// end: catch
+
+// snippet: trap
+/// Divides without checking: `ways == 0` traps with `division_by_zero`.
+pub fn unchecked_portion(item: str, ways: u32) -> u32 needs { Scale } {
+    Scale.weigh(item) / ways
+}
+// end: trap
+
+// snippet: defer
+/// Appends a label to a file. `std.os.Fd` is linear: the file must be closed on every path.
+pub fn append_label(path: str, item: str) -> () needs { Scale, std.sys.Fs } fails { std.sys.IoError } {
+    let file: std.os.Fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, std.bytes.of_str("${label(item)}\n"))?
+}
+// end: defer
+
+// snippet: errdefer
+/// Writes a label file, and deletes it again when writing fails.
+pub fn write_label(path: str, item: str) -> () needs { Scale, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(""))?
+    errdefer { std.sys.Fs.remove(path) catch { _ => () } }
+    append_label(path, item)?
+}
+// end: errdefer
+
+// snippet: refined
+/// A weight a kitchen scale can show. Making a larger one traps.
+pub type Grams = u32 where self <= 5000
+
+/// The weight of `item`, if the scale can show it.
+pub fn shown(item: str) -> Option<Grams> needs { Scale } {
+    Grams.check(Scale.weigh(item))
+}
+// end: refined

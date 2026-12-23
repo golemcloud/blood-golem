@@ -55,6 +55,8 @@ curl http://my-shop.localhost:9006/counters/first/total
 
 ## An agent of your own
 
+New to Blood? [Blood in ten terms](./blood-in-ten-terms.md) explains the words this code uses, such as service, layer and `fails`.
+
 An agent is a Blood service with `@derive(golem.Agent)`, and a layer that implements it. Here is a shelf in a pantry. The types of its values derive `golem.Schema`, so Golem can check and show them:
 
 <!-- snippet: docs/snippets/cli/src/shelf.blood#types -->

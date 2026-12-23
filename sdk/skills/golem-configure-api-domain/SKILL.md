@@ -60,7 +60,26 @@ With the test header, the caller sends a JSON session; only `subject` is needed:
 curl -H 'X-Test-Auth: {"subject":"ana"}' http://my-shop.localhost:9006/gallery/main/visitor
 ```
 
-Without the header such a route answers 401, and a header that is no JSON object 400. Create security schemes with `golem api security-scheme create NAME --provider-type google --client-id .. --client-secret .. --redirect-url .. --scope openid`; `golem api security-scheme list` shows them.
+Without the header such a route answers 401, and a header that is no JSON object 400.
+
+## Security schemes
+
+A security scheme belongs to one environment of one application: create it in the application folder, with `-E` for another environment, before the deployment that names it. Other applications do not see it.
+
+```shell
+golem api security-scheme create my-oidc --provider-type google \
+  --client-id ID --client-secret SECRET --scope openid --scope email \
+  --redirect-url http://my-shop.localhost:9006/auth/callback
+golem api security-scheme list
+```
+
+- `--provider-type` is `google`, `facebook`, `microsoft`, `gitlab` or `custom`; `custom` also needs `--custom-provider-name` and `--custom-issuer-url`.
+- `--scope` once per scope.
+- `--update-existing` changes a scheme of the same name instead of failing.
+- `--login-mode cookie` (the default): a request without a session answers 302 to the provider's sign-in page.
+- `--login-mode authorization-code-pkce` with `--frontend-origin` and `--frontend-redirect-uri` (each repeatable): for a single-page app that sends `Authorization: Bearer <token>`. A request without a valid token answers 401 with `www-authenticate: Bearer`.
+
+A `securityScheme` name that does not exist is not refused: the deployment succeeds and the agent's routes answer 503 with an empty body. Check the name with `golem api security-scheme list` when protected routes answer 503.
 
 ## Errors
 
