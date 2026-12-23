@@ -34,8 +34,13 @@ pub service Cart {
     /// Pays, and returns the sum.
     fn pay(mut state: CartState) -> u64 fails { Empty, Refused }
 
-    /// Empties the cart after this many seconds, unless it was paid by then.
-    fn expire(mut cx: golem.Cx<CartState>, seconds: u32) -> bool fails { golem.Cancelled }
+    /// Keeps the cart for this many seconds. Then `expire` empties it, unless it
+    /// was paid. A later `hold` replaces this one.
+    fn hold(mut state: CartState, seconds: u32) fails { golem.RemoteError }
+
+    /// Empties the cart, unless it was paid or held again since `hold` number `of`.
+    /// Golem calls it at the time that `hold` chose.
+    fn expire(mut state: CartState, of: u32) -> bool
 }
 ```
 

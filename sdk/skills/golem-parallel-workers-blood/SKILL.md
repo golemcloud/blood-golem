@@ -104,15 +104,17 @@ pub layer Batch.Live: Batch needs { golem.Api } {
         let numbers = cx.with_state { mut s => s.clone() }
         let half = numbers.len() / 2
 
-        // The copy tells the original its result through a promise.
+        // The copy tells the original its result through a promise. Both copies
+        // know its id, a `golem.PromiseId`.
         let promise = golem.Promise.new()
         defer golem.Promise.close(move promise)
+        let id: golem.PromiseId = promise.id()
 
         let which = golem.fork() catch { _ => fail golem.RemoteError.Internal("Golem cannot fork this agent") }
         match which {
             // The copy is a phantom of its own, which goes on from here.
             .Copy(_) => {
-                let _ = golem.complete_json(promise.id(), add_up(numbers.slice(half, numbers.len())))
+                let _ = golem.complete_json(id, add_up(numbers.slice(half, numbers.len())))
                 0
             },
             .Original(_) => {

@@ -1,6 +1,6 @@
 ---
 name: golem-custom-snapshot-blood
-description: Turns on snapshots for a Blood Golem agent, as JSON with `@golem.Agent(snapshot: ..)` or in a format of its own with `custom_snapshot: true` and `impl golem.Snapshot`. Use when an agent's log grows long and recovery gets slow (recurring tasks, frequent changes), when agents must move to a new component revision by a manual update, or when the user asks about snapshots or saving and loading state.
+description: Turns on snapshots for a Blood Golem agent, as JSON with `@golem.Agent(snapshot: ..)` or in a format of its own with `custom_snapshot: true` and `impl golem.Snapshot`. Use when an agent's log grows long and recovery gets slow (recurring tasks, frequent changes), when agents must move to a new component revision by a manual update (turn snapshots on in the revision they run before that, since the old revision saves the snapshot), or when the user asks about snapshots or saving and loading state.
 ---
 
 # Snapshots in Blood
@@ -16,6 +16,10 @@ Golem recovers a durable agent by replaying its log. A snapshot saves the state,
 - `"default"`: the server's choice, which may be none.
 
 Without `snapshot:` an agent takes no snapshots, and `golem agent update '<id>' manual` fails with `<Type> does not save snapshots`.
+
+In a manual update the old revision saves the snapshot and the new one loads it. So `snapshot:` must be in the revision that the agents run now; adding it only in the new revision is too late for them. Turn snapshots on before a manual update is needed.
+
+An agent that wrote to its files also needs filesystem snapshots on the server, or a manual update fails with `UPDATE_NEEDS_FILESYSTEM_SNAPSHOTS`. The local server takes them by default only on macOS.
 
 ## JSON, the default
 
@@ -33,6 +37,8 @@ pub struct CartState {
     /// Added in a later revision. A snapshot from before has no coupon, and
     /// gets the default.
     pub coupon: Option<str> = .None,
+    /// The number of the last `hold`. An older expiry finds another number.
+    pub holds: u32 = 0,
 }
 
 /// One product in the cart. It is part of the state and a result, so it
@@ -46,7 +52,7 @@ pub struct Line {
 }
 ```
 
-A field added in a later revision needs a default (`= .None`), so that older snapshots still load. Then `golem agent update 'Cart("ana")' manual --await` moves the agent to the new revision with its state.
+A field added in a later revision needs a default (`= .None`), so that older snapshots still load. Then `golem agent update 'Cart("ana")' manual --await` moves the agent to the new revision with its state, if the revision it ran already took snapshots.
 
 ## A format of its own
 

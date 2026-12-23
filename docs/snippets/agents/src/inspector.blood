@@ -17,6 +17,10 @@ pub service Inspector {
     /// Each method with its description and prompt hint, as Golem has them.
     fn methods(state: u32, agent: str) -> Vec<str> fails { Unknown }
 
+    /// This agent's id, how many agents of the component have ids that start
+    /// with `prefix`, and whether `Cart("ana")` exists.
+    fn find(state: u32, prefix: str) -> (str, u64, bool) fails { Unknown }
+
     /// What a method takes, as a JSON Schema.
     fn input_of(state: u32, agent: str, method: str) -> str fails { Unknown }
 
@@ -74,6 +78,21 @@ pub layer Inspector.Live: Inspector needs { golem.Api } {
     fn methods(state: u32, agent: str) -> Vec<str> fails { Unknown } {
         ["${m.name}: ${m.doc} (${m.prompt ?? "no hint"})" for m in kind_of(agent)?.methods()]
     }
+
+    // snippet: find
+    fn find(state: u32, prefix: str) -> (str, u64, bool) fails { Unknown } {
+        let me = golem.self_id() catch { _ => fail unknown("Golem does not say who this is") }
+        let .Some(component) = golem.component_id("docs:agents") else { fail unknown("no component docs:agents") }
+
+        // Each query is a list of conditions that all hold; any query may match.
+        let query = golem.AgentQuery.new().name(.StartsWith, prefix)
+        let found = golem.find_agents(component, [query], false) catch { _ => fail unknown("cannot list agents") }
+
+        // `agent_id` would give the id whether or not the agent exists.
+        let ana = golem.existing_agent_id("docs:agents", "Cart(\"ana\")")
+        (me.agent_id.clone(), found.len(), ana.is_some())
+    }
+    // end: find
 
     fn input_of(state: u32, agent: str, method: str) -> str fails { Unknown } {
         let m = method_of(kind_of(agent)?, method)?

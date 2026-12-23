@@ -5,7 +5,7 @@ description: Marks methods of a Blood Golem agent as read-only with `@golem.read
 
 # Read-only methods in Blood
 
-`@golem.read_only` promises that a method only reads the state. Golem then keeps its result for each input until the next call that may change the agent, and gives it out without running the method again. Such a cached answer comes back at once even while another call of the agent waits; every other call waits for its turn, since Golem 1.6 runs one call of an agent at a time.
+`@golem.read_only` promises that a method only reads the state. Golem then keeps its result for each input until the next call that may change the agent, and gives it out without running the method again. Such a cached answer comes back at once even while another call of the agent runs or waits in the queue; every other call waits for its turn, since Golem 1.6 runs one call of an agent at a time. So a cached answer can be old: it shows the state before the change that runs. Measured: `total` answered 450 while a call that emptied the cart was running.
 
 <!-- snippet: docs/snippets/agents/src/cart.blood#service -->
 ```blood
@@ -32,8 +32,13 @@ pub service Cart {
     /// Pays, and returns the sum.
     fn pay(mut state: CartState) -> u64 fails { Empty, Refused }
 
-    /// Empties the cart after this many seconds, unless it was paid by then.
-    fn expire(mut cx: golem.Cx<CartState>, seconds: u32) -> bool fails { golem.Cancelled }
+    /// Keeps the cart for this many seconds. Then `expire` empties it, unless it
+    /// was paid. A later `hold` replaces this one.
+    fn hold(mut state: CartState, seconds: u32) fails { golem.RemoteError }
+
+    /// Empties the cart, unless it was paid or held again since `hold` number `of`.
+    /// Golem calls it at the time that `hold` chose.
+    fn expire(mut state: CartState, of: u32) -> bool
 }
 ```
 
@@ -42,8 +47,8 @@ pub service Cart {
 - The method takes `state: S`. With `mut state: S` the deriver says `a read-only method takes state: S, not mut state: S`.
 - Ephemeral agents have none: `an ephemeral agent has no read-only methods`.
 - Keep the result a function of the state and the parameters. Reading the clock, random numbers, settings or the environment makes a cached answer wrong, and Golem does not notice it.
-- A read-only method that calls another agent, even with `trigger`, fails with `Read-only agent method attempted a side effect`, and the agent then refuses every further call until `golem agent revert` takes the failed call back.
-- A method that takes `caller: golem.agent.common.Principal` has its own cached result for each caller.
+- A read-only method that calls another agent, even with `trigger`, fails with `Read-only agent method attempted a side effect`, and the agent then refuses every further call until `golem agent revert '<id>' --number-of-invocations 1` takes the failed call back.
+- A method that takes `caller: golem.agent.common.Principal` has its own cached result for each caller, and its HTTP answers are `private`. Without such a parameter one cached result serves every caller.
 
 ## Cache options
 
@@ -55,4 +60,4 @@ pub service Cart {
 
 On a `GET` endpoint the answer carries cache headers. The cart above, mounted at `/carts/{owner}`, answers `GET /carts/ana/total` with `cache-control: public, no-cache` and an `etag`. The body is `"900"`: Golem writes 64-bit numbers as JSON strings.
 
-Endpoints and mounts belong to the HTTP topic; this skill only adds the mark.
+Golem marks the answer `public` whenever the method takes no `Principal`, also on an endpoint with `auth: true`. A shared cache, such as a CDN, may then give one signed-in caller the answer that another one got. For an answer that depends on who asks, take `caller: golem.agent.common.Principal`, which makes it `private`. Endpoints, mounts and `auth` are in `golem-add-http-endpoint-blood` and `golem-add-http-auth-blood`.

@@ -54,11 +54,12 @@ pub service Mailer {
 
 ## Reading them
 
-Do not keep the settings in the state. `golem.settings<T>()` reads them from anywhere in the agent, each time, so a changed value shows up. It fails with `golem.ConfigError`, which is no `golem.Schema` type, so turn it into a failure of your own:
+Do not keep the settings in the state. `golem.settings<T>()` reads them from anywhere in the agent. They come from the revision the agent runs and from the values given at its creation, so a new value in `golem.yaml` reaches an existing agent only after `golem agent update '<id>' --await` (`golem-update-running-agents`). Only secrets change without an update (`golem-add-secret-blood`). It fails with `golem.ConfigError`, which is no `golem.Schema` type, so turn it into a failure of your own:
 
 <!-- snippet: docs/snippets/agents/src/mailer.blood#read -->
 ```blood
-/// Reads the settings again for each call, so that a changed value shows up.
+/// Reads the settings of this agent. A new value in golem.yaml reaches it
+/// only after an update; a new secret at the next `reveal`.
 fn mail_settings() -> MailSettings needs { golem.Api } fails { Unconfigured } {
     golem.settings<MailSettings>() catch {
         golem.ConfigError.Denied(setting) => fail Unconfigured { why: "may not read ${setting}" },
@@ -124,7 +125,7 @@ fn sender_of(mut cx: golem.Cx<u32>, team: str, sender: str) -> str
 }
 ```
 
-`NewOptions.set` and `--config` change nothing for an agent that exists already: it keeps the settings it was created with. A value given at creation wins over `golem.yaml`.
+`NewOptions.set` and `--config` change nothing for an agent that exists already: it keeps the settings it was created with. A value given at creation wins over `golem.yaml`. A changed `golem.yaml` reaches existing agents only through an update, as above.
 
 ## Check
 

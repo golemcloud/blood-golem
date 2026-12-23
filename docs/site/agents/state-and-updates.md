@@ -8,13 +8,16 @@ The state is whatever `new` returns. Methods receive it as their first parameter
 
 <!-- snippet: docs/snippets/agents/src/cart_live.blood#layer -->
 ```blood
+/// The most pieces of one product in a cart.
+const MOST_PIECES: u32 = 20
+
 pub layer Cart.Live: Cart needs { golem.Api } {
     fn new(owner: str) -> CartState {
         CartState { owner: owner.clone(), lines: [], paid: false }
     }
 
     // `mut state` runs from start to end without a pause, so it changes the
-    // state directly.
+    // state directly. It checks first: a change before `fail` would stay.
     fn add(mut state: CartState, sku: str, quantity: u32, cents: u64) -> u32 fails { Refused } {
         if state.paid { fail Refused.AlreadyPaid }
         if quantity > MOST_PIECES { fail Refused.TooMany { most: MOST_PIECES } }
@@ -35,22 +38,30 @@ pub layer Cart.Live: Cart needs { golem.Api } {
         sum_of(state.lines)
     }
 
-    // A method that waits takes `golem.Cx` instead of the state, and reaches the
-    // state only inside `with_state`. Golem 1.6 holds the other calls to this
-    // cart back until the method ends; Golem 2.0 will let them run during the
-    // wait, and then this code stays right.
-    fn expire(mut cx: golem.Cx<CartState>, seconds: u32) -> bool fails { golem.Cancelled } {
-        golem.sleep(mut cx.io, std.time.seconds(seconds.to_i64()))?
+    // The cart does not sleep: it asks Golem to call `expire` later, and takes
+    // other calls in the meantime.
+    fn hold(mut state: CartState, seconds: u32) fails { golem.RemoteError } {
+        let me = Cart.Client.new(state.owner)?
+        defer Cart.Client.close(move me)
 
-        cx.with_state { mut s =>
-            if s.paid {
-                false
-            } else {
-                s.lines.clear()
-                true
-            }
-        }
+        let next = state.holds + 1
+        let when = std.time.Timestamp { ns: golem.now().ns + seconds.to_i64() * 1000000000 }
+        golem.Scheduled.close(me.expire_call(next).at(when)?)
+        state.holds = next
     }
+
+    fn expire(mut state: CartState, of: u32) -> bool {
+        if state.paid || of != state.holds { return false }
+        state.lines.clear()
+        true
+    }
+}
+
+/// The price of all lines, in cents.
+fn sum_of(lines: [Line]) -> u64 {
+    let sum = 0u64
+    for l in lines { sum = sum + l.quantity.to_u64() * l.cents }
+    sum
 }
 ```
 
@@ -60,7 +71,9 @@ A method with `mut state` changes the state directly. The state needs no traits 
 
 A method with `mut cx: golem.Cx<S>` may wait. It reads and changes the state only inside `cx.with_state { mut s => .. }`, and the closure cannot wait. `cx.give_state` does the same and also moves a handle in.
 
-Golem 1.6 runs the calls of one agent one after another, so while `expire` sleeps, every other call to that cart waits in the queue. Measured: an `add` sent one second into a 10-second `expire` returned only after `expire` had ended. Golem 2.0 is going to run calls during such waits, and code that uses `with_state` stays right then.
+Golem 1.6 runs the calls of one agent strictly one after another. While a method waits, every other call to the same agent stays in the queue until that method has ended, reading calls too. Measured with a cart method that slept 10 seconds: an `add` sent one second into it returned only after the sleep had ended. That is why `hold` above does not sleep: it plans a call of `expire` and ends, so a `pay` in the meantime runs at once.
+
+Never let a method wait for something that another method of the same agent provides; that is a deadlock. What ends a wait comes from outside: a timer, another agent, a promise completed through Golem's API, a webhook. Golem 2.0 is going to run calls during such waits, and code that uses `with_state` stays right then.
 
 ::: warning Blood 0.0.19 refuses some `with_state` calls
 In a layer method whose result type is exactly `str`, a direct `cx.with_state { .. }` is refused with `unsupported closure: a closure is second-class: pass a closure literal directly as a call argument`. Other result types work. Move the body into a function with `needs { golem.Api }` and call it from the method, or return a struct.
@@ -91,13 +104,13 @@ fn start_draft(
 
 ## Read-only methods answer from a cache
 
-`@golem.read_only` on a method that takes `state: S` tells Golem that it changes nothing. Golem keeps its result for each input until the next call that may change the agent, and then answers without running it. A cached answer comes back at once, even while another call of the agent waits.
+`@golem.read_only` on a method that takes `state: S` tells Golem that it changes nothing. Golem keeps its result for each input until the next call that may change the agent, and then answers without running it. A cached answer comes back at once, even while another call of the agent waits. So it can be old: while a call that changes the state waits in the queue or still runs, the cache gives the answer from before it.
 
 - `@golem.read_only(ttl: "30s")` also ends the cached result after that long; `cache: false` turns caching off.
 - With `mut state` the compiler says `a read-only method takes state: S, not mut state: S`.
 - A read-only method that calls another agent fails with `Read-only agent method attempted a side effect`, and the agent then refuses calls until it is reverted.
 - Reading the clock, random numbers or settings in such a method makes cached answers wrong without any error.
-- On a `GET` endpoint the answer has cache headers: `GET /carts/ana/total` gave `cache-control: public, no-cache` and an `etag`.
+- On a `GET` endpoint the answer has cache headers: `GET /carts/ana/total` gave `cache-control: public, no-cache` and an `etag`. It stays `public` with `auth: true` too, unless the method takes a `golem.agent.common.Principal` parameter; then it is `private`. A public answer may be shared by every caller, so do not mark a method read-only when its answer depends on who asks.
 
 ## Snapshots save the state as JSON
 
@@ -115,6 +128,8 @@ pub struct CartState {
     /// Added in a later revision. A snapshot from before has no coupon, and
     /// gets the default.
     pub coupon: Option<str> = .None,
+    /// The number of the last `hold`. An older expiry finds another number.
+    pub holds: u32 = 0,
 }
 
 /// One product in the cart. It is part of the state and a result, so it
@@ -243,7 +258,11 @@ golem agent update 'Cart("ana")' manual --await
 ```
 
 - `automatic`, the default, replays the agent's log with the new code. It works when the new code gives the same results for the old calls. When a method's signature changed, it fails, for example with `UPDATE_REPLAY_FAILED: .. Agent method 'pack' returned a value that does not match its declared output schema`, and the agent stays where it was.
-- `manual` hands a snapshot to the new code. It needs `snapshot:` or `custom_snapshot:`; without them it fails with `Shipping does not save snapshots`.
+- `manual` hands a snapshot to the new code. The old revision saves that snapshot, so it needs `snapshot:` or `custom_snapshot:` in the revision the agent runs now; without them it fails with `Shipping does not save snapshots`. Turn snapshots on before you need them: adding them only in the new revision is too late for the agents that already run.
+
+::: warning Agents that change files need filesystem snapshots
+A manual update of an agent that wrote to its files fails with `UPDATE_NEEDS_FILESYSTEM_SNAPSHOTS` unless the server takes snapshots of the filesystem as well. The local server does that by default only on macOS. Check the server's configuration before you rely on manual updates for such agents.
+:::
 
 For a manual update the new revision must read old snapshots. With JSON, give each new field a default, as `coupon: Option<str> = .None` in `CartState`: the cart above moved from revision 1 to 5 with its lines. With a custom format, start the bytes with a version and keep reading the old versions.
 

@@ -65,6 +65,10 @@ pub service Inspector {
     /// Each method with its description and prompt hint, as Golem has them.
     fn methods(state: u32, agent: str) -> Vec<str> fails { Unknown }
 
+    /// This agent's id, how many agents of the component have ids that start
+    /// with `prefix`, and whether `Cart("ana")` exists.
+    fn find(state: u32, prefix: str) -> (str, u64, bool) fails { Unknown }
+
     /// What a method takes, as a JSON Schema.
     fn input_of(state: u32, agent: str, method: str) -> str fails { Unknown }
 
@@ -131,3 +135,36 @@ m.fetch(agent, mut io, params) catch {
 - `kind.agent_id(params, phantom)` builds the id for a JSON object of parameters, whether or not the agent exists.
 - `golem.parse_agent_id(id)` gives the type name, the parameters as JSON, and the phantom id.
 - `kind.set(options, "path", json)` replaces a setting for a new agent, with the value as JSON.
+- `golem.Remote.bind_with(type, id, options)` does the same as `bind` with settings from a `golem.NewOptions`, for an agent that may not exist yet. The id decides which phantom it is.
+
+## Agents can be found and looked up
+
+<!-- snippet: docs/snippets/agents/src/inspector.blood#find -->
+```blood
+fn find(state: u32, prefix: str) -> (str, u64, bool) fails { Unknown } {
+    let me = golem.self_id() catch { _ => fail unknown("Golem does not say who this is") }
+    let .Some(component) = golem.component_id("docs:agents") else { fail unknown("no component docs:agents") }
+
+    // Each query is a list of conditions that all hold; any query may match.
+    let query = golem.AgentQuery.new().name(.StartsWith, prefix)
+    let found = golem.find_agents(component, [query], false) catch { _ => fail unknown("cannot list agents") }
+
+    // `agent_id` would give the id whether or not the agent exists.
+    let ana = golem.existing_agent_id("docs:agents", "Cart(\"ana\")")
+    (me.agent_id.clone(), found.len(), ana.is_some())
+}
+```
+
+`golem agent invoke 'Inspector("finder")' find '"Inspector"'` printed `["Inspector(\"finder\")", 4, true]`: its own id, the four inspectors that existed then, and that `Cart("ana")` exists.
+
+- `golem.self_id()` is the id of the running agent, and `golem.self_metadata()` all that Golem knows about it: status, revision, settings and environment.
+- `golem.metadata_of(id)` gives the same for another agent, or `.None`.
+- `golem.component_id("app:component")` finds a component by its name.
+- `golem.agent_id(component, "Cart(\"ana\")")` builds an id whether or not the agent exists; `golem.existing_agent_id` gives `.None` for one that does not.
+- `golem.find_agents(component, queries, precise)` lists the agents of a component. A `golem.AgentQuery` holds conditions that all have to hold: `name`, `status`, `revision`, `created`, `env` and `config`. An agent matches when any query matches; an empty list matches all. `precise: true` asks for the current status, which is slower.
+
+## Trees carry what JSON cannot
+
+`golem.Remote.open_tree(type, args, options)` opens an agent with parameters that are a `golem.core.types.SchemaValueTree` already. `golem.Invocation.of_tree(remote, method, args)` prepares a call with such arguments, and `pending.wait_tree(mut io)` gives the answer as a tree. Unlike JSON, a tree can hold streams and other handles, so this is the way to forward a call whose values the agent does not know at compile time.
+
+For tools, `command.with_defaults(params)` of a `golem.CommandType` fills in the defaults of the arguments that a JSON object leaves out, before a call through JSON.
