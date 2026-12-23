@@ -1,0 +1,251 @@
+/// HTTP routes, files, sign-in, other sites, remembered answers and whole requests: Gallery,
+/// Print, Scan, Press, Site, Looking and Leaflet.
+namespace live;
+
+/// Which site may use a page, says the answer to a preflight request.
+fn allowed(path: str, site: str) -> str needs { Machine } fails { Wrong } {
+    web("OPTIONS", path, [("Origin", site.clone()), ("Access-Control-Request-Method", "GET")], [])?.header("access-control-allow-origin")
+}
+
+fn paint(at: str, title: str, content: str) -> str needs { Machine } fails { Wrong } {
+    post("${at}/paint", "{\"title\":${text(title)},\"text\":${text(content)}}")?.body_json()?
+}
+
+fn gallery() -> str needs { Machine } fails { Wrong } { "/gallery/${new_name()?}" }
+
+const ADA: str = r#"{"subject":"u1","name":"Ada"}"#
+
+fn is_sent_away(a: Answer) -> bool { a.status == 302 || a.status == 401 || a.status == 403 }
+
+/// Painted pictures are files at once, with the headers of `file_headers`.
+test "web/gallery files" {
+    provide { std.sys.Host } {
+        let at = gallery()?
+        same("the number of pictures", paint(at, "sun", "yellow")?, r#""1""#)?
+        let sun = get("${at}/pictures/sun.txt")?
+        same("the picture", sun.pair(), "200 yellow")?
+        same("the artist", sun.header("x-artist"), "Blood")?
+        same("the policy", sun.header("content-security-policy"), "default-src 'none'; img-src *")?
+
+        same("painted again", paint(at, "sun", "red")?, r#""2""#)?
+        same("the new picture", get("${at}/pictures/sun.txt")?.text(), "red")?
+        same("a part of it", web("GET", "${at}/pictures/sun.txt", [("Range", "bytes=1-")], [])?.pair(), "206 ed")?
+        same_number("no picture", get("${at}/pictures/moon.txt")?.status, 404)?
+        same("a file of the manifest", get("${at}/about.txt")?.pair(), "200 Hello from a file\n")?
+    }
+}
+
+/// `visitor` is only for those who signed in.
+test "web/gallery sign in" {
+    provide { std.sys.Host } {
+        let at = gallery()?
+        ok("a stranger was let in", is_sent_away(get("${at}/visitor")?))?
+        let name = at.split("/")[2].clone()
+        same("Ada", web("GET", "${at}/visitor", [("X-Test-Auth", ADA)], [])?.pair(), "200 \"Ada in ${name}\"")?
+    }
+}
+
+const FRIEND: str = "https://friends.test"
+const NEWS: str = "https://news.test"
+
+/// Friends may use every page, and one more site only `open`.
+test "web/gallery and other sites" {
+    provide { std.sys.Host } {
+        let at = gallery()?
+        for site in [FRIEND, NEWS] { same("`open`", allowed("${at}/open", site)?, site)? }
+        same("`open` for anybody", allowed("${at}/open", "https://evil.test")?, "")?
+        same("another page for a friend", allowed("${at}/until-change", FRIEND)?, FRIEND)?
+        for site in [NEWS, "https://evil.test"] { same("another page for ${site}", allowed("${at}/until-change", site)?, "")? }
+        same("the page itself", web("GET", "${at}/open", [("Origin", NEWS)], [])?.header("access-control-allow-origin"), NEWS)?
+    }
+}
+
+/// An answer is the same until the agent changes, for two seconds, or never.
+test "web/gallery remembers answers" {
+    provide { std.sys.Host } {
+        let at = gallery()?
+        let _ = paint(at, "x", "")?
+        let first = get("${at}/until-change")?.text()
+        same("nothing has changed", get("${at}/until-change")?.text(), first)?
+        let _ = paint(at, "x", "")?
+        ok("the answer from before the change", get("${at}/until-change")?.text() != first)?
+
+        let first = get("${at}/two-seconds")?.text()
+        same("within two seconds", get("${at}/two-seconds")?.text(), first)?
+        until("a new answer after two seconds", 20) { get("${at}/two-seconds")?.text() != first }?
+        ok("`cache: false` returned the same answer twice", get("${at}/always-new")?.text() != get("${at}/always-new")?.text())?
+    }
+}
+
+/// `until-change` is the same as long as the agent does not change, also for a new agent.
+test "web/first remembered answer" {
+    provide { std.sys.Host } {
+        let at = gallery()?
+        let first = get("${at}/until-change")?.text()
+        let second = get("${at}/until-change")?.text()
+        known_bug(
+            "no ticket",
+            "the first answer of a new agent is not remembered, though nothing has changed",
+            try { same("the second answer", second, first)? },
+        )
+    }
+}
+
+fn count_at(path: str) -> str needs { Machine } fails { Wrong } { web("POST", path, [], [])?.body_json()? }
+
+/// A request can choose a copy, in the query for a `Print` and in the path for a `Scan`.
+test "web/copies" {
+    provide { std.sys.Host } {
+        let name = new_name()?
+        let a = unique()?
+        let b = unique()?
+        for (query, count) in [("", "1"), ("?copy=${a}", "1"), ("?copy=${a}", "2"), ("?copy=${b}", "1"), ("", "2")] {
+            same("the count for `${query}`", count_at("/copies/${name}/count${query}")?, text(count))?
+        }
+        same_number("a wrong copy", web("POST", "/copies/${name}/count?copy=nonsense", [], [])?.status, 400)?
+
+        for (copy, count) in [(a.clone(), "1"), (a, "2"), (b, "1")] {
+            same("the count for ${copy}", count_at("/scans/${name}/${copy}/count")?, text(count))?
+        }
+        same_number("a wrong copy", web("POST", "/scans/${name}/nonsense/count", [], [])?.status, 400)?
+    }
+}
+
+fn press(at: str, page: str, language: str) -> Answer needs { Machine } fails { Wrong } {
+    let headers: Vec<(str, str)> = [("Content-Type", "text/plain")]
+    if !language.is_empty() { headers.push(("Content-Language", language.clone())) }
+    web("POST", "${at}/pages", headers, std.bytes.of_str(page))?
+}
+
+/// The whole body is the text, in English or German. An answer is a text, too.
+test "web/press text" {
+    provide { std.sys.Host } {
+        let name = new_name()?
+        let at = "/press/${name}"
+        same_json("three words", press(at, "eins zwei drei", "de")?.text(), r#"{"words": 3, "language": "de"}"#)?
+        same("two words", field(press(at, " a  b ", "")?.text(), ["words"])?, "2")?
+        same("no words", field(press(at, "", "")?.text(), ["words"])?, "0")?
+        ok("a page in French was accepted", press(at, "un deux", "fr")?.status >= 400)?
+
+        for path in ["/proof/moon?in=en", "/en/proofs/moon"] {
+            let proof = get("${at}${path}")?
+            same("the proof", proof.pair(), "200 moon by ${name}")?
+            same("the language", proof.header("content-language"), "en")?
+            has(proof.header("content-type"), ["text/plain"])?
+        }
+    }
+}
+
+/// The picture comes back turned around. It is a PNG of at most 1000 bytes.
+test "web/press pictures" {
+    provide { std.sys.Host } {
+        let at = "/press/${new_name()?}/pictures/one"
+        let png: Vec<(str, str)> = [("Content-Type", "image/png")]
+        let turned = web("POST", at, png, b"\x01\x02\x00\xff")?
+        ok("status ${turned.status}, ${turned.body.len()} bytes", turned.status == 200 && turned.body == b"\xff\x00\x02\x01".to_vec())?
+        same("the type", turned.header("content-type"), "image/png")?
+
+        same_number("1000 bytes", web("POST", at, png, Vec.filled(1000, 7u8))?.status, 200)?
+        ok("1001 bytes were accepted", web("POST", at, png, Vec.filled(1001, 7u8))?.status >= 400)?
+        ok("a GIF was accepted", web("POST", at, [("Content-Type", "image/gif")], "x")?.status >= 400)?
+    }
+}
+
+/// The answer is a number up to 100.
+test "web/press ink" {
+    provide { std.sys.Host } { same("the ink", get("/press/${new_name()?}/ink")?.pair(), "200 80")? }
+}
+
+/// Files come first, in the order of the mount, and the handler gets what is left.
+test "web/site files" {
+    provide { std.sys.Host } {
+        let home = get("/site")?
+        same("the first page", home.pair(), "200 <h1>Home</h1>\n")?
+        same("its header", home.header("x-frame-options"), "DENY")?
+        same("the logo", get("/site/assets/logo.txt")?.pair(), "200 new logo\n")?
+        same("an old file", get("/site/assets/print.txt")?.pair(), "200 only old\n")?
+        same("no file", get("/site/assets/none.txt?")?.pair(), r#"404 ["GET","/site/assets/none.txt","?"]"#)?
+        same("the leaflet", get("/leaflet/new/logo.txt")?.pair(), "200 new logo\n")?
+        same_number("no leaflet", get("/leaflet/nope")?.status, 404)?
+    }
+}
+
+/// It gets the verb, the path and the query as they were sent, and answers with any headers.
+test "web/site handler" {
+    provide { std.sys.Host } {
+        same("no query", get("/site/none")?.body_json()?, r#"["GET","/site/none","no query"]"#)?
+        same("an odd request", web("PURGE", "/site/%61?q=%2f+", [], [])?.body_json()?, r#"["PURGE","/site/%61","?q=%2f+"]"#)?
+        same("Ada", web("GET", "/site/hello", [("x-name", "Ada")], [])?.pair(), "200 welcome, Ada")?
+        same("a stranger", get("/site/hello")?.pair(), "200 welcome, stranger")?
+
+        let a = get("/site/cookies")?
+        same("the cookies page", a.pair(), "200 ")?
+        let cookies: Vec<str> = []
+        let odd: Vec<u8> = []
+        for (name, value) in a.headers.all {
+            if name == "set-cookie" { cookies.push(std.text.from_utf8_lossy(value)) }
+            if name == "x-bytes" { odd = value.clone() }
+        }
+        same("the cookies", std.text.join(cookies, " "), "a=1 b=2")?
+        ok("the header came as ${std.enc.hex_str(odd)}", odd == b"a\xc8\xff".to_vec())?
+
+        let name = new_name()?
+        for n in ["1", "2", "3"] { same("the count", get("/site/count?${name}")?.text(), n)? }
+    }
+}
+
+/// `size` takes ten bytes, and `shout` returns five megabytes in capitals.
+test "web/site bodies" {
+    provide { std.sys.Host } {
+        same("ten", web("POST", "/site/size", [], "x".repeat(10))?.pair(), "200 10 bytes")?
+        same("eleven", web("POST", "/site/size", [], "x".repeat(11))?.pair(), "413 more than 10 bytes")?
+        same("none", get("/site/size")?.pair(), "200 0 bytes")?
+
+        let big = all_bytes(20000)
+        let loud = [std.text.ascii_upper(b) for b in big]
+        let a = web("POST", "/site/shout", [], big)?
+        ok("status ${a.status}, ${a.body.len()} of ${big.len()} bytes, or others", a.status == 200 && a.body == loud)?
+    }
+}
+
+/// `shout` sends each part back as soon as it is there.
+test "web/site answers while the request goes on" {
+    provide { std.sys.Host } {
+        let fd = connect(suite()?.custom)?
+        defer std.sys.Net.close_quiet(move fd)
+        servers.send(fd, "POST /site/shout HTTP/1.1\r\nHost: ${host("features")?}\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n")?
+
+        // Without an answer in time, the test ends here.
+        until("an answer while the request goes on", 30) { std.sys.Net.readable(fd)? > 0 }?
+        let in_ = servers.Input.new()
+        has(std.text.from_utf8_lossy(in_.line(fd)?), ["200"])?
+        let _ = servers.Headers.read(mut in_, fd)?
+        same("the first part", std.text.from_utf8_lossy(servers.Payload.chunk(mut in_, fd)?), "ONE")?
+
+        servers.send(fd, "3\r\ntwo\r\n0\r\n\r\n")?
+        same("the second part", std.text.from_utf8_lossy(servers.Payload.chunk(mut in_, fd)?), "TWO")?
+        ok("there is more", servers.Payload.chunk(mut in_, fd)?.is_empty())?
+    }
+}
+
+/// CORS comes from the mount, and the OpenAPI document of the router is below it.
+test "web/site for other sites, and its document" {
+    provide { std.sys.Host } {
+        same("a friend", allowed("/site/hello", "https://friends.test")?, "https://friends.test")?
+        same("anybody", allowed("/site/hello", "https://evil.test")?, "")?
+        let a = get("/openapi.json")?
+        same_number("the document", a.status, 200)?
+        same("the greeting", field(a.text(), ["paths", "/site/hello", "get", "responses", "200", "description"])?, "A greeting")?
+    }
+}
+
+/// `/mirror` sends requests back to those who have signed in.
+test "web/mirror" {
+    provide { std.sys.Host } {
+        ok("a stranger was let in", is_sent_away(web("POST", "/mirror/x", [], "hi")?))?
+        let a = web("POST", "/mirror/x", [("X-Test-Auth", ADA)], b"\x00\xff")?
+        ok("status ${a.status}, body ${std.enc.hex_str(a.body)}", a.status == 201 && a.body == b"\x00\xff".to_vec())?
+        same("for whom", a.header("x-for"), "Ada")?
+        same("the verb", a.header("x-method"), "POST")?
+    }
+}

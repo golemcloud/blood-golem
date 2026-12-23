@@ -1,0 +1,96 @@
+/// examples/counter: state, failures, HTTP, and calls to other agents.
+namespace live;
+
+fn counter() -> Agent needs { Machine } fails { Wrong } { agent_in("counter", "Counter")? }
+
+fn entry(note: str, by: u64) -> str { "{ note: ${text(note)}, by: ${by}, tags: [] }" }
+
+/// `add` returns the sum of all steps, `log` the last steps, and `clear` starts again.
+test "counter/adds and remembers" {
+    provide { std.sys.Host } {
+        let c = counter()?
+        c.expect("total", [], "0")?
+        c.expect("add", ["2"], "2")?
+        c.expect("add", ["40"], "42")?
+        c.expect("add_entry", [r#"{ note: "tea", by: 1, tags: ["a", "b"] }"#], "43")?
+        c.expect("total", [], "43")?
+        c.expect("log", ["2"], r#"["+40", "tea a,b"]"#)?
+        c.expect("log", ["9"], r#"["+2", "+40", "tea a,b"]"#)?
+
+        let _ = c.call("clear", [])?
+        c.expect("total", [], "0")?
+        c.expect("log", ["9"], "[]")?
+    }
+}
+
+/// The largest step is 1000. An entry can also be blocked, always or until a number.
+test "counter/failures have types" {
+    provide { std.sys.Host } {
+        let c = counter()?
+        c.expect("add", ["1000"], "1000")?
+        same_json("add", c.fails_with("add", ["1001"])?, r#"{"limit": 1000}"#)?
+        same_json("too big", c.fails_with("add_entry", [entry("x", 1001)])?, r#"{"TooBig": {"limit": 1000}}"#)?
+        same_json("never", c.fails_with("add_entry", [entry("never", 1)])?, r#"{"Blocked": "Always"}"#)?
+        same_json("later", c.fails_with("add_entry", [entry("later", 1)])?, r#"{"Blocked": {"Until": 7}}"#)?
+
+        // A refused step changes nothing.
+        c.expect("total", [], "1000")?
+    }
+}
+
+/// `fan_out(5)` adds 5 and 10 to two others at once, then 5 to the first one again.
+test "counter/fan out adds to two others" {
+    provide { std.sys.Host } {
+        let name = new_name()?
+        let c = named("counter", "Counter", name)?
+        c.expect("fan_out", ["5"], "${5u64 + 10 + 10}")?
+        c.expect("total", [], "25")?
+        named("counter", "Counter", "${name}-a")?.expect("log", ["9"], r#"["+5", "+5"]"#)?
+        named("counter", "Counter", "${name}-b")?.expect("log", ["9"], r#"["+10"]"#)?
+
+        // The second counter refuses 1002.
+        same_json("fan_out", c.fails_with("fan_out", ["501"])?, r#"{"TooBig": {"limit": 1000}}"#)?
+    }
+}
+
+/// Golem fills in the caller, which is the developer here.
+test "counter/knows the caller" {
+    provide { std.sys.Host } { counter()?.expect("who", [], r#""golem user""#)? }
+}
+
+/// `add`, `total` and `log` have routes below /counters/{name}. A u64 is a text in JSON.
+test "counter/http routes" {
+    provide { std.sys.Host } {
+        let at = "/counters/${new_name()?}"
+        let sums = [("1", "1"), ("2", "3"), ("3", "6")]
+        for (by, sum) in sums { same("add", add_by_http(at, by)?.body_json()?, text(sum))? }
+
+        same("total", web_in("counter", "GET", "${at}/total", [], [])?.pair(), r#"200 "6""#)?
+        same("log", web_in("counter", "GET", "${at}/log?last=2", [], [])?.body_json()?, r#"["+2","+3"]"#)?
+
+        let refused = add_by_http(at, "1001")?
+        ok("status ${refused.status} for a step over the limit", refused.status >= 400)?
+        same("why", refused.body_json()?, r#"{"limit":"1000"}"#)?
+        same("total", web_in("counter", "GET", "${at}/total", [], [])?.body_json()?, r#""6""#)?
+    }
+}
+
+fn add_by_http(at: str, by: str) -> Answer needs { Machine } fails { Wrong } {
+    let body = "{\"by\": ${text(by)}}"
+    web_in("counter", "POST", "${at}/add", [("Content-Type", "application/json")], std.bytes.of_str(body))?
+}
+
+/// Golem saves the state as JSON after each third invocation. `new` is the first one.
+test "counter/snapshots every third call" {
+    provide { std.sys.Host } {
+        let c = counter()?
+        for _ in 0..6 { let _ = c.call("add", ["1"])? }
+        settles("the totals in the snapshots", 30, "2 5") { totals_in_snapshots(c)? }?
+    }
+}
+
+fn totals_in_snapshots(c: Agent) -> str needs { Machine } fails { Wrong } {
+    let out: Vec<str> = []
+    for e in c.entries_with("\"type\":\"Snapshot\"")? { out.push(field(e, ["entry", "data", "data", "state", "total"])?) }
+    std.text.join(out, " ")
+}

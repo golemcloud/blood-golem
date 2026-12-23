@@ -1,0 +1,92 @@
+/// What the runner has started, written to a file for the tests, which are processes of
+/// their own.
+namespace live;
+
+const STATE: str = "tests/.work/suite.json"
+
+@derive(std.Json)
+pub struct Suite {
+    pub golem: str,
+    pub blood: str,
+    pub wasm_opt: str,
+    /// Put before `PATH`, so that scripts find the same tools.
+    pub places: str,
+    /// The ports of our Golem server: for the API, and for the HTTP routes of agents.
+    pub router: u64,
+    pub custom: u64,
+    pub mcp: u64,
+    pub pid: u64,
+    /// The port of `examples/checks/servers`.
+    pub helper: u64,
+    pub helper_pid: u64,
+    /// The examples that are deployed.
+    pub deployed: Vec<str>,
+    /// Addresses of databases. An empty one says that there is none.
+    pub postgres: str,
+    pub mysql: str,
+    pub ignite: str,
+    /// The start of a command that runs MySQL's client, one word in each item.
+    pub mysql_client: Vec<str>,
+    /// Containers that the suite has started.
+    pub containers: Vec<str>,
+}
+
+pub fn suite() -> Suite needs { Machine } fails { Wrong } {
+    if !exists(STATE) { fail wrong("nothing is running. Start the tests with `blood run live.main`, see tests/README.md") }
+    let content = read_file(STATE)?
+    std.json.decode<Suite>(content) catch { e => fail wrong("${STATE}: ${e.format()}") }
+}
+
+pub fn Suite.save(s: Suite) needs { Machine } fails { Wrong } { write_file(STATE, std.json.encode(s))? }
+
+/// The environment for all programs. No setting of the maintainer's own Golem gets in.
+pub fn Suite.env(s: Suite) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name == "PATH" {
+            out.push("PATH=${s.places}:${value}")
+        } else if !name.starts_with("GOLEM") && name != "WASM_OPT" && name != QUIET {
+            out.push("${name}=${value}")
+        }
+    }
+    out.push("WASM_OPT=${s.wasm_opt}")
+    if s.router > 0 { out.push("GOLEM_BUILTIN_LOCAL_URL=http://localhost:${s.router}") }
+    out
+}
+
+/// A name that no agent had before, so that tests do not meet each other.
+pub fn new_name() -> str needs { std.sys.Random, std.sys.Stdio } fails { Wrong } { "n${unique()?.replace("-", "")[..12]}" }
+
+/// Finds the tools on `PATH`, or where `$GOLEM`, `$BLOOD`, `$WASM_TOOLS` and `$WASM_OPT` say.
+pub fn Suite.find() -> Suite needs { Machine } fails { Wrong } {
+    let golem = tool("GOLEM", "golem")?
+    let blood = tool("BLOOD", "blood")?
+    let wasm_tools = tool("WASM_TOOLS", "wasm-tools")?
+    let wasm_opt = tool("WASM_OPT", "wasm-opt")?
+    let places = "${std.path.parent(blood) ?? "."}:${std.path.parent(wasm_tools) ?? "."}"
+    Suite {
+        golem, blood, wasm_opt, places, router: 0, custom: 0, mcp: 0, pid: 0, helper: 0, helper_pid: 0, deployed: [],
+        postgres: "", mysql: "", ignite: "", mysql_client: [], containers: [],
+    }
+}
+
+fn tool(variable: str, name: str) -> str needs { Machine } fails { Wrong } {
+    let wanted = std.sys.Env.var_non_empty(variable) ?? name.clone()
+    if wanted.contains("/") {
+        if exists(wanted) { return wanted }
+        fail wrong("$$${variable} is ${wanted}, which does not exist")
+    }
+    match std.sys.which(wanted, .AllowScripts) {
+        .Some(path) => path,
+        .None => fail wrong("${wanted} is not on PATH, and $$${variable} does not name it"),
+    }
+}
+
+pub fn Suite.versions(s: Suite) -> str needs { Machine } fails { Wrong } {
+    let out: Vec<str> = []
+    for command in [s.golem.clone(), s.blood.clone(), "wasm-tools", s.wasm_opt.clone()] {
+        let shown = run_ok(".", 30, [command.clone(), "--version"], s.env())?
+        out.push(shown.lines().get_cloned(0) ?? "")
+    }
+    std.text.join(out, ", ")
+}

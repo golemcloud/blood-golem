@@ -1,0 +1,161 @@
+/// What every test uses: comparing, waiting, and saying what went wrong.
+namespace live;
+
+/// The services that the suite uses.
+pub bundle Machine = {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Stdio, std.sys.Random,
+}
+
+/// Something is not as it should be. The words are on standard error already.
+pub struct Wrong { pub why: str }
+
+pub fn wrong(why: str) -> Wrong needs { std.sys.Stdio } {
+    say("WRONG ${why}")
+    Wrong { why: why.clone() }
+}
+
+/// Writes a line to the log of the test, which is its standard error.
+pub fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// The start of a long text.
+pub fn short(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    "${text[..text.floor_char_boundary(limit)]}… (${text.len()} bytes)"
+}
+
+pub fn ok(what: str, yes: bool) needs { std.sys.Stdio } fails { Wrong } {
+    if !yes { fail wrong(what) }
+}
+
+/// Both texts are the same, byte for byte.
+pub fn same(what: str, got: str, want: str) needs { std.sys.Stdio } fails { Wrong } {
+    if got != want { fail wrong("${what}:\n  got    ${short(got, 3000)}\n  wanted ${short(want, 3000)}") }
+}
+
+pub fn same_number(what: str, got: u64, want: u64) needs { std.sys.Stdio } fails { Wrong } {
+    same(what, "${got}", "${want}")?
+}
+
+/// Both texts are the same JSON. The order of keys and spaces do not count.
+pub fn same_json(what: str, got: str, want: str) needs { std.sys.Stdio } fails { Wrong } {
+    same(what, sorted_json(json(got)?), sorted_json(json(want)?))?
+}
+
+/// All `parts` are in the text, in this order.
+pub fn has(text: str, parts: [str]) needs { std.sys.Stdio } fails { Wrong } {
+    let at = 0u64
+    for part in parts {
+        at = text.find_from(part, at) catch { _ => fail wrong("`${part}` is missing in:\n  ${short(text, 3000)}") }
+        at += part.len()
+    }
+}
+
+// --- JSON ---
+
+pub fn json(text: str) -> std.json.Value needs { std.sys.Stdio } fails { Wrong } {
+    std.json.Value.parse(text) catch { e => fail wrong("${e.format()} in ${short(text, 1000)}") }
+}
+
+/// A text as JSON, which is also how Golem's command line wants it.
+pub fn text(s: str) -> str { std.json.encode(s) }
+
+/// The part of a JSON value that is reached by these keys and numbers.
+pub fn at(v: std.json.Value, path: [str]) -> std.json.Value needs { std.sys.Stdio } fails { Wrong } {
+    let here = v.clone()
+    for step in path {
+        let next = if here.is_array() { here.at(std.text.parse_u64(step) ?? std.u64.MAX) ?? std.json.Value.Null } else { here.get(step) ?? std.json.Value.Null }
+        if next.is_null() { fail wrong("no `${step}` in ${short(here.encode(), 1000)}") }
+        here = next
+    }
+    here
+}
+
+/// The same for a text in JSON. Texts lose their quotes, everything else stays JSON.
+pub fn field(document: str, path: [str]) -> str needs { std.sys.Stdio } fails { Wrong } { plain_text(at(json(document)?, path)?) }
+
+pub fn plain_text(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
+
+/// The items of a list in JSON.
+pub fn items(document: str) -> Vec<str> needs { std.sys.Stdio } fails { Wrong } {
+    let list = json(document)?
+    ok("a list is expected: ${short(document, 500)}", list.is_array())?
+    let out: Vec<str> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { out.push(item.encode()) } }
+    out
+}
+
+fn sorted_json(v: std.json.Value) -> str {
+    match v {
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(sorted_json(items[i])) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        .Object { keys, values } => {
+            let parts: Vec<str> = []
+            for i in 0..keys.len() { parts.push("${text(keys[i])}:${sorted_json(values[i])}") }
+            parts.sort()
+            "{${std.text.join(parts, ",")}}"
+        },
+        _ => v.encode(),
+    }
+}
+
+// --- Waiting ---
+
+/// A moment after which it is no use to wait longer.
+@derive(Copy) pub struct Deadline { end: u64 }
+
+pub fn Deadline.after(seconds: u64) -> Deadline needs { std.sys.Clock } {
+    Deadline { end: std.sys.Clock.now() + seconds * 1_000_000_000 }
+}
+
+/// Waits a little, or fails when the time is over.
+pub fn Deadline.pause(d: Deadline, what: str) needs { std.sys.Clock, std.sys.Stdio } fails { Wrong } {
+    if std.sys.Clock.now() > d.end { fail wrong("too late: ${what}") }
+    std.time.sleep(std.time.millis(150))
+}
+
+/// Calls `look` until it returns true.
+pub fn until(
+    what: str,
+    seconds: u64,
+    look: () -> bool fails E,
+) needs { std.sys.Clock, std.sys.Stdio } fails { Wrong, E } {
+    let deadline = Deadline.after(seconds)
+    while !look()? { deadline.pause(what)? }
+}
+
+/// Waits until `look` returns `want`, and shows the last answer when it does not.
+pub fn settles(
+    what: str,
+    seconds: u64,
+    want: str,
+    look: () -> str fails E,
+) needs { std.sys.Clock, std.sys.Stdio } fails { Wrong, E } {
+    let deadline = Deadline.after(seconds)
+    loop {
+        let got = look()?
+        if got == want { return }
+        deadline.pause("${what}:\n  got    ${short(got, 3000)}\n  wanted ${want}")?
+    }
+}
+
+// --- Tests that cannot run, and known bugs ---
+
+/// The runner looks for these at the start of a line.
+pub const SKIPPED: str = "SKIPPED "
+pub const KNOWN: str = "KNOWN "
+pub const FIXED: str = "FIXED "
+
+/// Tells the runner that a test has not run. Return from the test afterwards.
+pub fn skip(why: str) needs { std.sys.Stdio } { say("${SKIPPED}${why}") }
+
+/// `outcome` is a failure because of a bug of Golem. The runner reports it loudly when it
+/// is not a failure any more.
+pub fn known_bug(ticket: str, what: str, outcome: Result<(), Wrong>) needs { std.sys.Stdio } {
+    match outcome {
+        .Err(_) => say("${KNOWN}${ticket}: ${what}"),
+        .Ok(_) => say("${FIXED}${ticket} seems to be fixed (${what}). Remove `known_bug` from this test, and the workaround"),
+    }
+}

@@ -1,0 +1,128 @@
+/// A small HTTP client. It sends any verb, path and header just as they are, and returns
+/// headers that are no text.
+namespace live;
+
+pub struct Answer { pub status: u64, pub headers: servers.Headers, pub body: Vec<u8> }
+
+pub fn Answer.text(a: Answer) -> str { std.text.from_utf8_lossy(a.body) }
+
+/// The body, which has to be JSON, without spaces.
+pub fn Answer.body_json(a: Answer) -> str needs { std.sys.Stdio } fails { Wrong } { json(a.text())?.encode() }
+
+/// The first header with this name, or an empty text.
+pub fn Answer.header(a: Answer, name: str) -> str { a.headers.get(name) ?? "" }
+
+/// Status and body, for comparing both at once.
+pub fn Answer.pair(a: Answer) -> str { "${a.status} ${a.text()}" }
+
+fn lost(e: servers.Gone) -> Wrong needs { std.sys.Stdio } { wrong("the connection failed: ${e.why}") }
+
+pub fn connect(port: u64) -> std.os.Fd needs { Machine } fails { Wrong } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None) catch {
+        e => fail wrong("no connection to port ${port}: ${std.text.show(e)}")
+    }
+}
+
+fn is_listening(port: u64) -> bool needs { Machine } {
+    match (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None)) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+/// Sends a request to a port of this machine.
+pub fn ask(port: u64, method: str, path: str, headers: [(str, str)], body: [u8]) -> Answer needs { Machine } fails { Wrong } {
+    let fd = connect(port)?
+    defer std.sys.Net.close_quiet(move fd)
+
+    let head = "${method} ${path} HTTP/1.1\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n"
+    let host = false
+    for (name, value) in headers {
+        head.push("${name}: ${value}\r\n")
+        host = host || name == "Host"
+    }
+    if !host { head.push("Host: 127.0.0.1:${port}\r\n") }
+    head.push("\r\n")
+    servers.send(fd, head) catch { e => fail lost(e) }
+    // The server may refuse the request before it has read all of it.
+    servers.send(fd, body) catch { _ => () }
+
+    let in_ = servers.Input.new()
+    read_answer(fd, mut in_) catch { e => fail lost(e) }
+}
+
+fn read_answer(fd: std.os.Fd, mut in_: servers.Input) -> Answer needs { std.sys.Net } fails { servers.Gone } {
+    let first = std.text.from_utf8_lossy(in_.line(fd)?)
+    let words = first.split(" ")
+    if words.len() < 2 { fail servers.Gone { why: "`${first}` is no answer" } }
+    let status = std.text.parse_u64(words[1]) catch { _ => fail servers.Gone { why: "`${first}` has no status" } }
+    let headers = servers.Headers.read(mut in_, fd)?
+
+    let known = headers.get("transfer-encoding").is_some() || headers.get("content-length").is_some()
+    if known || status == 204 || status == 304 {
+        return Answer { status, body: servers.Payload.read(mut in_, fd, headers)?.bytes, headers }
+    }
+    // The body ends with the connection.
+    while in_.more(fd)? {}
+    let rest = in_.bytes.view_range(in_.at, in_.bytes.len()).to_vec()
+    Answer { status, headers, body: rest }
+}
+
+/// The name under which the routes of an example are found.
+pub fn host(app: str) -> str needs { Machine } fails { Wrong } { "${app}.localhost:${suite()?.custom}" }
+
+/// A request to the routes of examples/features.
+pub fn web(method: str, path: str, headers: [(str, str)], body: [u8]) -> Answer needs { Machine } fails { Wrong } {
+    web_in("features", method, path, headers, body)?
+}
+
+pub fn web_in(app: str, method: str, path: str, headers: [(str, str)], body: [u8]) -> Answer needs { Machine } fails { Wrong } {
+    let all: Vec<(str, str)> = [("Host", host(app)?)]
+    for h in headers { all.push(h.clone()) }
+    let a = ask(suite()?.custom, method, path, all, body)?
+    say("${method} ${path} ${short(std.text.from_utf8_lossy(body), 300)}\n-> ${a.status} ${short(a.text(), 1000)}")
+    a
+}
+
+pub fn get(path: str) -> Answer needs { Machine } fails { Wrong } { web("GET", path, [], [])? }
+
+/// Posts JSON to examples/features.
+pub fn post(path: str, document: str) -> Answer needs { Machine } fails { Wrong } {
+    web("POST", path, [("Content-Type", "application/json")], std.bytes.of_str(document))?
+}
+
+// --- The server of the examples ---
+
+/// An address at `examples/checks/servers`, for agents.
+pub fn helper_url(path: str) -> str needs { Machine } fails { Wrong } { "http://127.0.0.1:${suite()?.helper}${path}" }
+
+/// Asks the same server directly.
+pub fn helper(path: str) -> str needs { Machine } fails { Wrong } { ask(suite()?.helper, "GET", path, [], [])?.text() }
+
+/// The program that serves these addresses.
+const HELPER: str = "tests/.work/servers"
+
+pub fn Suite.start_helper(mut s: Suite) needs { Machine } fails { Wrong } {
+    let program = absolute(HELPER)?
+    let _ = run_ok(".", 600, [s.blood.clone(), "build", "servers.main", "-o", program.clone()], s.env())?
+    let port = free_port()?
+
+    let command = std.sys.command(program)
+    std.sys.arg(mut command, "${port}")
+    command.stdout = .Null
+    command.stderr = .File { path: absolute("${WORK}/servers.log")?, append: true }
+    s.helper_pid = launch(command)?
+    s.helper = port
+    until("the start of examples/checks/servers", 30) { is_listening(port) }?
+    s.save()?
+}
+
+fn free_port() -> u64 needs { Machine } fails { Wrong } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { e => fail wrong(std.text.show(e)) }
+    defer std.sys.Net.close_quiet(move fd)
+    let port = std.sys.Net.local_port(fd) catch { e => fail wrong(std.text.show(e)) }
+    port.to_u64()
+}

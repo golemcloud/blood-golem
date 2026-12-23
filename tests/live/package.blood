@@ -1,0 +1,5 @@
+Package {
+    name: "live"
+    entry: "live.main"
+    deps: [Dep { name: "servers", source: .Path { path: "../../examples/checks/servers" } }]
+}

@@ -1,0 +1,278 @@
+/// Runs all tests of the SDK against the installed versions of Blood and Golem:
+///
+///     blood run live.main -- [OPTION..] [TEXT..]
+///
+/// See tests/README.md. The tests themselves are in the files `*_tests.blood`.
+namespace live;
+
+const USAGE: str = """
+    usage: blood run live.main -- [OPTION..] [TEXT..]
+
+    Without TEXT, everything runs. Otherwise only tests with one of the texts in GROUP/NAME.
+
+      --list     names the tests, and runs none
+      --strict   skipped tests and fixed bugs of Golem are failures, too
+      --keep     leaves Golem running, for `blood test tests/live -k NAME`
+      --stop     stops what --keep or an interrupted run has left
+    """
+
+/// Tests that need the same examples.
+struct Group {
+    name: str,
+    apps: Vec<str>,
+    /// Its tests get in each other's way, so they run one after the other.
+    alone: bool = false,
+}
+
+/// All groups in the order in which they run: the ones that kill the server come last.
+fn groups() -> Vec<Group> {
+    [
+        Group { name: "offline", apps: [], alone: true },
+        Group { name: "counter", apps: ["counter"] },
+        Group { name: "laboratory", apps: ["features"] },
+        Group { name: "machine", apps: ["features"] },
+        Group { name: "quotas", apps: ["features"], alone: true },
+        Group { name: "permissions", apps: ["features"] },
+        Group { name: "values", apps: ["features"] },
+        Group { name: "reflection", apps: ["features"] },
+        Group { name: "retries", apps: ["features"] },
+        Group { name: "http", apps: ["features"] },
+        Group { name: "web", apps: ["features"] },
+        Group { name: "streams", apps: ["features"] },
+        Group { name: "pipes", apps: ["features"] },
+        Group { name: "tools", apps: ["features"] },
+        Group { name: "history", apps: ["features"], alone: true },
+        Group { name: "libraries", apps: ["libraries"] },
+        Group { name: "checks", apps: ["checks"] },
+        Group { name: "databases", apps: ["databases"] },
+        Group { name: "plugin", apps: ["watcher"], alone: true },
+        Group { name: "crash", apps: ["features"], alone: true },
+        Group { name: "database-crash", apps: ["databases"], alone: true },
+    ]
+}
+
+struct Options { texts: Vec<str>, list: bool = false, strict: bool = false, keep: bool = false, stop: bool = false }
+
+/// How a test ended, and what there is to say about it.
+struct Verdict { how: str, name: str, why: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let quiet = std.sys.EnvPatch.new().set(QUIET, "yes") catch { _ => return 2 }
+        provide { std.sys.Env.Overlay(move quiet) } { start_all() }
+    }
+}
+
+fn start_all() -> u8 needs { Machine } {
+    let options = Options { texts: [] }
+    for a in std.os.args() {
+        match a {
+            "--list" => options.list = true,
+            "--strict" => options.strict = true,
+            "--keep" => options.keep = true,
+            "--stop" => options.stop = true,
+            _ => {
+                if a.starts_with("-") {
+                    print(USAGE)
+                    return 2
+                }
+                options.texts.push(a.clone())
+            },
+        }
+    }
+    try { run_all(options)? } catch { Wrong { .. } => 2 }
+}
+
+fn print(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${line}\n") catch { _ => () } }
+
+fn run_all(options: Options) -> u8 needs { Machine } fails { Wrong } {
+    ok("run this in the root of the repository", exists("tests/live/package.blood"))?
+    let chosen = choose(find_tests()?, options.texts)?
+    if options.list {
+        for name in chosen { print(name) }
+        print("${chosen.len()} tests")
+        return 0
+    }
+
+    std.sys.Fs.make_dir_all(WORK) catch { e => fail wrong(std.text.show(e)) }
+    let lock = std.sys.Fs.open("${WORK}/lock", .Append) catch { e => fail wrong(std.text.show(e)) }
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch { _ => fail wrong("another run uses this checkout") }
+
+    clean_up()?
+    if options.stop { return 0 }
+
+    let began = std.time.Timer.start()
+    let s = Suite.find()?
+    let versions = s.versions()?
+    print(versions)
+
+    let verdicts = try { run_chosen(mut s, chosen)? }
+    if options.keep { print("Golem goes on. End it with --stop") } else { clean_up()? }
+    print("\n${versions}")
+    match verdicts {
+        .Ok(all) => report(all, options, began.elapsed_ms() / 1000),
+        .Err(_) => 1,
+    }
+}
+
+/// Ends the server and the helper of an earlier run, and removes their data.
+fn clean_up() needs { Machine } fails { Wrong } {
+    if exists(STATE) {
+        let s = suite()?
+        s.kill()?
+        if s.helper_pid > 0 && (read_file("/proc/${s.helper_pid}/cmdline") ?? "").contains(absolute(HELPER)?) {
+            std.sys.Process.kill(s.helper_pid, 9) catch { _ => () }
+        }
+        for c in s.containers { let _ = run(".", 60, ["docker", "rm", "-f", "-v", c.clone()], s.env())? }
+        std.sys.Fs.remove(STATE) catch { e => fail wrong(std.text.show(e)) }
+    }
+    std.sys.Fs.remove_tree("${WORK}/data") catch { _ => () }
+}
+
+/// The names of all tests, as `GROUP/NAME`.
+fn find_tests() -> Vec<str> needs { Machine } fails { Wrong } {
+    let c = std.sys.command(std.sys.Env.var_non_empty("BLOOD") ?? "blood")
+    for a in ["--json", "test", "tests/live", "--list"] { std.sys.arg(mut c, a) }
+    let out = std.sys.Process.run_status(c) catch { e => fail wrong("blood: ${std.text.show(e)}") }
+    let report = json(out.stdout)?
+    let refused = at(report, ["refusals"])?
+    if refused.len() > 0 { fail wrong("the tests do not compile:\n${plain_text(at(refused, ["0", "why"])?)}") }
+
+    let choices = at(report, ["choices"])?
+    let names: Vec<str> = []
+    for i in 0..choices.len() { names.push(short_name(plain_text(at(choices, ["${i}", "name"])?))) }
+    names
+}
+
+/// Blood puts the namespace before the name of a test.
+fn short_name(name: str) -> str { name.strip_prefix("live.") ?? name.clone() }
+
+fn is_wanted(name: str, texts: Vec<str>) -> bool {
+    for t in texts { if name.contains(t) { return true } }
+    texts.is_empty()
+}
+
+fn choose(all: Vec<str>, texts: Vec<str>) -> Vec<str> needs { std.sys.Stdio } fails { Wrong } {
+    let known = [g.name.clone() for g in groups()]
+    let out: Vec<str> = []
+    for g in known {
+        for name in all {
+            if name.starts_with("${g}/") && is_wanted(name, texts) { out.push(name.clone()) }
+        }
+    }
+    for name in all { if !known.contains(name.split("/")[0]) { fail wrong("`${name}` is in no group of tests/live/src/main.blood") } }
+    if out.is_empty() { fail wrong("no test has such a name, see --list") }
+    out
+}
+
+fn run_chosen(mut s: Suite, chosen: Vec<str>) -> Vec<Verdict> needs { Machine } fails { Wrong } {
+    for d in ["out", "logs", "apps"] { std.sys.Fs.remove_tree("${WORK}/${d}") catch { _ => () } }
+    if exists("${WORK}/server.log") { std.sys.Fs.remove("${WORK}/server.log") catch { _ => () } }
+    write_file("${WORK}/server.log", "")?
+    s.save()?
+
+    let verdicts: Vec<Verdict> = []
+    let tried: Vec<str> = []
+    for g in groups() {
+        let names = [n.clone() for n in chosen if n.starts_with("${g.name}/")]
+        if names.is_empty() { continue }
+
+        if !g.apps.is_empty() && s.router == 0 {
+            s.serve()?
+            s.start_helper()?
+        }
+        for app in g.apps {
+            if tried.contains(app) { continue }
+            tried.push(app.clone())
+            verdicts.push(try_to_deploy(app))
+        }
+        for v in run_group(g, names)? { verdicts.push(v.clone()) }
+        // A test can restart the server.
+        s = suite()?
+    }
+    verdicts
+}
+
+fn try_to_deploy(app: str) -> Verdict needs { Machine } {
+    let began = std.time.Timer.start()
+    let done = try {
+        if app == "databases" {
+            let s = suite()?
+            s.open_databases()?
+        }
+        deploy(app)?
+    }
+    let v = match done {
+        .Ok(_) => Verdict { how: "PASS", name: "deploy/${app}", why: "" },
+        .Err(e) => Verdict { how: "FAIL", name: "deploy/${app}", why: e.why.clone() },
+    }
+    show_verdict(v)
+    print("     (${began.elapsed_ms() / 1000} s)")
+    v
+}
+
+fn run_group(g: Group, names: Vec<str>) -> Vec<Verdict> needs { Machine } fails { Wrong } {
+    let began = std.time.Timer.start()
+    let s = suite()?
+    let args: Vec<str> = [s.blood.clone(), "--json", "test", "--show-output", "--timeout", "1200"]
+    for n in names { args.push("live.${n}") }
+    let env = s.env()
+    // The result depends on more than the code.
+    env.push("BLOOD_NO_VERDICT_CACHE=1")
+    env.push(if g.alone { "BLOOD_JOBS=1" } else { "BLOOD_JOBS=6" })
+
+    let e = run(".", 7200, args, env)?
+    let choices = at(json(e.out)?, ["choices"])?
+    let out: Vec<Verdict> = []
+    for i in 0..choices.len() {
+        let v = verdict_of(choices.at(i) ?? std.json.Value.Null)?
+        show_verdict(v)
+        out.push(v)
+    }
+    if out.len() != names.len() { fail wrong("${names.len()} tests of ${g.name} were chosen, and ${out.len()} ran") }
+    print("     ${g.name}: ${out.len()} tests in ${began.elapsed_ms() / 1000} s")
+    out
+}
+
+/// Reads how Blood tells about one test, and keeps its log.
+fn verdict_of(choice: std.json.Value) -> Verdict needs { Machine } fails { Wrong } {
+    let name = short_name(plain_text(at(choice, ["name"])?))
+    let refusal = plain_text(at(choice, ["refusal"])?)
+    if !refusal.is_empty() { return Verdict { how: "FAIL", name, why: refusal } }
+
+    let seen = at(choice, ["observation"])?
+    let log = "${plain_text(at(seen, ["detail"])?)}\n${plain_text(at(seen, ["stderr"])?)}"
+    let file = "${WORK}/logs/${name.replace("/", ".").replace(" ", "-")}.log"
+    write_file(file, log)?
+
+    if plain_text(at(seen, ["stop"])?) != "Complete" {
+        let why = match (try log.rfind("WRONG ")) { .Ok(from) => log[from + 6..].clone(), .Err(_) => log.clone() }
+        return Verdict { how: "FAIL", name, why: "${short(why.trim(), 1500)}\n     log: ${file}" }
+    }
+    for line in log.lines() {
+        for mark in [SKIPPED, KNOWN, FIXED] {
+            if line.starts_with(mark) { return Verdict { how: mark.trim(), name, why: line[mark.len()..].clone() } }
+        }
+    }
+    Verdict { how: "PASS", name, why: "" }
+}
+
+fn show_verdict(v: Verdict) needs { std.sys.Stdio } {
+    print(if v.why.is_empty() { "${v.how} ${v.name}" } else { "${v.how} ${v.name}: ${v.why}" })
+}
+
+/// The summary. Returns the exit code.
+fn report(all: Vec<Verdict>, options: Options, seconds: u64) -> u8 needs { std.sys.Stdio } {
+    let counts: Vec<str> = []
+    let bad = 0u64
+    for how in ["PASS", "SKIPPED", "KNOWN", "FIXED", "FAIL"] {
+        let these = [v.clone() for v in all if v.how == how]
+        counts.push("${these.len()} ${how}")
+        if how == "PASS" { continue }
+        for v in these { print("${how} ${v.name}: ${v.why.lines().get_cloned(0) ?? ""}") }
+        if how == "FAIL" || (options.strict && how != "KNOWN") { bad += these.len() }
+    }
+    print("${std.text.join(counts, ", ")} in ${seconds} s")
+    if bad > 0 { 1 } else { 0 }
+}

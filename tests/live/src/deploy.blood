@@ -1,0 +1,30 @@
+/// Deploying the examples to the server of the suite. The manifests stay as they are:
+/// changed copies lead from another directory to the same examples.
+namespace live;
+
+/// The address in examples/databases/golem.yaml.
+const POSTGRES_IN_MANIFEST: str = "postgres://blood@127.0.0.1:15432/postgres"
+
+/// The manifest of an example, but for our ports and databases, and for another place.
+pub fn manifest(s: Suite, app: str) -> str needs { Machine } fails { Wrong } {
+    let there = "../../../../examples/${app}"
+    let whole = read_file("examples/${app}/golem.yaml")?
+    if !whole.contains("dir: .\n") { fail wrong("examples/${app}/golem.yaml has another `dir` now") }
+    if app == "databases" && !whole.contains(POSTGRES_IN_MANIFEST) {
+        fail wrong("examples/databases/golem.yaml has another address of Postgres now")
+    }
+    whole
+        .replace("dir: .\n", "dir: ${there}\n")
+        .replace("sourcePath: ./", "sourcePath: ${there}/")
+        .replace("localhost:9006", "localhost:${s.custom}")
+        .replace(POSTGRES_IN_MANIFEST, s.postgres)
+}
+
+/// Builds an example with the installed tools, and deploys it.
+pub fn deploy(app: str) needs { Machine } fails { Wrong } {
+    let s = suite()?
+    write_file("${WORK}/apps/${app}/golem.yaml", manifest(s, app)?)?
+    let _ = golem_ok(app, 1800, ["deploy", "--force-build"])?
+    s.deployed.push(app.clone())
+    s.save()?
+}

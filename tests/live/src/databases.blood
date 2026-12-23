@@ -1,0 +1,120 @@
+/// Postgres, MySQL and Ignite: at addresses from the environment, or in containers.
+namespace live;
+
+/// How to find or start one of the databases. The manifest of examples/databases gives
+/// rights to databases with these names.
+struct Kind { name: str, database: str, port: u64, variable: str, image: str, address: str, options: Vec<str>, ready: Vec<str> }
+
+fn postgres_kind() -> Kind {
+    Kind {
+        name: "postgres", database: "/postgres", port: 5432, variable: "TEST_POSTGRES", image: "POSTGRES_IMAGE",
+        address: "postgres://blood@127.0.0.1:PORT/postgres",
+        options: ["-e", "POSTGRES_USER=blood", "-e", "POSTGRES_DB=postgres", "-e", "POSTGRES_HOST_AUTH_METHOD=trust"],
+        ready: ["psql", "-h", "127.0.0.1", "-U", "blood", "-d", "postgres", "-c", "select 1"],
+    }
+}
+
+fn mysql_kind() -> Kind {
+    Kind {
+        name: "mysql", database: "/golem_test", port: 3306, variable: "TEST_MYSQL", image: "MYSQL_IMAGE",
+        address: "mysql://root@127.0.0.1:PORT/golem_test",
+        options: ["-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", "-e", "MYSQL_ROOT_HOST=%", "-e", "MYSQL_DATABASE=golem_test"],
+        ready: ["mysql", "-h", "127.0.0.1", "-u", "root", "golem_test", "-e", "select 1"],
+    }
+}
+
+fn ignite_kind() -> Kind {
+    Kind {
+        name: "ignite", database: "", port: 10800, variable: "TEST_IGNITE", image: "IGNITE_IMAGE",
+        address: "ignite://127.0.0.1:PORT",
+        // Golem reads dates a day early when Ignite is not in UTC: GOL-2379.
+        options: ["-e", "TZ=UTC"],
+        ready: [],
+    }
+}
+
+/// Finds or starts all three. An address stays empty when there is no way to get one.
+pub fn Suite.open_databases(mut s: Suite) needs { Machine } fails { Wrong } {
+    s.postgres = s.open_database(postgres_kind())?
+    s.mysql = s.open_database(mysql_kind())?
+    s.ignite = s.open_database(ignite_kind())?
+    s.save()?
+}
+
+fn Suite.open_database(mut s: Suite, k: Kind) -> str needs { Machine } fails { Wrong } {
+    if std.sys.Env.var_non_empty(k.variable) is .Some(address) {
+        s.use_database(k, address)?
+        return address
+    }
+    let docker = std.sys.which("docker", .AllowScripts) is .Some(_) && run(".", 30, ["docker", "info"], s.env())?.code == 0
+    if !docker { return "" }
+
+    let container = "blood-golem-${k.name}-${new_name()?}"
+    s.containers.push(container.clone())
+    s.save()?
+    let args: Vec<str> = ["docker", "run", "-d", "--name", container.clone(), "-p", "127.0.0.1::${k.port}"]
+    for o in k.options { args.push(o.clone()) }
+    args.push(pinned(k.image)?)
+    let _ = run_ok(".", 900, args, s.env())?
+
+    // It prints `127.0.0.1:PORT`.
+    let shown = run_ok(".", 30, ["docker", "port", container.clone(), "${k.port}"], s.env())?.trim()
+    let port = after_last(shown, ":")
+    let env = s.env()
+    until("the start of ${k.name}", 180) { is_ready(k, container, env)? }?
+    if k.name == "mysql" { s.mysql_client = ["docker", "exec", container.clone(), "mysql", "-u", "root", "golem_test"] }
+    k.address.replace("PORT", port)
+}
+
+fn after_last(s: str, mark: str) -> str {
+    let from = s.rfind(mark) catch { _ => return s.clone() }
+    s[from + mark.len()..].clone()
+}
+
+/// An open port is not enough: the images start their servers twice.
+fn is_ready(k: Kind, container: str, env: Vec<str>) -> bool needs { Machine } fails { Wrong } {
+    if k.ready.is_empty() {
+        let logs = run(".", 30, ["docker", "logs", container.clone()], env)?
+        return logs.out.contains("Ignite node started OK")
+    }
+    let args: Vec<str> = ["docker", "exec", container.clone()]
+    for a in k.ready { args.push(a.clone()) }
+    run(".", 30, args, env)?.code == 0
+}
+
+/// Checks an address from the environment.
+fn Suite.use_database(mut s: Suite, k: Kind, address: str) needs { Machine } fails { Wrong } {
+    ok("${k.variable} has to look like ${k.address}", address.starts_with("${k.name}://") && address.ends_with(k.database))?
+    let rest = address[k.name.len() + 3..].clone()
+    let whole = rest.split("/")[0].clone()
+    let place = after_last(whole, "@")
+    let parts = place.split(":")
+    let port = if parts.len() > 1 { std.text.parse_u64(parts[1]) ?? 0 } else { k.port }
+    if parts[0] == "127.0.0.1" || parts[0] == "localhost" { ok("${k.variable}=${address} does not answer", is_listening(port))? }
+
+    if k.name == "mysql" {
+        let user = if whole.contains("@") { whole.split("@")[0].split(":")[0].clone() } else { "root" }
+        let client = std.sys.Env.var_non_empty("MYSQL") ?? "mysql"
+        s.mysql_client = [client, "--no-defaults", "-h", parts[0].clone(), "-P", "${port}", "-u", user, "golem_test"]
+    }
+}
+
+/// A version from tests/versions.env, unless the environment has another one.
+fn pinned(name: str) -> str needs { Machine } fails { Wrong } {
+    if std.sys.Env.var_non_empty(name) is .Some(version) { return version }
+    for line in read_file("tests/versions.env")?.lines() {
+        if line.starts_with("${name}=") { return line[name.len() + 1..].trim() }
+    }
+    fail wrong("tests/versions.env has no ${name}")
+}
+
+/// Runs statements in MySQL as somebody else than the agent.
+pub fn mysql(statements: str) -> Ended needs { Machine } fails { Wrong } {
+    let s = suite()?
+    let args = s.mysql_client.clone()
+    for a in ["-N", "-e", statements.clone()] { args.push(a.clone()) }
+    run(".", 60, args, s.env())?
+}
+
+/// Why there is no such database.
+pub fn no_database(variable: str) -> str { "docker does not run, and ${variable} is not set" }
