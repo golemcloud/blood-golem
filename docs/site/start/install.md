@@ -6,7 +6,7 @@ To write Golem agents in Blood you need four tools: the Golem CLI, the Blood com
 
 | Tool | Why | Where |
 |---|---|---|
-| `golem` 1.6.5 or a later 1.6 | deploys and calls agents, and runs a local server | [golem.cloud](https://golem.cloud) |
+| `golem` 1.6.6 or a later 1.6 | deploys and calls agents, and runs a local server | [golem.cloud](https://golem.cloud) |
 | `blood` 0.0.19 | compiles and tests the Blood code | [Blood: get started](https://github.com/anomalyco/blood#get-started) |
 | `clang` 16 or later, `wasm-ld` | Blood uses them to produce WebAssembly | your package manager (`clang`, `lld`); on macOS `brew install llvm lld` |
 | `curl` | the first build downloads two WebAssembly tools | your package manager |
@@ -26,7 +26,7 @@ cd my-shop
 `new` fetches the SDK, writes the application into `my-shop`, and copies the script into it as `./golem-blood`. `doctor` checks the tools:
 
 ```text
-ok       golem: golem 1.6.5
+ok       golem: golem 1.6.6
 ok       blood: blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)
 ok       clang: clang version 23.1.7
 ok       wasm-ld: LLD 23.1.7

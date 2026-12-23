@@ -67,10 +67,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Golem 1.6.5 writes `golem-client` and `golem-common` with `branch = "main"` into the client's `Cargo.toml`, and that branch no longer fits: the build fails with 39 errors such as `cannot find type AgentId in module golem_client::model`. Pin both to the server's release after every `golem build`:
+Golem 1.6.5 and 1.6.6 write `golem-client` and `golem-common` with `branch = "main"` into the client's `Cargo.toml`, and that branch no longer fits: the build fails with 39 errors such as `cannot find type AgentId in module golem_client::model`. Pin both to the server's release after every `golem build`:
 
 ```shell
-sed -i 's/branch = "main"/tag = "v1.6.5"/' bridge/rust/counter-client/Cargo.toml
+sed -i 's/branch = "main"/tag = "v1.6.6"/' bridge/rust/counter-client/Cargo.toml
 ```
 
 A `[patch]` section in the caller does not help: Cargo refuses a patch to the same Git source.

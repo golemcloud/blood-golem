@@ -7,7 +7,7 @@ This page lists the versions that the SDK is built and tested with, the features
 | What | Version | Notes |
 | --- | --- | --- |
 | Blood | 0.0.19 | `blood --version` |
-| Golem | 1.6.5 | Server and CLI. `./golem-blood doctor` shows the version, but does not check it. |
+| Golem | 1.6.6 | Server and CLI. The live tests ran on 1.6.5; 1.6.6 is a bug-fix release with the same WIT interfaces. `./golem-blood doctor` shows the version, but does not check it. |
 | Clang and `wasm-ld` | Clang 16 or later | For the C part of the bindings. |
 | Binaryen | 134 | Downloaded by the build, or `WASM_OPT`, with `wasm-merge` in the same folder. |
 | wasm-tools | 1.248.0 | Downloaded by the build, or `WASM_TOOLS`. |
@@ -69,7 +69,7 @@ Golem checks the parameters of a method against their limits, but the SDK does n
 
 ### Streams
 
-These are bugs of Golem 1.6.5. The SDK works around them where it can:
+These are bugs of Golem, found with 1.6.5. Their code is the same in 1.6.6, except for the replay behind the tool call through middleware, which we have not tried again. The SDK works around them where it can:
 
 - Passing on a stream after reading from it fails inside Golem. The SDK stops the agent with the trap `blood_stream_passed_on_after_reading_from_it` instead.
 - Golem does not record whether a write into a stream was accepted, so the SDK records it. A write next to other waits needs `golem.first_of` instead of `Io.any`.
@@ -100,4 +100,4 @@ These are bugs of Golem 1.6.5. The SDK works around them where it can:
 
 - Golem always nests a new span in the one that is open, so the `parent` that `std.Log.span_at` takes has no effect.
 - Golem's JSON writes a `u64` as a string, such as `"42"`.
-- After several hard kills of the server in a row, with a rate quota used up, `reserve` waited 49 seconds for Golem to renew the quota instead of refusing. Without a crash it refuses in 0.1 seconds.
+- With Golem 1.6.5, after several hard kills of the server in a row and with a rate quota used up, `reserve` waited 49 seconds for Golem to renew the quota instead of refusing. Without a crash it refuses in 0.1 seconds.

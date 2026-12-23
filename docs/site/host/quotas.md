@@ -124,5 +124,5 @@ fn summarize_for_me(mut cx: golem.Cx<str>, summarizer: str, text: str) -> str fa
 `Quota.new(name, expected)` takes the amount that a reservation usually needs. Golem uses it to share the resource fairly among the agents. `split` cannot move more than the quota expects.
 
 ::: tip Seen in Golem 1.6.5
-After several `kill -9` of the agent's executor in a row, with a used-up `Rate` quota, `reserve` waited 49 seconds for the refill instead of rejecting. Without the crashes it rejects within a tenth of a second.
+After several `kill -9` of the agent's executor in a row, with a used-up `Rate` quota, `reserve` waited 49 seconds for the refill instead of rejecting. Without the crashes it rejects within a tenth of a second. Golem 1.6.6 changed how waiting reservations wake up; we have not tried this case again.
 :::

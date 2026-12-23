@@ -113,7 +113,7 @@ export default defineConfig({
     outline: { level: [2, 3], label: 'On this page' },
     docFooter: { prev: 'Before', next: 'Next' },
     footer: {
-      message: 'The Blood SDK for Golem. Blood 0.0.19, Golem 1.6.5.',
+      message: 'The Blood SDK for Golem. Blood 0.0.19, Golem 1.6.6.',
     },
   },
 })

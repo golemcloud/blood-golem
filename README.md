@@ -88,7 +88,7 @@ pub layer Order.Live: Order needs { golem.Api } {
 
 ## Start an application
 
-You need [Golem](https://golem.cloud) 1.6.5, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 16 or later with `wasm-ld`, and `curl`.
+You need [Golem](https://golem.cloud) 1.6.6, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 16 or later with `wasm-ld`, and `curl`.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/v0.1.0/sdk/golem-blood
