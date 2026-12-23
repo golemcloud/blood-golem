@@ -1,0 +1,39 @@
+namespace tools.snippets;
+
+const CODE: str = "namespace shop\n// snippet: add\nfn add() {\n    // snippet: body\n    1\n\n    // end: body\n}\n// end: add\n# snippet: open\n"
+
+/// The page after a pass in which every file has the text `CODE`.
+fn pass(page: str) -> Page { filled(page) { path => if path == "a.blood" { .Some(CODE.clone()) } else { .None } } }
+
+test "a region leaves out the marks inside it, and moves to the margin" {
+    assert part(CODE, "add")? == ["fn add() {", "    1", "", "}"]
+    assert part(CODE, "body")? == ["1"]
+    assert part("a\n", "")? == ["a"]
+}
+
+test "a region has to exist and to end" {
+    assert (try part(CODE, "none")) == .Err(NoSnippet { why: "there is no region called none" })
+    assert (try part(CODE, "open")) == .Err(NoSnippet { why: "the region open has no end" })
+}
+
+test "a pass replaces old code, also in a list, and a second one changes nothing" {
+    let page = pass("T\n\n<!-- snippet: a.blood#body -->\n```blood\nold\nlines\n```\n\n- i\n\n  <!-- snippet: a.blood#add -->\n  ```blood\n  ```\n")
+    assert page.problems == []
+    assert page.text == "T\n\n<!-- snippet: a.blood#body -->\n```blood\n1\n```\n\n- i\n\n  <!-- snippet: a.blood#add -->\n  ```blood\n  fn add() {\n      1\n\n  }\n  ```\n"
+    assert pass(page.text).text == page.text
+}
+
+test "Blood code without a source needs an excuse, other code does not" {
+    assert pass("```blood\nx\n```\n").problems == ["line 1: this Blood code does not come from a file"]
+    assert pass("<!-- not compiled: -->\n```blood\nx\n```\n").problems.len() == 1
+    assert pass("<!-- not compiled: a mistake -->\n```blood\nx\n```\n```sh\ny\n```\n").problems == []
+}
+
+test "a page with a problem keeps its text" {
+    let missing = "<!-- snippet: b.blood -->\n```blood\nold\n```\n"
+    assert pass(missing).problems == ["line 2: b.blood: cannot be read"]
+    assert pass(missing).text == missing
+    let open = "text\n```sh\nnever closed\n"
+    assert pass(open).problems == ["line 2: the code block has no end"]
+    assert pass(open).text == open
+}

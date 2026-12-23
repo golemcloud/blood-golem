@@ -1,0 +1,7 @@
+namespace tools.frames;
+
+test "a frame is what a function takes off the stack pointer first" {
+    let module = "(module\n  (func $$a (param i32)\n    global.get $$sp\n    i32.const 48\n    i32.sub\n  )\n  (func $$b\n    global.get 0\n    local.set 1\n    i32.const 16\n    i32.sub\n    drop)\n  (func $$c\n    global.get 0\n    i32.const 5\n    i32.add)\n)"
+    assert [f.size for f in frames(module)] == [48, 16, 0]
+    assert [f.name.clone() for f in frames(module)] == ["$$a", "$$b", "$$c"]
+}

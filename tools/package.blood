@@ -1,0 +1,10 @@
+// Programs for the people who work on this repository. Run one from its root:
+//
+//   blood run tools.snippets.main               fill in the code of the documentation
+//   blood run tools.snippets.main -- --check    only say which code is out of date
+//   blood run tools.refused.main                what the compiler must refuse
+//   blood run tools.frames.main -- CORE.wasm TEXT   how much stack functions take
+Package {
+    name: "tools"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

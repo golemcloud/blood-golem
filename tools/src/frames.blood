@@ -1,0 +1,55 @@
+/// Measures how much of the shadow stack each function of a WebAssembly module takes. A module
+/// built with `BLOOD_FLAGS=--symbols` has names for its functions.
+///
+///     blood run tools.frames.main -- CORE.wasm [TEXT]
+///
+/// It lists the 45 largest frames, of functions with TEXT in their name. It needs `wasm-tools`.
+namespace tools.frames;
+
+/// A function, and the bytes of stack that it takes for itself.
+@derive(Eq, Show)
+pub struct Frame { pub size: u64, pub name: str }
+
+/// Reads the frames from the text form of a module. A function takes its frame at the start,
+/// with `global.get`, `i32.const SIZE` and `i32.sub`.
+pub fn frames(module: str) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let parts = module.split("\n  (func ")
+    for i in 1..parts.len() {
+        let words = std.text.split_whitespace(parts[i])
+        let size: u64 = 0
+        for at in 0..words.len() {
+            if words[at] != "global.get" { continue }
+
+            // A local can keep the old pointer in between.
+            let next = at + 2
+            if (words.get_cloned(next) ?? "") == "local.set" { next = next + 2 }
+            let takes = (words.get_cloned(next) ?? "") == "i32.const" && (words.get_cloned(next + 2) ?? "") == "i32.sub"
+            if takes { size = std.num.parse_u64(words[next + 1]) ?? 0 }
+            break
+        }
+        out.push(Frame { size, name: words[0].clone() })
+    }
+    out
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let args = std.os.args()
+    if args.is_empty() {
+        std.sys.Stdio.eprintln("usage: blood run tools.frames.main -- CORE.wasm [TEXT]")
+        return 2
+    }
+
+    let command = std.sys.command("wasm-tools")
+    for word in ["print", args[0].clone()] { std.sys.arg(mut command, word) }
+    let module = std.sys.Process.run(command)?.stdout
+
+    let wanted = args.get_cloned(1) ?? ""
+    let found = [f.clone() for f in frames(module) if f.name.contains(wanted)]
+    found.sort_by() { (a: Frame, b: Frame) -> std.Ordering => b.size.cmp(a.size) }
+    for i in 0..std.num.min(found.len(), 45) {
+        std.sys.Stdio.eprintln("${found[i].size} ${found[i].name}")
+    }
+    0
+}
