@@ -1,0 +1,33 @@
+namespace watcher.tests;
+
+test "a method that ends in a later batch is found" {
+    let seen = watcher.Seen { batches: 0, running: [] }
+    assert watcher.follow(mut seen, "a", [.Started("add"), .Other]) == []
+    assert watcher.follow(mut seen, "b", [.Finished]) == []
+    assert watcher.follow(mut seen, "a", [.Finished, .Started("get"), .Finished]) == ["add", "get"]
+    assert seen.running.is_empty()
+}
+
+test "however the log is cut, the same methods end" {
+    verify.property(seed: 5, trials: 500) { mut t =>
+        let whole = watcher.Seen { batches: 0, running: [] }
+        let cut = watcher.Seen { batches: 0, running: [] }
+        let news: Vec<watcher.News> = []
+        let expected: Vec<str> = []
+        let part: Vec<watcher.News> = []
+        let got: Vec<str> = []
+        for i in 0..t.pick(20) {
+            for n in [watcher.News.Started("m${i}"), .Line("x"), .Finished] {
+                news.push(n.clone())
+                part.push(n.clone())
+                if t.pick(3) == 0 {
+                    for m in watcher.follow(mut cut, "a", part) { got.push(m.clone()) }
+                    part = []
+                }
+            }
+            expected.push("m${i}")
+        }
+        for m in watcher.follow(mut cut, "a", part) { got.push(m.clone()) }
+        watcher.follow(mut whole, "a", news) == expected && got == expected
+    }
+}

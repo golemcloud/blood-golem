@@ -1,0 +1,54 @@
+/// `golem:api/load-snapshot`: the counterpart of `save_snapshot`.
+namespace user.golem.api.load_snapshot;
+
+fn failed(message: str) -> exports.golem.api.load_snapshot.Failed {
+    exports.golem.api.load_snapshot.Failed { message: message.clone() }
+}
+
+/// Runs in a fresh instance: the state comes from the snapshot, the identity
+/// from the agent's own id.
+pub fn load(
+    mut cx: golem.Cx<user.State>,
+    snapshot: golem.api.host.Snapshot,
+) needs { golem.Api, golem.Component } fails { golem.Cancelled, exports.golem.api.load_snapshot.Failed } {
+    let started = cx.with_state { mut s => s.running.is_some() }
+    if started { fail failed("the agent is already running") }
+    let opened = golem.unwrap_snapshot(snapshot) catch { golem.BadValue { reason } => fail failed(reason) }
+
+    let id = golem.env("GOLEM_AGENT_ID") ?? ""
+    // Why the id is not one of an agent, for the case that nobody loads the snapshot.
+    let unknown = ""
+    let (agent, input) = match golem.agent.host.parse_agent_id(id) {
+        .Ok(x) => {
+            let (name, args, _) = move x
+            let golem.core.types.TypedSchemaValue { value, .. } = move args;
+            (name, move value)
+        },
+        .Err(e) => {
+            // A log processor has an id of Golem's own.
+            unknown = ": ${golem.agent_error(move e)}";
+            ("", golem.new_tree())
+        },
+    }
+
+    let (reply, _) = golem.answer(
+        golem.Call.new(
+            .Load { json: opened.json },
+            agent,
+            move input,
+            opened.principal,
+            0,
+            opened.state.clone(),
+        ),
+    )?
+    if reply is .Started(state) {
+        let running = golem.Running { agent: agent.clone(), state, principal: opened.principal.clone() }
+        cx.with_state { mut s => s.running = .Some(running.clone()) }
+        golem.Reply.close(move reply)
+        return
+    }
+
+    let why = if reply is .BadSnapshot(why) { why.clone() } else { "${id} does not load snapshots${unknown}" }
+    golem.Reply.close(move reply)
+    fail failed(why)
+}

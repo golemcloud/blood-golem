@@ -1,0 +1,167 @@
+/// Log processors: plugins that Golem feeds with the logs of other agents, for
+/// example to send them to a monitoring system. `@derive(golem.LogProcessor)`
+/// writes one.
+namespace golem;
+
+/// A part of the log of one agent. A processor that starts to watch an old agent gets
+/// everything that the agent ever wrote in one batch.
+pub linear struct LogBatch {
+    /// The account that the agent belongs to.
+    pub account: golem.core.types.AccountId,
+    /// The parameters of the plugin from `golem.yaml`. Golem 1.6 remembers them for each
+    /// version of the plugin: agents with other parameters for the same version may get
+    /// the ones of the first agent, and changed ones may only count after a restart.
+    pub settings: Vec<(str, str)>,
+    /// The agent, and what Golem knew about it when it sent the entries.
+    pub metadata: golem.api.host.AgentMetadata,
+    /// The number of the first entry in the agent's log.
+    pub first: u64,
+
+    priv entries: Vec<golem.api.oplog.OplogEntry>,
+    /// Whether `read` or `take_raw` has emptied the batch.
+    priv taken: bool,
+}
+
+/// Unit tests can make a batch, too.
+pub fn LogBatch.new(
+    account: golem.core.types.AccountId,
+    settings: Vec<(str, str)>,
+    metadata: golem.api.host.AgentMetadata,
+    first: u64,
+    move entries: Vec<golem.api.oplog.OplogEntry>,
+) -> LogBatch {
+    LogBatch {
+        account: account.clone(),
+        settings: settings.clone(),
+        metadata: metadata.clone(),
+        first,
+        entries,
+        taken: false,
+    }
+}
+
+/// The agent that wrote the entries.
+pub fn LogBatch.agent(b: LogBatch) -> golem.core.types.AgentId { b.metadata.agent_id.clone() }
+
+/// The parameter `name` of the plugin.
+pub fn LogBatch.setting(b: LogBatch, name: str) -> Option<str> {
+    for (key, value) in b.settings { if key == name { return .Some(value.clone()) } }
+    .None
+}
+
+/// How many entries there still are to read: none after `read` and `take_raw`.
+pub fn LogBatch.len(b: LogBatch) -> u64 { b.entries.len() }
+
+/// Calls `f` for each entry with its number, in the form that `golem.read_log`
+/// has as well. This empties the batch, so it works only once, also when it fails:
+/// there is no point in repeating it with `golem.retry`.
+///
+/// Golem reads all entries with the revision that the agent has now. Where a batch
+/// contains an update of the agent, arguments and results before it can be missing.
+/// `golem.read_log` with the same agent and `b.first` uses the right one for each.
+pub fn LogBatch.read(
+    mut b: LogBatch,
+    f: (u64, golem.api.oplog.PublicOplogEntry) -> () from {} fails E,
+) needs { golem.Api } fails { LogError, E } {
+    let entries = b.take_raw()?
+    let numbered = Vec.new_linear<(u64, golem.api.oplog.OplogEntry)>()
+    let next = b.first
+    Vec.drain_with(move entries) { move e =>
+        numbered.push_linear((next, move e))
+        next = next + 1
+    }
+    let m = b.metadata.clone()
+    read_raw_entries(m.environment_id, m.agent_id, m.component_revision, move numbered, f)?
+}
+
+/// The entries as Golem stores them, for a processor that only passes them on. The
+/// first one has the number `b.first`. This asks Golem nothing, so it also works for an
+/// agent that is gone. It empties the batch like `read`, and each entry has to be
+/// closed with `golem.api.oplog.OplogEntry.close`.
+pub fn LogBatch.take_raw(mut b: LogBatch) -> Vec<golem.api.oplog.OplogEntry> fails { LogError } {
+    if b.taken { fail LogError.Failed("the entries of this batch have been taken already") }
+    b.taken = true
+    std.mem.replace(mut b.entries, Vec.new_linear<golem.api.oplog.OplogEntry>())
+}
+
+pub fn LogBatch.close(move b: LogBatch) needs { golem.Api } {
+    let LogBatch { entries, .. } = move b
+    Vec.drain_with(move entries) { move e => golem.api.oplog.OplogEntry.close(move e) }
+}
+
+fn close_batch(move b: Option<LogBatch>) needs { golem.Api } {
+    match move b { .Some(b) => LogBatch.close(move b), .None => () }
+}
+
+/// The processor could not do its work. Golem writes the reason into the log of
+/// the processor, and goes on with the next entries: it does not send these again.
+/// What `process` has changed in the state stays. Use `golem.retry` to send something
+/// several times.
+@derive(Eq, Show)
+pub struct NotProcessed { pub reason: str }
+
+// ---- called by derived code
+
+/// A call that hands `b` to the processor, whose state is `state`.
+pub fn Call.of_log(state: u64, move b: LogBatch) -> Call {
+    Call {
+        request: .ProcessLog,
+        agent: "",
+        input: new_tree(),
+        principal: .Anonymous,
+        state,
+        snapshot: [],
+        types: [],
+        reply: .Nothing,
+        tool: ToolPart.none(),
+        log: .Some(move b),
+    }
+}
+
+/// What the processor `name` has to do: 1 start, 2 process, 3 save, 4 load, 5 nothing.
+/// Golem does not name it, and no agent has an empty name.
+pub fn Call.log_step(mut c: Call, name: str) -> u32 needs { golem.Api } fails { Cancelled } {
+    if c.request is .DescribeLogProcessors {
+        let names = if c.reply is .LogProcessors(before) { before.clone() } else { [] }
+        names.push(name.clone())
+        c.answer(.LogProcessors(names))
+        return 5
+    }
+    if !c.agent.is_empty() { return 5 }
+    let step = match c.request {
+        .Start => 1u32,
+        .ProcessLog => 2,
+        .Save => 3,
+        .Load { .. } => 4,
+        _ => return 5,
+    }
+
+    // They would share one state. `build-component.sh` looks for these words in the
+    // compiled code, to see whether it has a processor.
+    if !(c.reply is .Nothing) {
+        c.answer(.NotProcessed("a component can only have one golem.LogProcessor"))
+        return 5
+    }
+    step
+}
+
+/// Hands the entries over.
+pub fn Call.take_batch(mut c: Call) -> LogBatch {
+    match std.mem.replace(mut c.log, .None) {
+        .Some(b) => move b,
+        .None => { golem.trap(); c.take_batch() },
+    }
+}
+
+/// The names of the log processors of the application.
+fn all_log_processors() -> Vec<str> needs { golem.Api, Component } {
+    let call = Call.new(.DescribeLogProcessors, "", new_tree(), .Anonymous, 0, [])
+    let _ = try { Component.serve(mut call)?; true } catch { Cancelled { .. } => false }
+    let (reply, _) = Call.finish(move call)
+    let names = if reply is .LogProcessors(names) { names.clone() } else { [] }
+    Reply.close(move reply)
+    names
+}
+
+pub fn Call.processed(mut c: Call) needs { golem.Api } { c.answer(.Value(.None)) }
+pub fn Call.not_processed(mut c: Call, why: str) needs { golem.Api } { c.answer(.NotProcessed(why.clone())) }

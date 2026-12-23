@@ -1,0 +1,233 @@
+/// Code inside of a transaction, against Blood's own stand-in for a database.
+namespace golem.sql.tests;
+
+fn save_one(name: str) needs { sql.Db } fails { sql.Error } {
+    sql.savepoint() { let _ = sql"insert into t values (${name})".exec()? }?
+}
+
+/// A savepoint in a savepoint. The inner one fails, the outer one goes on.
+fn nested() needs { sql.Db } fails { sql.Error } {
+    sql.savepoint() {
+        let _ = try save_one("inner")
+        let _ = sql"insert into t values (${"outer"})".exec()?
+    }?
+}
+
+fn inside(tx: u64, what: u64) needs { sql.Db } fails { sql.Error } {
+    provide { golem.sql.Within(tx) } {
+        match what {
+            0 => save_one("a")?,
+            1 => nested()?,
+            2 => sql.Db.exec_script("create table u (id int)")?,
+            3 => { let _ = sql.Db.run(.In(tx + 77), .Exec, "delete from t", [], 0)? },
+            _ => {
+                // The undo fails, so nothing may follow.
+                let _ = try save_one("a")
+                let _ = sql"insert into t values (1)".exec()?
+            },
+        }
+    }
+}
+
+/// What reaches the database, in a few words.
+fn words(calls: [sql.RecordedCall]) -> Vec<str> {
+    [match c {
+        .TxExec { tx_id, sql: text, .. } => "${tx_id} ${text}",
+        .Begin { .. } => "begin",
+        .Commit { tx_id } => "commit ${tx_id}",
+        .Rollback { tx_id } => "rollback ${tx_id}",
+        _ => "other",
+    } for c in calls if !(c is .Dialect)]
+}
+
+test "statements and savepoints stay in the transaction" {
+    provide { sql.Recorder(.Postgres) } {
+        inside(5, 0)?
+        let got = words(sql.RecorderCtrl.calls())
+        assert got.len() == 3
+        for w in got { assert w.starts_with("5 ") }
+        assert got[0].contains("SAVEPOINT")
+        assert got[1].contains("insert into t")
+        assert got[2].contains("RELEASE")
+    }
+}
+
+test "a failed inner savepoint leaves the outer one usable" {
+    provide { sql.Recorder(.Postgres) } {
+        sql.RecorderCtrl.push_exec(0)                       // save outer
+        sql.RecorderCtrl.push_exec(0)                       // save inner
+        sql.RecorderCtrl.push_exec_err(.UniqueViolation)    // the inner insert
+        inside(5, 1)?
+
+        let got = words(sql.RecorderCtrl.calls())
+        assert got.len() == 7
+        assert got[3].contains("ROLLBACK TO")
+        assert got[4].contains("RELEASE")
+        assert got[5].contains("insert into t")
+        assert got[6].contains("RELEASE")
+
+        // The inner savepoint has a name of its own, and the outer one is released last.
+        assert got[0] != got[1]
+        assert got[4] != got[6]
+    }
+}
+
+test "scripts and other transactions are refused before they reach the database" {
+    provide { sql.Recorder(.Postgres) } {
+        assert (try inside(5, 2)) is .Err(.Usage)
+        assert (try inside(5, 3)) is .Err(.Transaction)
+        assert words(sql.RecorderCtrl.calls()).is_empty()
+    }
+}
+
+test "a savepoint that cannot be undone ends the whole transaction" {
+    provide { sql.Recorder(.Postgres) } {
+        sql.RecorderCtrl.push_exec(0)                       // save
+        sql.RecorderCtrl.push_exec_err(.UniqueViolation)    // insert
+        sql.RecorderCtrl.push_exec_err(.Connection)         // undo
+        assert (try inside(5, 4)) is .Err(.Transaction)
+
+        let got = words(sql.RecorderCtrl.calls())
+        assert got.len() == 4
+        assert got[3] == "rollback 5"
+    }
+}
+
+/// One `Within` inside of another one for the same transaction.
+fn twice(tx: u64, what: u64) needs { sql.Db } fails { sql.Error } {
+    provide { golem.sql.Within(tx) } { in_savepoint(tx, what)? }
+}
+
+fn in_savepoint(tx: u64, what: u64) needs { sql.Db } fails { sql.Error } {
+    let point = sql.Db.begin(.Deferred)?
+    if what == 0 {
+        inside(tx, 0)?
+        sql.Db.commit(point)?
+    } else if what == 1 {
+        left_open(tx)?
+        sql.Db.rollback(point)?
+    } else {
+        // The inner layer cannot undo its savepoint.
+        let _ = try inside(tx, 4)
+        let _ = sql"insert into t values (2)".exec()?
+    }
+}
+
+fn left_open(tx: u64) needs { sql.Db } fails { sql.Error } {
+    provide { golem.sql.Within(tx) } { let _ = sql.Db.begin(.Deferred)? }
+}
+
+test "layers inside of each other never use the same savepoint" {
+    provide { sql.Recorder(.Postgres) } {
+        twice(5, 0)?
+        let got = words(sql.RecorderCtrl.calls())
+        assert got.len() == 5
+        assert got[0] != got[1]
+        assert got[0].contains("SAVEPOINT") && got[1].contains("SAVEPOINT")
+        assert got[4].contains("RELEASE") && got[3].contains("RELEASE") && got[3] != got[4]
+    }
+}
+
+test "a savepoint that an inner layer forgot is not taken for the outer one" {
+    provide { sql.Recorder(.Postgres) } {
+        assert (try twice(5, 1)) is .Err(.Transaction)
+        let got = words(sql.RecorderCtrl.calls())
+        assert got[got.len() - 1] == "rollback 5"
+        for w in got { assert !w.contains("ROLLBACK TO") }
+    }
+}
+
+test "an outer layer hears that an inner one is broken" {
+    provide { sql.Recorder(.Postgres) } {
+        sql.RecorderCtrl.push_exec(0)                       // the outer savepoint
+        sql.RecorderCtrl.push_exec(0)                       // the inner one
+        sql.RecorderCtrl.push_exec_err(.UniqueViolation)    // its insert
+        sql.RecorderCtrl.push_exec_err(.Connection)         // its undo
+        assert (try twice(5, 2)) is .Err(.Transaction)
+
+        let got = words(sql.RecorderCtrl.calls())
+        assert got.len() == 5
+        assert got[4] == "rollback 5"
+    }
+}
+
+// Savepoints in savepoints, where each layer only knows the one around it. Blood
+// cannot compile this as one function that calls itself.
+
+fn insert_one() needs { sql.Db } fails { sql.Error } { let _ = sql"insert into t values (1)".exec()? }
+
+fn layer_1(tx: u64) needs { sql.Db } fails { sql.Error } {
+    provide { golem.sql.Within(tx) } {
+        insert_one()?
+        let point = sql.Db.begin(.Deferred)?
+        layer_2(point)?
+        save_one("after")?
+        sql.Db.commit(point)?
+    }
+}
+
+fn layer_2(tx: u64) needs { sql.Db } fails { sql.Error } {
+    provide { golem.sql.Within(tx) } {
+        insert_one()?
+        let point = sql.Db.begin(.Deferred)?
+        layer_3(point)?
+        save_one("after")?
+        sql.Db.commit(point)?
+    }
+}
+
+fn layer_3(tx: u64) needs { sql.Db } fails { sql.Error } {
+    provide { golem.sql.Within(tx) } {
+        insert_one()?
+        save_one("innermost")?
+    }
+}
+
+test "a layer can stand on a savepoint" {
+    provide { sql.Recorder(.Postgres) } {
+        layer_1(5)?
+        // Each savepoint that begins also ends, the last one first, and no two have the same name.
+        let open: Vec<str> = []
+        let seen: Vec<str> = []
+        let inserts = 0u64
+        for w in words(sql.RecorderCtrl.calls()) {
+            assert w.starts_with("5 ")
+            let name = w.split(" ")
+            let last = name[name.len() - 1].clone()
+            if w.contains("RELEASE") { assert (try open.pop()) == .Ok(last) }
+            else if w.contains("SAVEPOINT") { assert !seen.contains(last); seen.push(last.clone()); open.push(last) }
+            else { inserts = inserts + 1 }
+        }
+        assert open.is_empty() && seen.len() == 5 && inserts == 6
+    }
+}
+
+fn wrong_scope(tx: u64) needs { sql.Db } fails { sql.Error } {
+    provide { golem.sql.Within(tx) } {
+        let outer = sql.Db.begin(.Deferred)?
+        let inner = sql.Db.begin(.Deferred)?
+        // No transaction of the layer below can have such a number.
+        assert outer > 9223372036854775808 && inner != outer
+        let _ = sql.Db.run(.In(inner), .Exec, "select 1", [], 0)?
+        let _ = sql.Db.run(.In(outer), .Exec, "select 2", [], 0)?
+    }
+}
+
+test "an outer savepoint cannot be used while an inner one is open" {
+    provide { sql.Recorder(.Postgres) } {
+        assert (try wrong_scope(5)) is .Err(.Transaction)
+        let got = words(sql.RecorderCtrl.calls())
+        assert got.len() == 3 && got[2].contains("select 1")
+    }
+}
+
+fn ends_it(tx: u64) needs { sql.Db } fails { sql.Error } {
+    provide { golem.sql.Within(tx) } { sql.Db.rollback(tx)? }
+}
+
+test "only the owner can end the transaction" {
+    provide { sql.Recorder(.Postgres) } {
+        assert (try ends_it(5)) is .Err(.Transaction)
+        assert words(sql.RecorderCtrl.calls()) == ["rollback 5"]
+    }
+}

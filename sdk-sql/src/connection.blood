@@ -1,0 +1,225 @@
+/// What the three databases have in common: one connection for each layer, which
+/// opens with the first statement, and the transactions that are open.
+namespace golem.sql;
+
+/// The handles in here belong to the database of the layer that owns this. They
+/// are plain numbers, because a cell cannot lend out a linear value.
+struct Open {
+    connection: Option<u32>,
+    transactions: Vec<Held>,
+    streams: Vec<Answer>,
+    /// Transactions that the database has undone by itself. Their `rollback` has nothing left to do.
+    undone: Vec<u64>,
+    next: u64,
+    last: Option<Problem>,
+
+    /// How many streams the program still holds. The box has to stay until the
+    /// last one is closed, which can be after the end of the layer.
+    readers: u64,
+    ended: bool,
+}
+
+struct Held {
+    id: u64,
+    handle: u32,
+    /// Whether the last statement failed. Postgres then refuses the rest of the
+    /// transaction, unless a savepoint is undone.
+    failed: bool,
+}
+
+/// An answer that is read in parts. It keeps its transaction, if it has one, from
+/// running anything else.
+struct Answer { id: u64, handle: u32, transaction: u64 }
+
+/// The address of the box that holds what a layer has open. Blood's `Mutex` does
+/// the same elsewhere, but Blood cannot compile it for a wasm module without
+/// WASI, and an agent has only one thread anyway.
+@derive(Copy)
+struct Keeper { at: u64 }
+
+/// Where a statement runs.
+@derive(Copy)
+enum Target { Connection(u32), Transaction(u32) }
+
+fn new_connection() -> Keeper {
+    Keeper { at: std.hot.box_new<Open>(nothing_open()) }
+}
+
+fn nothing_open() -> Open {
+    Open {
+        connection: .None,
+        transactions: [],
+        streams: [],
+        undone: [],
+        next: 1,
+        last: .None,
+        readers: 0,
+        ended: false,
+    }
+}
+
+/// Where a statement of `scope` runs, or nothing when the connection is not open yet.
+fn target_of(c: Keeper, scope: sql.TxScope) -> Option<Target> fails { Problem } {
+    match scope {
+        .In(id) => {
+            let handle = transaction_of(c, id)?
+            check_idle(c, id)?
+            .Some(.Transaction(handle))
+        },
+        .Auto => match std.hot.with_box_mut<Open, Option<u32>>(c.at, |mut o: Open| -> Option<u32> { o.connection }) {
+            .Some(h) => .Some(.Connection(h)),
+            .None => .None,
+        },
+    }
+}
+
+fn set_connection(c: Keeper, handle: u32) { std.hot.with_box_mut<Open, ()>(c.at, |mut o: Open| -> () { o.connection = .Some(handle) }) }
+
+fn transaction_of(c: Keeper, id: u64) -> u32 fails { Problem } {
+    let found = std.hot.with_box_mut<Open, Option<u32>>(c.at, |mut o: Open| -> Option<u32> {
+        for t in o.transactions { if t.id == id { return .Some(t.handle) } }
+        .None
+    })
+    match found { .Some(h) => h, .None => fail note(c, .NoTransaction) }
+}
+
+/// Golem would wait forever for a transaction with an open stream.
+fn check_idle(c: Keeper, id: u64) fails { Problem } {
+    let busy = std.hot.with_box_mut<Open, bool>(c.at, |mut o: Open| -> bool {
+        for a in o.streams { if a.transaction == id { return true } }
+        false
+    })
+    if busy { fail Problem.StreamOpen }
+}
+
+/// Gives a transaction its number for Blood's `sql` package.
+fn add_transaction(c: Keeper, handle: u32) -> u64 {
+    std.hot.with_box_mut<Open, u64>(c.at, |mut o: Open| -> u64 {
+        let id = o.next
+        o.next = id + 1
+        o.transactions.push(Held { id, handle, failed: false })
+        id
+    })
+}
+
+/// Forgets a transaction that has ended. The caller releases its handle.
+fn remove_transaction(c: Keeper, id: u64) {
+    std.hot.with_box_mut<Open, ()>(c.at, |mut o: Open| -> () {
+        o.transactions = [t.clone() for t in o.transactions if t.id != id]
+    })
+}
+
+/// Remembers how a statement of `scope` ended.
+fn set_failed(c: Keeper, scope: sql.TxScope, failed: bool) {
+    let id = match scope { .Auto => return, .In(id) => id }
+    std.hot.with_box_mut<Open, ()>(c.at, |mut o: Open| -> () {
+        for i in 0..o.transactions.len() {
+            if o.transactions[i].id == id { o.transactions[i].failed = failed }
+        }
+    })
+}
+
+fn has_failed(c: Keeper, id: u64) -> bool {
+    std.hot.with_box_mut<Open, bool>(c.at, |mut o: Open| -> bool {
+        for t in o.transactions { if t.id == id { return t.failed } }
+        false
+    })
+}
+
+/// The database has undone `id`: its commit failed, or a statement did.
+fn add_undone(c: Keeper, id: u64) { std.hot.with_box_mut<Open, ()>(c.at, |mut o: Open| -> () { o.undone.push(id) }) }
+
+/// Whether the database has undone `id` before. This is so only once.
+fn take_undone(c: Keeper, id: u64) -> bool {
+    std.hot.with_box_mut<Open, bool>(c.at, |mut o: Open| -> bool {
+        let before = o.undone.len()
+        o.undone = [u for u in o.undone if u != id]
+        o.undone.len() < before
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Streams
+// ---------------------------------------------------------------------------
+
+/// Gives an answer its number.
+fn add_stream(c: Keeper, scope: sql.TxScope, handle: u32) -> u64 {
+    let transaction = match scope { .Auto => 0u64, .In(id) => id }
+    std.hot.with_box_mut<Open, u64>(c.at, |mut o: Open| -> u64 {
+        let id = o.next
+        o.next = id + 1
+        o.readers = o.readers + 1
+        o.streams.push(Answer { id, handle, transaction })
+        id
+    })
+}
+
+fn stream_of(c: Keeper, id: u64) -> u32 fails { Problem } {
+    let found = std.hot.with_box_mut<Open, Option<u32>>(c.at, |mut o: Open| -> Option<u32> {
+        for a in o.streams { if a.id == id { return .Some(a.handle) } }
+        .None
+    })
+    match found {
+        .Some(h) => h,
+        .None => fail note(c, .StreamLost("the transaction or the layer of this answer has ended")),
+    }
+}
+
+/// Where the statement of a stream runs.
+fn scope_of(c: Keeper, id: u64) -> sql.TxScope {
+    let transaction = std.hot.with_box_mut<Open, u64>(c.at, |mut o: Open| -> u64 {
+        for a in o.streams { if a.id == id { return a.transaction } }
+        0
+    })
+    if transaction == 0 { .Auto } else { .In(transaction) }
+}
+
+/// Forgets the streams of a transaction. The caller releases their handles.
+fn take_streams(c: Keeper, transaction: u64) -> Vec<u32> {
+    std.hot.with_box_mut<Open, Vec<u32>>(c.at, |mut o: Open| -> Vec<u32> {
+        let found = [a.handle for a in o.streams if a.transaction == transaction]
+        o.streams = [a.clone() for a in o.streams if a.transaction != transaction]
+        found
+    })
+}
+
+/// The program gives up a stream. Returns its handle, unless it was released before.
+fn leave_stream(c: Keeper, id: u64) -> Option<u32> {
+    let (handle, last) = std.hot.with_box_mut<Open, (Option<u32>, bool)>(c.at, |mut o: Open| -> (Option<u32>, bool) {
+        let handle: Option<u32> = .None
+        for a in o.streams { if a.id == id { handle = .Some(a.handle) } }
+        o.streams = [a.clone() for a in o.streams if a.id != id]
+        o.readers = o.readers - 1
+        (handle, o.ended && o.readers == 0)
+    })
+    if last { let _ = std.hot.box_into_inner<Open>(c.at) }
+    handle
+}
+
+// ---------------------------------------------------------------------------
+// The end of the layer
+// ---------------------------------------------------------------------------
+
+/// Everything that is still open, at the end of the layer: the streams, which have to
+/// go first, the transactions and the connection.
+fn take_all(c: Keeper) -> (Vec<u32>, Vec<u32>, Option<u32>) {
+    let (o, unused) = std.hot.with_box_mut<Open, (Open, bool)>(c.at, |mut o: Open| -> (Open, bool) {
+        let all = std.mem.replace(mut o, nothing_open())
+        o.readers = all.readers
+        o.ended = true
+        let unused = all.readers == 0
+        (move all, unused)
+    })
+    if unused { let _ = std.hot.box_into_inner<Open>(c.at) }
+    ([a.handle for a in o.streams], [t.handle for t in o.transactions], o.connection)
+}
+
+/// Keeps a problem for `last_problem`, and gives it back.
+fn note(c: Keeper, p: Problem) -> Problem {
+    std.hot.with_box_mut<Open, ()>(c.at, |mut o: Open| -> () { o.last = .Some(p.clone()) })
+    p.clone()
+}
+
+fn last_of(c: Keeper) -> Option<Problem> { std.hot.with_box_mut<Open, Option<Problem>>(c.at, |mut o: Open| -> Option<Problem> { o.last.clone() }) }
+
+fn count(n: u64) -> i64 { if n > 9223372036854775807 { 9223372036854775807 } else { n.to_i64() } }

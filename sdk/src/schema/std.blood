@@ -1,0 +1,707 @@
+/// `golem.Schema` for the types of the standard library.
+///
+/// Each instance has three functions. `describe` adds the type to the graph,
+/// `encode` adds a value to the tree, and `decode` reads one back. Types and
+/// values refer to their parts by index, so the parts are always added first.
+namespace golem;
+
+// ---- numbers, booleans and text
+
+impl Schema for u8 {
+    fn type_id() -> str { "u8" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.U8Type(.None)) }
+    fn encode(v: u8, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .U8Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> u8 fails { BadValue } {
+        if node(t, at)? is .U8Value(v) { v } else { fail expected("u8") }
+    }
+
+    fn forget(move v: u8) {}
+}
+
+impl Schema for u16 {
+    fn type_id() -> str { "u16" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.U16Type(.None)) }
+    fn encode(v: u16, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .U16Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> u16 fails { BadValue } {
+        if node(t, at)? is .U16Value(v) { v } else { fail expected("u16") }
+    }
+
+    fn forget(move v: u16) {}
+}
+
+impl Schema for u32 {
+    fn type_id() -> str { "u32" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.U32Type(.None)) }
+    fn encode(v: u32, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .U32Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> u32 fails { BadValue } {
+        if node(t, at)? is .U32Value(v) { v } else { fail expected("u32") }
+    }
+
+    fn forget(move v: u32) {}
+}
+
+impl Schema for u64 {
+    fn type_id() -> str { "u64" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.U64Type(.None)) }
+    fn encode(v: u64, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .U64Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> u64 fails { BadValue } {
+        if node(t, at)? is .U64Value(v) { v } else { fail expected("u64") }
+    }
+
+    fn forget(move v: u64) {}
+}
+
+impl Schema for i8 {
+    fn type_id() -> str { "i8" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.S8Type(.None)) }
+    fn encode(v: i8, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .S8Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> i8 fails { BadValue } {
+        if node(t, at)? is .S8Value(v) { v } else { fail expected("i8") }
+    }
+
+    fn forget(move v: i8) {}
+}
+
+impl Schema for i16 {
+    fn type_id() -> str { "i16" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.S16Type(.None)) }
+    fn encode(v: i16, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .S16Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> i16 fails { BadValue } {
+        if node(t, at)? is .S16Value(v) { v } else { fail expected("i16") }
+    }
+
+    fn forget(move v: i16) {}
+}
+
+impl Schema for i32 {
+    fn type_id() -> str { "i32" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.S32Type(.None)) }
+    fn encode(v: i32, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .S32Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> i32 fails { BadValue } {
+        if node(t, at)? is .S32Value(v) { v } else { fail expected("i32") }
+    }
+
+    fn forget(move v: i32) {}
+}
+
+impl Schema for i64 {
+    fn type_id() -> str { "i64" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.S64Type(.None)) }
+    fn encode(v: i64, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .S64Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> i64 fails { BadValue } {
+        if node(t, at)? is .S64Value(v) { v } else { fail expected("i64") }
+    }
+
+    fn forget(move v: i64) {}
+}
+
+impl Schema for f32 {
+    fn type_id() -> str { "f32" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.F32Type(.None)) }
+    fn encode(v: f32, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .F32Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> f32 fails { BadValue } {
+        if node(t, at)? is .F32Value(v) { v } else { fail expected("f32") }
+    }
+
+    fn forget(move v: f32) {}
+}
+
+impl Schema for f64 {
+    fn type_id() -> str { "f64" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.F64Type(.None)) }
+    fn encode(v: f64, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .F64Value(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> f64 fails { BadValue } {
+        if node(t, at)? is .F64Value(v) { v } else { fail expected("f64") }
+    }
+
+    fn forget(move v: f64) {}
+}
+
+impl Schema for bool {
+    fn type_id() -> str { "bool" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.BoolType) }
+    fn encode(v: bool, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .BoolValue(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> bool fails { BadValue } {
+        if node(t, at)? is .BoolValue(v) { v } else { fail expected("bool") }
+    }
+
+    fn forget(move v: bool) {}
+}
+
+impl Schema for str {
+    fn type_id() -> str { "str" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.StringType) }
+    fn encode(v: str, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .StringValue(v.clone())) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> str fails { BadValue } {
+        match node(t, at)? {
+            .StringValue(v) => v.clone(),
+            // With limits, Golem uses its richer text type.
+            .TextValue(v) => v.text.clone(),
+            _ => fail expected("a string"),
+        }
+    }
+
+    fn forget(move v: str) {}
+}
+
+// ---- no value
+
+/// The empty tuple. As a result, or the success of one, it means "no value".
+impl Schema for () {
+    fn type_id() -> str { "tuple<>" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.TupleType([])) }
+    fn encode(v: (), mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .TupleValue([])) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> () fails { BadValue } {
+        if at != NO_VALUE { let _ = take_tuple(t, at, 0)? }
+    }
+
+    fn forget(move v: ()) {}
+}
+
+/// Stands for the missing value of a unit result.
+pub const NO_VALUE: i32 = -1
+
+/// Where a side of a result is. A unit side has no value, so an empty tuple in
+/// its place is a mistake.
+fn part_at(t: golem.core.types.SchemaValueTree, at: Option<i32>) -> i32 fails { BadValue } {
+    let .Some(at) = at else { return NO_VALUE }
+    if node(t, at)? is .TupleValue(items) && items.is_empty() { fail expected("no value") }
+    at
+}
+
+/// `at`, unless the node there is the empty tuple that was just added.
+fn drop_unit(mut t: golem.core.types.SchemaValueTree, at: i32) -> Option<i32> {
+    let unit = at.to_u64() + 1 == t.value_nodes.len()
+        && t.value_nodes[at.to_u64()] is .TupleValue(items)
+        && items.is_empty()
+    if unit { .None } else { .Some(at) }
+}
+
+/// The same for types.
+fn drop_unit_type(g: TypeGraph, at: i32) -> Option<i32> {
+    if g.nodes[at.to_u64()].body is .TupleType(items) && items.is_empty() { .None } else { .Some(at) }
+}
+
+/// The places of the `n` parts of a tuple.
+pub fn take_tuple(t: golem.core.types.SchemaValueTree, at: i32, n: u64) -> Vec<i32> fails { BadValue } {
+    match node(t, at)? {
+        .TupleValue(items) => if items.len() == n { items.clone() } else { fail expected("a tuple of ${n}") },
+        _ => fail expected("a tuple"),
+    }
+}
+
+// ---- containers
+
+impl<T: Schema + ?Discard> Schema for Option<T> {
+    fn type_id() -> str { "option<${Schema.type_id<T>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let of = Schema.describe<T>(mut g)
+        g.add(.OptionType(of))
+    }
+
+    fn encode(v: Option<T>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        match v {
+            .Some(x) => {
+                let at = Schema.encode(x, mut t)
+                put(mut t, .OptionValue(.Some(at)))
+            },
+            .None => put(mut t, .OptionValue(.None)),
+        }
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Option<T> fails { BadValue } {
+        match node(t, at)? {
+            .OptionValue(o) => match o {
+                .Some(x) => .Some(Schema.decode<T>(t, x)?),
+                .None => .None,
+            },
+            _ => fail expected("an option"),
+        }
+    }
+
+    fn forget(move v: Option<T>) { match move v { .Some(x) => Schema.forget(move x), .None => () } }
+}
+
+impl<T: Schema + ?Discard, E: Schema + ?Discard> Schema for Result<T, E> {
+    fn type_id() -> str { "result<${Schema.type_id<T>()},${Schema.type_id<E>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let ok = Schema.describe<T>(mut g)
+        let err = Schema.describe<E>(mut g)
+        g.add(
+            .ResultType(
+                golem.core.types.ResultSpec { ok: drop_unit_type(g, ok), err: drop_unit_type(g, err) },
+            ),
+        )
+    }
+
+    fn encode(v: Result<T, E>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        match v {
+            .Ok(x) => {
+                let at = Schema.encode(x, mut t)
+                let some = drop_unit(mut t, at)
+                put(mut t, .ResultValue(.OkValue(some)))
+            },
+            .Err(e) => {
+                let at = Schema.encode(e, mut t)
+                let some = drop_unit(mut t, at)
+                put(mut t, .ResultValue(.ErrValue(some)))
+            },
+        }
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Result<T, E> fails { BadValue } {
+        match node(t, at)? {
+            .ResultValue(r) => match r {
+                .OkValue(x) => .Ok(Schema.decode<T>(t, part_at(t, x)?)?),
+                .ErrValue(x) => .Err(Schema.decode<E>(t, part_at(t, x)?)?),
+            },
+            _ => fail expected("a result"),
+        }
+    }
+
+    fn forget(move v: Result<T, E>) {
+        match move v { .Ok(x) => Schema.forget(move x), .Err(e) => Schema.forget(move e) }
+    }
+}
+
+impl<T: Schema + ?Discard> Schema for Vec<T> {
+    fn type_id() -> str { "list<${Schema.type_id<T>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let of = Schema.describe<T>(mut g)
+        g.add(.ListType(of))
+    }
+
+    fn encode(v: Vec<T>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let items = Vec.with_capacity<i32>(v.len())
+        for x in v { items.push(Schema.encode(x, mut t)) }
+        put(mut t, .ListValue(move items))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Vec<T> fails { BadValue } {
+        match node(t, at)? {
+            .ListValue(items) | .FixedListValue(items) => {
+                let out = Vec.new_linear<T>()
+                errdefer Schema.forget(move out)
+                for i in items { out.push_linear(Schema.decode<T>(t, i)?) }
+                out
+            },
+            _ => fail expected("a list"),
+        }
+    }
+
+    fn forget(move v: Vec<T>) { Vec.drain_with(move v) { move x => Schema.forget(move x) } }
+}
+
+/// Golem allows only primitive keys.
+impl<K: std.Eq + std.Hash + Schema, V: Schema> Schema for Map<K, V> {
+    fn type_id() -> str { "map<${Schema.type_id<K>()},${Schema.type_id<V>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let key = Schema.describe<K>(mut g)
+        let value = Schema.describe<V>(mut g)
+        g.add(.MapType(golem.core.types.MapSpec { key, value }))
+    }
+
+    fn encode(v: Map<K, V>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let entries: Vec<golem.core.types.MapEntry> = []
+        let ks = v.keys_view()
+        let vs = v.values_view()
+        for i in 0..v.len() {
+            let key = Schema.encode(ks[i], mut t)
+            let value = Schema.encode(vs[i], mut t)
+            entries.push(golem.core.types.MapEntry { key, value })
+        }
+        put(mut t, .MapValue(move entries))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Map<K, V> fails { BadValue } {
+        match node(t, at)? {
+            .MapValue(entries) => {
+                let out = Map.new<K, V>()
+                for e in entries { out.insert(Schema.decode<K>(t, e.key)?, Schema.decode<V>(t, e.value)?) }
+                out
+            },
+            _ => fail expected("a map"),
+        }
+    }
+
+    fn forget(move v: Map<K, V>) {}
+}
+
+// ---- tuples of two to six
+
+impl<A: Schema + ?Discard, B: Schema + ?Discard> Schema for (A, B) {
+    fn type_id() -> str { "tuple<${Schema.type_id<A>()},${Schema.type_id<B>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let of = [Schema.describe<A>(mut g), Schema.describe<B>(mut g)]
+        g.add(.TupleType(of.to_vec()))
+    }
+
+    fn encode(v: (A, B), mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let items = [Schema.encode(v.0, mut t), Schema.encode(v.1, mut t)]
+        put(mut t, .TupleValue(items.to_vec()))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> (A, B) fails { BadValue } {
+        let x = take_tuple(t, at, 2)?
+
+        let a = Schema.decode<A>(t, x[0])?
+        errdefer Schema.forget(move a)
+        let b = Schema.decode<B>(t, x[1])?
+
+        (move a, move b)
+    }
+
+    fn forget(move v: (A, B)) {
+        let (a, b) = move v
+        Schema.forget(move a)
+        Schema.forget(move b)
+    }
+}
+
+impl<A: Schema + ?Discard, B: Schema + ?Discard, C: Schema + ?Discard> Schema for (A, B, C) {
+    fn type_id() -> str { "tuple<${Schema.type_id<A>()},${Schema.type_id<B>()},${Schema.type_id<C>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let of = [Schema.describe<A>(mut g), Schema.describe<B>(mut g), Schema.describe<C>(mut g)]
+        g.add(.TupleType(of.to_vec()))
+    }
+
+    fn encode(v: (A, B, C), mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let items = [Schema.encode(v.0, mut t), Schema.encode(v.1, mut t), Schema.encode(v.2, mut t)]
+        put(mut t, .TupleValue(items.to_vec()))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> (A, B, C) fails { BadValue } {
+        let x = take_tuple(t, at, 3)?
+
+        let a = Schema.decode<A>(t, x[0])?
+        errdefer Schema.forget(move a)
+        let b = Schema.decode<B>(t, x[1])?
+        errdefer Schema.forget(move b)
+        let c = Schema.decode<C>(t, x[2])?
+
+        (move a, move b, move c)
+    }
+
+    fn forget(move v: (A, B, C)) {
+        let (a, b, c) = move v
+        Schema.forget(move a)
+        Schema.forget(move b)
+        Schema.forget(move c)
+    }
+}
+
+impl<
+    A: Schema + ?Discard,
+    B: Schema + ?Discard,
+    C: Schema + ?Discard,
+    D: Schema + ?Discard,
+> Schema for (A, B, C, D) {
+    fn type_id() -> str {
+        "tuple<${Schema.type_id<A>()},${Schema.type_id<B>()},${Schema.type_id<C>()},${Schema.type_id<D>()}>"
+    }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let of = [
+            Schema.describe<A>(mut g),
+            Schema.describe<B>(mut g),
+            Schema.describe<C>(mut g),
+            Schema.describe<D>(mut g),
+        ]
+        g.add(.TupleType(of.to_vec()))
+    }
+
+    fn encode(v: (A, B, C, D), mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let items = [
+            Schema.encode(v.0, mut t),
+            Schema.encode(v.1, mut t),
+            Schema.encode(v.2, mut t),
+            Schema.encode(v.3, mut t),
+        ]
+        put(mut t, .TupleValue(items.to_vec()))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> (A, B, C, D) fails { BadValue } {
+        let x = take_tuple(t, at, 4)?
+
+        let a = Schema.decode<A>(t, x[0])?
+        errdefer Schema.forget(move a)
+        let b = Schema.decode<B>(t, x[1])?
+        errdefer Schema.forget(move b)
+        let c = Schema.decode<C>(t, x[2])?
+        errdefer Schema.forget(move c)
+        let d = Schema.decode<D>(t, x[3])?
+
+        (move a, move b, move c, move d)
+    }
+
+    fn forget(move v: (A, B, C, D)) {
+        let (a, b, c, d) = move v
+        Schema.forget(move a)
+        Schema.forget(move b)
+        Schema.forget(move c)
+        Schema.forget(move d)
+    }
+}
+
+impl<
+    A: Schema + ?Discard,
+    B: Schema + ?Discard,
+    C: Schema + ?Discard,
+    D: Schema + ?Discard,
+    E: Schema + ?Discard,
+> Schema for (A, B, C, D, E) {
+    fn type_id() -> str {
+        type_id_of("tuple", [
+            Schema.type_id<A>(),
+            Schema.type_id<B>(),
+            Schema.type_id<C>(),
+            Schema.type_id<D>(),
+            Schema.type_id<E>(),
+        ])
+    }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let of = [
+            Schema.describe<A>(mut g),
+            Schema.describe<B>(mut g),
+            Schema.describe<C>(mut g),
+            Schema.describe<D>(mut g),
+            Schema.describe<E>(mut g),
+        ]
+        g.add(.TupleType(of.to_vec()))
+    }
+
+    fn encode(v: (A, B, C, D, E), mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let items = [
+            Schema.encode(v.0, mut t),
+            Schema.encode(v.1, mut t),
+            Schema.encode(v.2, mut t),
+            Schema.encode(v.3, mut t),
+            Schema.encode(v.4, mut t),
+        ]
+        put(mut t, .TupleValue(items.to_vec()))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> (A, B, C, D, E) fails { BadValue } {
+        let x = take_tuple(t, at, 5)?
+
+        let a = Schema.decode<A>(t, x[0])?
+        errdefer Schema.forget(move a)
+        let b = Schema.decode<B>(t, x[1])?
+        errdefer Schema.forget(move b)
+        let c = Schema.decode<C>(t, x[2])?
+        errdefer Schema.forget(move c)
+        let d = Schema.decode<D>(t, x[3])?
+        errdefer Schema.forget(move d)
+        let e = Schema.decode<E>(t, x[4])?
+
+        (move a, move b, move c, move d, move e)
+    }
+
+    fn forget(move v: (A, B, C, D, E)) {
+        let (a, b, c, d, e) = move v
+        Schema.forget(move a)
+        Schema.forget(move b)
+        Schema.forget(move c)
+        Schema.forget(move d)
+        Schema.forget(move e)
+    }
+}
+
+impl<
+    A: Schema + ?Discard,
+    B: Schema + ?Discard,
+    C: Schema + ?Discard,
+    D: Schema + ?Discard,
+    E: Schema + ?Discard,
+    F: Schema + ?Discard,
+> Schema for (A, B, C, D, E, F) {
+    fn type_id() -> str {
+        type_id_of("tuple", [
+            Schema.type_id<A>(),
+            Schema.type_id<B>(),
+            Schema.type_id<C>(),
+            Schema.type_id<D>(),
+            Schema.type_id<E>(),
+            Schema.type_id<F>(),
+        ])
+    }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let of = [
+            Schema.describe<A>(mut g),
+            Schema.describe<B>(mut g),
+            Schema.describe<C>(mut g),
+            Schema.describe<D>(mut g),
+            Schema.describe<E>(mut g),
+            Schema.describe<F>(mut g),
+        ]
+        g.add(.TupleType(of.to_vec()))
+    }
+
+    fn encode(v: (A, B, C, D, E, F), mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let items = [
+            Schema.encode(v.0, mut t),
+            Schema.encode(v.1, mut t),
+            Schema.encode(v.2, mut t),
+            Schema.encode(v.3, mut t),
+            Schema.encode(v.4, mut t),
+            Schema.encode(v.5, mut t),
+        ]
+        put(mut t, .TupleValue(items.to_vec()))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> (A, B, C, D, E, F) fails { BadValue } {
+        let x = take_tuple(t, at, 6)?
+
+        let a = Schema.decode<A>(t, x[0])?
+        errdefer Schema.forget(move a)
+        let b = Schema.decode<B>(t, x[1])?
+        errdefer Schema.forget(move b)
+        let c = Schema.decode<C>(t, x[2])?
+        errdefer Schema.forget(move c)
+        let d = Schema.decode<D>(t, x[3])?
+        errdefer Schema.forget(move d)
+        let e = Schema.decode<E>(t, x[4])?
+        errdefer Schema.forget(move e)
+        let f = Schema.decode<F>(t, x[5])?
+
+        (move a, move b, move c, move d, move e, move f)
+    }
+
+    fn forget(move v: (A, B, C, D, E, F)) {
+        let (a, b, c, d, e, f) = move v
+        Schema.forget(move a)
+        Schema.forget(move b)
+        Schema.forget(move c)
+        Schema.forget(move d)
+        Schema.forget(move e)
+        Schema.forget(move f)
+    }
+}
+
+// ---- time, identifiers and addresses
+
+impl Schema for std.time.Duration {
+    fn type_id() -> str { "duration" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.DurationType) }
+
+    fn encode(v: std.time.Duration, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(mut t, .DurationValue(golem.core.types.DurationValuePayload { nanoseconds: v.ns }))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.time.Duration fails { BadValue } {
+        match node(t, at)? {
+            .DurationValue(d) => std.time.Duration { ns: d.nanoseconds },
+            _ => fail expected("a duration"),
+        }
+    }
+
+    fn forget(move v: std.time.Duration) {}
+}
+
+impl Schema for std.time.Timestamp {
+    fn type_id() -> str { "datetime" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.DatetimeType) }
+
+    fn encode(v: std.time.Timestamp, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(mut t, .DatetimeValue(to_datetime(v)))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.time.Timestamp fails { BadValue } {
+        match node(t, at)? {
+            .DatetimeValue(d) => {
+                if d.nanoseconds >= 1000000000 {
+                    fail expected("a time with less than a second of nanoseconds")
+                }
+
+                // 1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z
+                let early = d.seconds < -9223372037 || (d.seconds == -9223372037 && d.nanoseconds < 145224192)
+                let late = d.seconds > 9223372036 || (d.seconds == 9223372036 && d.nanoseconds > 854775807)
+                if early || late { fail expected("a time between 1677 and 2262") }
+
+                // Before 1970, counting from the next second keeps the product in range.
+                let ns = d.nanoseconds.to_i64()
+                std.time.Timestamp {
+                    ns: if d.seconds < 0 {
+                        (d.seconds + 1) * 1000000000 + (ns - 1000000000)
+                    } else {
+                        d.seconds * 1000000000 + ns
+                    }
+                }
+            },
+            _ => fail expected("a point in time"),
+        }
+    }
+
+    fn forget(move v: std.time.Timestamp) {}
+}
+
+/// Rounds down to the second, so that the nanoseconds never count backwards.
+pub fn to_datetime(v: std.time.Timestamp) -> golem.core.types.Datetime {
+    let seconds = v.ns / 1000000000
+    let rest = v.ns % 1000000000
+    if rest < 0 {
+        return golem.core.types.Datetime { seconds: seconds - 1, nanoseconds: (rest + 1000000000).to_u32() }
+    }
+    golem.core.types.Datetime { seconds, nanoseconds: rest.to_u32() }
+}
+
+impl Schema for std.Uuid {
+    fn type_id() -> str { "uuid" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.UuidType) }
+
+    fn encode(v: std.Uuid, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(mut t, .UuidValue(golem.core.types.Uuid { high_bits: v.hi, low_bits: v.lo }))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.Uuid fails { BadValue } {
+        if node(t, at)? is .UuidValue(v) {
+            std.Uuid { hi: v.high_bits, lo: v.low_bits }
+        } else {
+            fail expected("a UUID")
+        }
+    }
+
+    fn forget(move v: std.Uuid) {}
+}
+
+impl Schema for std.url.Url {
+    fn type_id() -> str { "url" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        g.add(.UrlType(golem.core.types.UrlRestrictions { allowed_schemes: .None, allowed_hosts: .None }))
+    }
+
+    fn encode(v: std.url.Url, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(mut t, .UrlValue(v.href()))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.url.Url fails { BadValue } {
+        match node(t, at)? {
+            .UrlValue(u) => std.url.parse(u) catch { _ => fail expected("a URL") },
+            _ => fail expected("a URL"),
+        }
+    }
+
+    fn forget(move v: std.url.Url) {}
+}

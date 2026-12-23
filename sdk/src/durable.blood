@@ -1,0 +1,183 @@
+/// Steps that Golem records as a whole, and sagas.
+namespace golem;
+
+/// What a durable step does.
+@derive(Copy) pub enum Effect { ReadLocal, WriteLocal, ReadRemote, WriteRemote }
+pub struct DurableOptions {
+    pub effect: Effect = .WriteRemote,
+    /// Waits until the result is stored safely before it is used.
+    pub commit: bool = false,
+}
+
+pub fn typed_value<T: Schema>(v: T) -> golem.core.types.TypedSchemaValue {
+    golem.core.types.TypedSchemaValue { graph: graph_of<T>(), value: to_tree(v) }
+}
+
+/// Runs `f` once and records its result under `name`. After a restart the
+/// recorded result is used, and `f` does not run again. `input` shows up in the
+/// agent's log.
+///
+/// When `f` can fail, let it return a `Result`. The failure is then recorded like
+/// any other result, and the agent goes on:
+///
+/// ```
+/// let paid = golem.durable<Order, Result<Receipt, Declined>>(mut io, "pay", order, golem.DurableOptions {}, { mut io =>
+///     try pay(mut io, order)
+/// })?
+/// ```
+///
+/// A failure that leaves `f` with `?` cannot be recorded, because Golem does not
+/// know its type. It stops the agent for good, until `golem agent revert` takes
+/// back the invocation. Only `golem.Cancelled` may leave `f`.
+///
+/// `f` cannot read or write a `golem.Stream`. Golem repeats what a stream did, and
+/// would not find it, because `f` does not run again. Trying stops the agent.
+pub fn durable<I: Schema, T: Schema>(
+    mut io: Io,
+    name: str,
+    input: I,
+    options: DurableOptions,
+    f: (mut Io) -> T from {} fails E,
+) -> T needs { golem.Api } fails { Cancelled, BadValue, E } {
+    let kind: golem.api.oplog.WrappedFunctionType = match options.effect {
+        .ReadLocal => .ReadLocal,
+        .WriteLocal => .WriteLocal,
+        .ReadRemote => .ReadRemote,
+        .WriteRemote => .WriteRemote,
+    }
+    golem.durability.durability.observe_function_call("", name)
+    match move golem.durability.durability.begin_custom_durable_invocation_async(mut io, name, typed_value(input), kind)? {
+        .Replayed(r) => {
+            defer golem.durability.durability.PersistedDurableFunctionInvocation.close(move r)
+            check_step(r.function_name, r.function_type, name, kind)?
+            from_tree<T>(r.response.value)?
+        },
+        .Live(live) => {
+            let before = golem.durability.durability.exchange_custom_invocation_context(.None)
+            live.enter()
+            defer {
+                golem.durability.durability.CustomInvocationContext.close(
+                    golem.durability.durability.exchange_custom_invocation_context(.Some(move before)),
+                )
+                golem.durability.durability.LiveCustomDurableInvocation.close(move live)
+            }
+            let out = {
+                errdefer stop_unfinished(name)
+                // For `no_streams_in_steps`.
+                let outside = golem.Rt.note()
+                golem.Rt.set_note(IN_STEP)
+                defer golem.Rt.set_note(outside)
+                f(mut io)?
+            }
+            golem.durability.durability.LiveCustomDurableInvocation.finish_async(
+                mut io,
+                live,
+                typed_value(out),
+                options.commit,
+            )?
+            out
+        },
+    }
+}
+
+/// The note of a task that is in the middle of a durable step.
+const IN_STEP: u32 = 1
+
+/// Stops the agent when it uses a stream in a durable step. It would hang after
+/// its next restart.
+fn no_streams_in_steps() needs { golem.Api } {
+    if golem.Rt.note() == IN_STEP {
+        stop_agent("a durable step cannot use a stream. Read or write it before or after `golem.durable`")
+    }
+}
+
+/// Writes `now` to Golem's log. In recovery, returns what it was before.
+///
+/// Golem delivers what it recorded in the same order as before. While this waits,
+/// that can be the turn of something else, so `others` have to be all operations
+/// that may still run.
+fn recorded(
+    mut io: Io,
+    what: str,
+    now: u64,
+    others: [view Op],
+) -> u64 needs { golem.Api } fails { Cancelled } {
+    let begin = golem.durability.durability.begin_custom_durable_invocation_async_start(what, typed_value(()), .ReadLocal)
+    defer golem.durability.durability.BeginCustomDurableInvocationAsync.close(move begin)
+    io.wait_with(begin.op(), others)?
+
+    match move begin.wait(mut io)? {
+        .Replayed(r) => {
+            defer golem.durability.durability.PersistedDurableFunctionInvocation.close(move r)
+            replayed_note(r, what) catch { BadValue { reason } => { stop_agent(reason); now } }
+        },
+        .Live(live) => {
+            let before = golem.durability.durability.exchange_custom_invocation_context(.None)
+            live.enter()
+            defer {
+                golem.durability.durability.CustomInvocationContext.close(
+                    golem.durability.durability.exchange_custom_invocation_context(.Some(move before)),
+                )
+                golem.durability.durability.LiveCustomDurableInvocation.close(move live)
+            }
+
+            let finish = golem.durability.durability.LiveCustomDurableInvocation.finish_async_start(
+                live,
+                typed_value(now),
+                false,
+            )
+            defer golem.durability.durability.LiveCustomDurableInvocationFinishAsync.close(move finish)
+            io.wait_with(finish.op(), others)?
+            finish.wait(mut io)?
+            now
+        },
+    }
+}
+
+fn replayed_note(
+    r: golem.durability.durability.PersistedDurableFunctionInvocation,
+    what: str,
+) -> u64 fails { BadValue } {
+    check_step(r.function_name, r.function_type, what, .ReadLocal)?
+    from_tree<u64>(r.response.value)?
+}
+
+/// Writes the reason to the log and ends the instance.
+fn stop_agent(why: str) needs { golem.Api } {
+    wasi.logging.logging.log(.Error, "golem", why)
+    golem.trap()
+}
+
+/// Refuses the result of another step. It means that the agent took another way
+/// than before the restart, for example because its code was changed.
+pub fn check_step(
+    found: str,
+    found_kind: golem.api.oplog.WrappedFunctionType,
+    name: str,
+    kind: golem.api.oplog.WrappedFunctionType,
+) fails { BadValue } {
+    if found != name { fail BadValue { reason: "the log has the step `${found}` where the agent now runs `${name}`" } }
+
+    let same = match kind {
+        .ReadLocal => found_kind is .ReadLocal,
+        .WriteLocal => found_kind is .WriteLocal,
+        .ReadRemote => found_kind is .ReadRemote,
+        .WriteRemote => found_kind is .WriteRemote,
+    }
+    if !same { fail BadValue { reason: "the step `${name}` had another effect when it was recorded" } }
+}
+
+/// Ends the instance because `f` failed. Golem takes a step without a result for
+/// one that was interrupted. If the agent went on, it would hang after its next
+/// restart, waiting for that result.
+fn stop_unfinished(name: str) needs { golem.Api } {
+    // Then the invocation ends here anyway.
+    if golem.Rt.is_cancelled() != 0 { return }
+
+    wasi.logging.logging.log(
+        .Error,
+        "golem",
+        "the durable step `${name}` failed without a result, so the agent stops. Let the step return a `Result`",
+    )
+    golem.trap()
+}

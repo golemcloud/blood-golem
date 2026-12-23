@@ -1,0 +1,63 @@
+namespace golem;
+
+/// What an application provides: its agents and tools. Implement it with one
+/// line for each:
+///
+/// ```
+/// layer App: golem.Component needs { golem.Api, Counter } {
+///     fn serve(mut call: golem.Call) fails { golem.Cancelled } { Counter.serve(mut call)? }
+/// }
+/// ```
+pub service Component {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled }
+}
+
+/// Asks each agent of the application to describe itself.
+pub fn all_agents() -> Vec<golem.agent.common.AgentType> needs { golem.Api, Component } {
+    let call = Call.new(.Describe, "", new_tree(), .Anonymous, 0, [])
+    let (reply, types) = try {
+        answer(move call)?
+    } catch {
+        Cancelled { .. } => (Reply.Nothing, Vec.new<golem.agent.common.AgentType>())
+    }
+    Reply.close(move reply)
+    types
+}
+
+/// What Golem would refuse in the application: in its agents, its tools and its
+/// middleware. The derivers refuse most mistakes while they compile, and this finds
+/// the ones that need the whole picture, such as two agents with the same name. It
+/// runs without a server, so it fits into a unit test:
+///
+/// ```
+/// test "Golem takes this application" {
+///     provide { golem.Rt, golem.raw.Raw } {
+///         provide { golem.Machine, Counter.Live, App } { assert golem.problems() == [] }
+///     }
+/// }
+/// ```
+pub fn problems() -> Vec<str> needs { golem.Api, Component } {
+    let out: Vec<str> = []
+
+    let agents = all_agents()
+    check_unique([a.type_name.clone() for a in agents], "the agents", mut out)
+    for a in agents { for why in check_graph(a.schema) { out.push("the agent `${a.type_name}`: ${why}") } }
+
+    let tools = all_tools()
+    check_unique([t.name() for t in tools], "the tools", mut out)
+    for t in tools { for why in t.problems() { out.push("the tool `${t.name()}`: ${why}") } }
+
+    let middlewares = all_middlewares()
+    check_unique([m.name() for m in middlewares], "the middleware", mut out)
+    for m in middlewares { for why in m.problems() { out.push("the middleware `${m.name()}`: ${why}") } }
+
+    let processors = all_log_processors()
+    if processors.len() > 1 {
+        out.push("${std.text.join(processors, " and ")} are log processors, but a component can only have one")
+    }
+    if !processors.is_empty() && !(agents.is_empty() && tools.is_empty() && middlewares.is_empty()) {
+        out.push("the log processor `${processors[0]}` needs a component of its own, without agents, tools and middleware")
+    }
+
+    out
+}

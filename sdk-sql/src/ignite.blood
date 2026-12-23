@@ -1,0 +1,295 @@
+/// Apache Ignite, for Blood's `sql` package. See `PostgresDb` for how to provide it.
+namespace golem.sql;
+
+/// `address` has the form `ignite://host:10800`.
+///
+/// Blood's `sql` package does not know Ignite. The layer says that it is
+/// SQLite, which writes names and parameters in the same way. What Ignite does
+/// not have fails with `sql.Error.Syntax`, such as `returning` and `on conflict`.
+///
+/// Only tables with `"ATOMICITY=TRANSACTIONAL"` take part in transactions.
+/// `TxMode.Exclusive`, `TxMode.ReadOnly` and savepoints fail with
+/// `sql.Error.Usage`. The names of columns come back in capital letters.
+///
+/// Golem remembers only in memory how a transaction of Ignite ended. When the
+/// commit itself fails or a crash of Golem interrupts it, Golem cannot find out,
+/// and the agent does not go on.
+pub layer IgniteDb(address: str): sql.Db, Ignite needs { golem.Api } {
+    let c: Keeper = new_connection()
+    defer ignite_close(c)
+
+    fn dialect() -> sql.Dialect { .Sqlite }
+
+    fn run(
+        scope: sql.TxScope,
+        kind: sql.BatchKind,
+        text: str,
+        params: [sql.Val],
+        _id: u64,
+    ) -> sql.BatchOut fails { sql.Error } {
+        ignite_run(c, address, scope, kind, text, params) catch { e => fail note(c, e).kind() }
+    }
+
+    fn exec_script(text: str) fails { sql.Error } { ignite_script(c, address, text)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { ignite_begin(c, address, mode)? }
+    fn commit(id: u64) fails { sql.Error } { ignite_commit(c, id) catch { e => fail note(c, e).kind() } }
+    fn rollback(id: u64) fails { sql.Error } { ignite_rollback(c, id) catch { e => fail note(c, e).kind() } }
+
+    /// Neither Golem nor the database offers savepoints here.
+    fn run_savepoint(_id: u64, _op: sql.SavepointOp, _seq: u64) fails { sql.Error } { fail sql.Error.Usage }
+
+    fn query(scope: sql.TxScope, text: str, params: [IgniteValue]) -> Table<IgniteValue> fails { Problem } {
+        ignite_query(c, address, scope, text, params) catch { e => fail note(c, e) }
+    }
+
+    fn execute(scope: sql.TxScope, text: str, params: [IgniteValue]) -> u64 fails { Problem } {
+        ignite_execute(c, address, scope, text, params) catch { e => fail note(c, e) }
+    }
+
+    fn stream(scope: sql.TxScope, text: str, params: [IgniteValue]) -> IgniteStream fails { Problem } {
+        ignite_stream(c, address, scope, text, params) catch { e => fail note(c, e) }
+    }
+
+    fn last_problem() -> Option<Problem> { last_of(c) }
+}
+
+/// What Blood's `sql` package leaves out. See `Postgres` for how to use it. The
+/// places for parameters are `?`.
+pub service Ignite {
+    /// Returns all rows of the answer.
+    fn query(scope: sql.TxScope, text: str, params: [IgniteValue]) -> Table<IgniteValue> fails { Problem }
+
+    /// Returns how many rows the statement changed.
+    fn execute(scope: sql.TxScope, text: str, params: [IgniteValue]) -> u64 fails { Problem }
+
+    /// Reads a long answer in parts.
+    fn stream(scope: sql.TxScope, text: str, params: [IgniteValue]) -> IgniteStream fails { Problem }
+
+    /// The last problem of this layer, also of a statement of `sql.Db`.
+    fn last_problem() -> Option<Problem>
+}
+
+// ---------------------------------------------------------------------------
+// Answers in parts
+// ---------------------------------------------------------------------------
+
+/// A long answer. See `PostgresStream`.
+pub linear struct IgniteStream { priv c: Keeper, priv id: u64, priv columns: Vec<Column> }
+
+/// The columns of the answer.
+pub fn IgniteStream.columns(s: IgniteStream) -> Vec<Column> { s.columns.clone() }
+
+/// The next rows, or nothing at the end.
+pub fn IgniteStream.next(s: IgniteStream) -> Option<Table<IgniteValue>> needs { golem.Api } fails { Problem } {
+    let raw = golem.rdbms.ignite2.DbResultStream.from_raw(stream_of(s.c, s.id)?)
+    defer ignite_keep_stream(move raw)
+    match (raw.get_next() catch { e => fail note(s.c, of_stream(ignite_problem(e))) }) {
+        .Some(rows) => .Some(Table<IgniteValue> { columns: s.columns.clone(), rows: ignite_rows(rows) }),
+        .None => .None,
+    }
+}
+
+pub fn IgniteStream.close(move s: IgniteStream) needs { golem.Api } {
+    let IgniteStream { c, id, .. } = move s
+    if leave_stream(c, id) is .Some(handle) { ignite_close_stream(handle) }
+}
+
+fn ignite_close_stream(handle: u32) needs { golem.Api } {
+    golem.rdbms.ignite2.DbResultStream.close(golem.rdbms.ignite2.DbResultStream.from_raw(handle))
+}
+
+// ---------------------------------------------------------------------------
+// Handles
+// ---------------------------------------------------------------------------
+
+/// Where to run the statement `text`. This opens the connection when there is none.
+fn ignite_target(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    text: str,
+) -> Target needs { golem.Api } fails { Problem } {
+    check_statement(text, scope, .Sqlite)?
+    if target_of(c, scope)? is .Some(t) { return t }
+
+    let raw = golem.rdbms.ignite2.DbConnection.open(address) catch { e => fail ignite_problem(e) }
+    let handle = golem.rdbms.ignite2.DbConnection.into_raw(move raw)
+    set_connection(c, handle)
+    .Connection(handle)
+}
+
+fn ignite_keep_connection(move raw: golem.rdbms.ignite2.DbConnection) { let _ = golem.rdbms.ignite2.DbConnection.into_raw(move raw) }
+fn ignite_keep_transaction(move raw: golem.rdbms.ignite2.DbTransaction) { let _ = golem.rdbms.ignite2.DbTransaction.into_raw(move raw) }
+fn ignite_keep_stream(move raw: golem.rdbms.ignite2.DbResultStream) { let _ = golem.rdbms.ignite2.DbResultStream.into_raw(move raw) }
+
+fn ignite_close(c: Keeper) needs { golem.Api } {
+    let (streams, transactions, connection) = take_all(c)
+    for handle in streams { ignite_close_stream(handle) }
+    for handle in transactions {
+        let raw = golem.rdbms.ignite2.DbTransaction.from_raw(handle)
+        // Nobody is left to hear about a problem, and the database forgets the
+        // transaction in any case.
+        let _ = try raw.rollback()
+        golem.rdbms.ignite2.DbTransaction.close(move raw)
+    }
+    if connection is .Some(handle) {
+        golem.rdbms.ignite2.DbConnection.close(golem.rdbms.ignite2.DbConnection.from_raw(handle))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+
+fn ignite_rows(rows: Vec<golem.rdbms.ignite2.DbRow>) -> Vec<Vec<IgniteValue>> { [[of_ignite(v) for v in row.values] for row in rows] }
+
+fn ignite_columns(columns: Vec<golem.rdbms.ignite2.DbColumn>) -> Vec<Column> {
+    [Column { name: x.name.clone() } for x in columns]
+}
+
+fn ignite_query(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    text: str,
+    params: [IgniteValue],
+) -> Table<IgniteValue> needs { golem.Api } fails { Problem } {
+    let values = to_ignite_all(params)?
+    let answer = match ignite_target(c, address, scope, text)? {
+        .Connection(h) => {
+            let raw = golem.rdbms.ignite2.DbConnection.from_raw(h)
+            defer ignite_keep_connection(move raw)
+            raw.query(text, values) catch { e => fail ignite_problem(e) }
+        },
+        .Transaction(h) => {
+            let raw = golem.rdbms.ignite2.DbTransaction.from_raw(h)
+            defer ignite_keep_transaction(move raw)
+            raw.query(text, values) catch { e => fail ignite_problem(e) }
+        },
+    }
+    Table<IgniteValue> { columns: ignite_columns(answer.columns), rows: ignite_rows(answer.rows) }
+}
+
+fn ignite_execute(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    text: str,
+    params: [IgniteValue],
+) -> u64 needs { golem.Api } fails { Problem } {
+    let values = to_ignite_all(params)?
+    let changed = match ignite_target(c, address, scope, text)? {
+        .Connection(h) => {
+            let raw = golem.rdbms.ignite2.DbConnection.from_raw(h)
+            defer ignite_keep_connection(move raw)
+            raw.execute(text, values) catch { e => fail ignite_problem(e) }
+        },
+        .Transaction(h) => {
+            let raw = golem.rdbms.ignite2.DbTransaction.from_raw(h)
+            defer ignite_keep_transaction(move raw)
+            raw.execute(text, values) catch { e => fail ignite_problem(e) }
+        },
+    }
+    if changed < 0 { 0 } else { changed.to_u64() }
+}
+
+fn ignite_stream(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    text: str,
+    params: [IgniteValue],
+) -> IgniteStream needs { golem.Api } fails { Problem } {
+    let values = to_ignite_all(params)?
+    let raw = match ignite_target(c, address, scope, text)? {
+        .Connection(h) => {
+            let raw = golem.rdbms.ignite2.DbConnection.from_raw(h)
+            defer ignite_keep_connection(move raw)
+            raw.query_stream(text, values) catch { e => fail ignite_problem(e) }
+        },
+        .Transaction(h) => {
+            let raw = golem.rdbms.ignite2.DbTransaction.from_raw(h)
+            defer ignite_keep_transaction(move raw)
+            raw.query_stream(text, values) catch { e => fail ignite_problem(e) }
+        },
+    }
+    errdefer golem.rdbms.ignite2.DbResultStream.close(move raw)
+    let columns = ignite_columns(raw.get_columns() catch { e => fail of_stream(ignite_problem(e)) })
+    IgniteStream { c, id: add_stream(c, scope, golem.rdbms.ignite2.DbResultStream.into_raw(move raw)), columns }
+}
+
+/// One statement of Blood's `sql` package.
+fn ignite_run(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    kind: sql.BatchKind,
+    text: str,
+    params: [sql.Val],
+) -> sql.BatchOut needs { golem.Api } fails { Problem } {
+    let values: Vec<IgniteValue> = []
+    for v in params { values.push(IgniteValue.of(v)?) }
+
+    match kind {
+        .Exec => .Exec { changes: count(ignite_execute(c, address, scope, text, values)?) },
+        .Query | .Returning => .Rows { rows: ignite_query(c, address, scope, text, values)?.to_rows<IgniteValue>()? },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transactions and scripts
+// ---------------------------------------------------------------------------
+
+/// Golem always begins the same kind of transaction.
+fn ignite_begin(
+    c: Keeper,
+    address: str,
+    mode: sql.TxMode,
+) -> u64 needs { golem.Api } fails { sql.Error } {
+    if mode is .Exclusive || mode is .ReadOnly { fail sql.Error.Usage }
+    ignite_open_transaction(c, address) catch { e => fail note(c, e).kind() }
+}
+
+fn ignite_open_transaction(c: Keeper, address: str) -> u64 needs { golem.Api } fails { Problem } {
+    let handle = match ignite_target(c, address, .Auto, "")? { .Connection(h) | .Transaction(h) => h }
+    let connection = golem.rdbms.ignite2.DbConnection.from_raw(handle)
+    defer ignite_keep_connection(move connection)
+    let raw = connection.begin_transaction() catch { e => fail ignite_problem(e) }
+    add_transaction(c, golem.rdbms.ignite2.DbTransaction.into_raw(move raw))
+}
+
+/// The transaction has ended afterwards. When this fails, nothing of it stays, and
+/// the `rollback` that follows has nothing left to do.
+fn ignite_commit(c: Keeper, id: u64) needs { golem.Api } fails { Problem } {
+    let handle = transaction_of(c, id)?
+    check_idle(c, id)?
+    let raw = golem.rdbms.ignite2.DbTransaction.from_raw(handle)
+    defer golem.rdbms.ignite2.DbTransaction.close(move raw)
+    remove_transaction(c, id)
+    raw.commit() catch { e => {
+        add_undone(c, id)
+        fail ignite_problem(e)
+    } }
+}
+
+/// The transaction has ended afterwards, whether or not this fails.
+fn ignite_rollback(c: Keeper, id: u64) needs { golem.Api } fails { Problem } {
+    if take_undone(c, id) { return }
+    let handle = transaction_of(c, id)?
+    for stream in take_streams(c, id) { ignite_close_stream(stream) }
+
+    let raw = golem.rdbms.ignite2.DbTransaction.from_raw(handle)
+    defer golem.rdbms.ignite2.DbTransaction.close(move raw)
+    remove_transaction(c, id)
+    raw.rollback() catch { e => fail ignite_problem(e) }
+}
+
+/// One statement after the other. The first problem ends the script, and what
+/// ran before it stays.
+fn ignite_script(c: Keeper, address: str, text: str) needs { golem.Api } fails { sql.Error } {
+    let list = statements(text, .Sqlite)?
+    for s in list { if controls_transaction(s, .Sqlite)? { fail sql.Error.Usage } }
+    for s in list {
+        let _ = ignite_execute(c, address, .Auto, s, []) catch { e => fail note(c, e).kind() }
+    }
+}

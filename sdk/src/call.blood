@@ -1,0 +1,328 @@
+/// One request from Golem to the component. Derived `serve` functions answer it.
+namespace golem;
+
+/// The agent that this instance runs.
+pub struct Running { pub agent: str, pub state: u64, pub principal: golem.agent.common.Principal }
+
+pub enum Request {
+    /// List the agent types.
+    Describe,
+    Start,
+    Invoke { method: str },
+    Save,
+    /// Build the state from a snapshot.
+    Load { json: bool },
+
+    /// List the tools.
+    DescribeTools,
+    /// Run a command of a tool. `sdk/src/tool.blood` has the rest.
+    RunTool,
+
+    /// List the middleware.
+    DescribeMiddleware,
+    /// Handle a call to a tool. `sdk/src/middleware.blood` has the rest.
+    RunMiddleware,
+
+    /// List the log processors.
+    DescribeLogProcessors,
+    /// Read a part of another agent's log. `sdk/src/log_processor.blood` has the rest.
+    ProcessLog,
+}
+
+pub enum Reply {
+    /// No agent answered.
+    Nothing,
+    Value(Option<golem.core.types.SchemaValueTree>),
+    Error(golem.agent.common.AgentError),
+    Started(u64),
+    Saved { json: bool, state: Vec<u8> },
+    /// The state cannot be saved, or a snapshot cannot be loaded.
+    BadSnapshot(str),
+    /// A log processor could not do its work.
+    NotProcessed(str),
+    LogProcessors(Vec<str>),
+}
+
+fn Reply.close(move r: Reply) needs { golem.Api } {
+    match move r {
+        .Value(v) => match move v { .Some(t) => golem.core.types.SchemaValueTree.close(move t), .None => () },
+        .Error(e) => golem.agent.common.AgentError.close(move e),
+        .Nothing | .Started(_) | .Saved { .. } | .BadSnapshot(_) | .NotProcessed(_) | .LogProcessors(_) => (),
+    }
+}
+
+pub linear struct Call {
+    priv request: Request,
+    /// The agent type or the tool that is called.
+    priv agent: str,
+    priv input: golem.core.types.SchemaValueTree,
+    priv principal: golem.agent.common.Principal,
+    priv state: u64,
+    priv snapshot: Vec<u8>,
+    priv types: Vec<golem.agent.common.AgentType>,
+    priv reply: Reply,
+    priv tool: ToolPart,
+    priv log: Option<LogBatch>,
+}
+
+pub fn Call.new(
+    move request: Request,
+    agent: str,
+    move input: golem.core.types.SchemaValueTree,
+    principal: golem.agent.common.Principal,
+    state: u64,
+    move snapshot: Vec<u8>,
+) -> Call {
+    Call {
+        request,
+        agent: agent.clone(),
+        input,
+        principal: principal.clone(),
+        state,
+        snapshot,
+        types: [],
+        reply: .Nothing,
+        tool: ToolPart.none(),
+        log: .None,
+    }
+}
+
+/// A call of the tool `name`, or of a middleware around one.
+pub fn Call.of_tool(
+    name: str,
+    move input: golem.core.types.SchemaValueTree,
+    principal: golem.agent.common.Principal,
+    move tool: ToolPart,
+) -> Call {
+    Call {
+        request: if tool.wrap.is_some() { .RunMiddleware } else { .RunTool },
+        agent: name.clone(),
+        input,
+        principal: principal.clone(),
+        state: 0,
+        snapshot: [],
+        types: [],
+        reply: .Nothing,
+        tool,
+        log: .None,
+    }
+}
+
+/// Ends the call and returns the answer and the described types.
+pub fn Call.finish(move c: Call) -> (Reply, Vec<golem.agent.common.AgentType>) needs { golem.Api } {
+    let Call { input, reply, types, tool, log, .. } = move c
+    golem.core.types.SchemaValueTree.close(move input)
+    close_batch(move log)
+    ToolPart.close(move tool)
+    (move reply, move types)
+}
+
+/// Ends the call of a tool and returns what `answer_tool` still needs.
+fn Call.finish_tool(move c: Call) -> ToolPart needs { golem.Api } {
+    let Call { input, reply, tool, log, .. } = move c
+    golem.core.types.SchemaValueTree.close(move input)
+    close_batch(move log)
+    Reply.close(move reply)
+    move tool
+}
+
+fn Call.answer(mut c: Call, move r: Reply) needs { golem.Api } {
+    Reply.close(std.mem.replace(mut c.reply, move r))
+}
+
+// ---- called by derived code
+
+/// What the agent `name` has to do: 0 describe, 1 start, 2 invoke, 3 save,
+/// 4 load, 5 nothing. It declares a failure so that every `serve` can fail in
+/// the same way, whether or not the agent waits.
+pub fn Call.step(c: Call, name: str) -> u32 fails { Cancelled } {
+    if c.request is .Describe { return 0 }
+    if c.agent != name { return 5 }
+    match c.request {
+        .Describe => 0,
+        .Start => 1,
+        .Invoke { .. } => 2,
+        .Save => 3,
+        .Load { .. } => 4,
+        .DescribeTools | .RunTool | .DescribeMiddleware | .RunMiddleware | .DescribeLogProcessors | .ProcessLog => 5,
+    }
+}
+
+pub fn Call.method(c: Call) -> str { match c.request { .Invoke { method } => method.clone(), _ => "" } }
+pub fn Call.describe(mut c: Call, move info: AgentInfo) { c.types.push(info.finish()) }
+pub fn Call.caller(c: Call) -> golem.agent.common.Principal { c.principal.clone() }
+
+/// Argument `i` of `n`.
+pub fn argument<T: Schema + ?Discard>(input: golem.core.types.SchemaValueTree, i: u64, n: u64) -> T fails { BadValue } {
+    let items = match node(input, input.root)? {
+        .RecordValue(items) => items.clone(),
+        _ => fail expected("a record of arguments"),
+    }
+    if items.len() != n { fail expected("${n} arguments, found ${items.len()}") }
+    check_depth(input, items[i])?
+    Schema.decode<T>(input, items[i])?
+}
+
+pub fn Call.arg<T: Schema + ?Discard>(c: Call, i: u64, n: u64) -> T fails { BadValue } { argument<T>(c.input, i, n)? }
+
+/// Reads a list of exactly `length` items.
+pub fn Call.arg_exactly<T: Schema + ?Discard>(c: Call, i: u64, n: u64, length: u64) -> T fails { BadValue } {
+    if node(c.input, c.input.root)? is .RecordValue(items) && i < items.len() {
+        check_length(c.input, items[i], length)?
+    }
+    c.arg<T>(i, n)?
+}
+
+/// Called when all arguments were read: their handles belong to the method now,
+/// and must not be closed together with the input.
+pub fn Call.took_args(mut c: Call) { forget_tree(std.mem.replace(mut c.input, new_tree())) }
+
+/// Fails when the caller passed arguments to something that takes none.
+pub fn Call.no_args(c: Call) fails { BadValue } {
+    let items = match node(c.input, c.input.root)? {
+        .RecordValue(items) => items.len(),
+        _ => fail expected("a record of arguments"),
+    }
+    if items != 0 { fail expected("no arguments, found ${items}") }
+}
+
+pub fn Call.unknown_method(mut c: Call) needs { golem.Api } {
+    let m = c.method()
+    c.answer(.Error(.InvalidMethod("${c.agent} has no method ${m}")))
+}
+
+pub fn Call.bad_input(mut c: Call, why: str) needs { golem.Api } {
+    if c.request is .RunTool || c.request is .RunMiddleware { c.end_tool(.Failed(.InvalidInput(why.clone()))); return }
+    let r = if c.request is .Load { .. } {
+        Reply.BadSnapshot(why.clone())
+    } else {
+        Reply.Error(.InvalidInput(why.clone()))
+    }
+    c.answer(move r)
+}
+
+pub fn Call.started<S: std.Storable + ?Discard>(mut c: Call, move s: S) needs { golem.Api } {
+    c.answer(.Started(store_state<S>(move s)))
+}
+
+fn store_state<S: std.Storable + ?Discard>(move s: S) -> u64 {
+    match std.hot.try_box_new<S>(move s) { .Ok(h) => h, .Err(s) => { golem.trap(); store_state<S>(move s) } }
+}
+
+pub fn Call.state(c: Call) -> u64 { c.state }
+pub fn take_state<S: std.Storable + ?Discard>(h: u64) -> S { std.hot.box_take<S>(h) }
+pub fn put_state<S: std.Storable + ?Discard>(h: u64, move s: S) { std.hot.box_put(h, move s) }
+
+/// The success of a method that can fail.
+pub fn success_tree<T: Schema + ?Discard>(move v: T) -> golem.core.types.SchemaValueTree {
+    let t = new_tree()
+    let at = Schema.encode(v, mut t)
+    Schema.forget(move v)
+    let some = drop_unit(mut t, at)
+    t.root = put(mut t, .ResultValue(.OkValue(some)))
+    t
+}
+
+/// Failure `case` of the `of` failures that a method declares. A single one is
+/// the error itself, several are the cases of a variant.
+pub fn failure_tree<E: Schema>(e: E, case: u32, of: u32) -> golem.core.types.SchemaValueTree {
+    let t = new_tree()
+    let at = Schema.encode(e, mut t)
+    if of > 1 { at = put_case(mut t, case, at) }
+    t.root = put(mut t, .ResultValue(.ErrValue(.Some(at))))
+    t
+}
+
+/// The answer of a method that cannot fail. A unit result has no value.
+pub fn Call.reply<T: Schema + ?Discard>(mut c: Call, move v: T) needs { golem.Api } {
+    let t = new_tree()
+    let at = Schema.encode(v, mut t)
+    Schema.forget(move v)
+    match drop_unit(mut t, at) {
+        .Some(root) => { t.root = root; c.answer(.Value(.Some(move t))) },
+        .None => { golem.core.types.SchemaValueTree.close(move t); c.answer(.Value(.None)) },
+    }
+}
+
+pub fn Call.reply_ok<T: Schema + ?Discard>(mut c: Call, move v: T) needs { golem.Api } {
+    c.answer(.Value(.Some(success_tree(move v))))
+}
+
+/// A failing `new` has no result to put its failure in, so it becomes an agent error.
+pub fn Call.reply_err<E: Schema>(mut c: Call, e: E, case: u32, of: u32) needs { golem.Api } {
+    if golem.Rt.has_returned() != 0 {
+        let v = typed_value(e)
+        stop_agent("${c.agent}.${c.method()} failed after it had answered: ${show_value(v.graph, v.value)}")
+        golem.core.types.TypedSchemaValue.close(move v)
+    }
+    if c.request is .Start { c.answer(.Error(.CustomError(typed_value(e)))) }
+    else { c.answer(.Value(.Some(failure_tree(e, case, of)))) }
+}
+
+/// Called when a method with a `golem.Answer` has ended.
+pub fn Call.check_answered(mut c: Call) needs { golem.Api } {
+    if golem.Rt.has_returned() != 0 { return }
+    c.answer(.Error(.InvalidMethod("${c.agent}.${c.method()} ended without an answer")))
+}
+
+// Snapshots. The state is JSON unless the agent brings its own format.
+
+/// The state in JSON, after making sure that it can be read again. JSON has no
+/// NaN and no infinity: Blood writes them as `null`, which is no number.
+pub fn json_state<S: std.Json>(s: S) -> str fails { BadValue } {
+    let text = std.json.encode(s)
+    let _ = std.json.decode<S>(text) catch { _ =>
+        fail BadValue { reason: "its JSON cannot be read again; does it hold a NaN or an infinity?" }
+    }
+    text
+}
+
+/// Whose state it is, for messages. A log processor has no name.
+fn Call.owner(c: Call) -> str { if c.agent.is_empty() { "the log processor" } else { c.agent.clone() } }
+
+pub fn Call.saved_json<S: std.Json>(mut c: Call, s: S) needs { golem.Api } {
+    let text = json_state(s) catch { BadValue { reason } => {
+        c.answer(.BadSnapshot("the state of ${c.owner()} cannot be saved: ${reason}"))
+        return
+    } }
+    c.answer(.Saved { json: true, state: std.bytes.of_str(text) })
+}
+
+pub fn Call.saved<S: Snapshot>(mut c: Call, s: S) needs { golem.Api } {
+    c.answer(.Saved { json: false, state: Snapshot.save(s) })
+}
+
+pub fn Call.load_json<S: std.Json>(c: Call) -> S fails { BadValue } {
+    if !(c.request is .Load { json } && json) { fail expected("a JSON snapshot") }
+    let text = std.text.from_utf8_slice(c.snapshot) catch { _ => fail expected("a snapshot in UTF-8") }
+    std.json.decode<S>(text) catch { _ =>
+        fail BadValue { reason: "the snapshot does not match the state of ${c.owner()}" }
+    }
+}
+
+pub fn Call.load_custom<S: Snapshot>(c: Call) -> S fails { BadValue } {
+    if c.request is .Load {
+        json
+    } && json {
+        fail expected("a snapshot in the format of ${c.owner()}, not JSON")
+    }
+    Snapshot.load<S>(c.snapshot)?
+}
+
+/// Lets the application answer `c`.
+pub fn answer(move c: Call) -> (
+    Reply,
+    Vec<golem.agent.common.AgentType>,
+) needs { golem.Api, Component } fails { Cancelled } {
+    // A cancelled invocation leaves nothing to answer, but its arguments still have to go.
+    let stopped = try { Component.serve(mut c)?; false } catch { Cancelled { .. } => true }
+    let (reply, types) = Call.finish(move c)
+    if stopped { Reply.close(move reply); fail Cancelled {} }
+    (move reply, move types)
+}
+
+/// An environment variable of the agent.
+pub fn env(name: str) -> Option<str> needs { golem.Api } {
+    for kv in wasi.cli.environment.v0_3_0.get_environment() { if kv.0 == name { return .Some(kv.1.clone()) } }
+    .None
+}

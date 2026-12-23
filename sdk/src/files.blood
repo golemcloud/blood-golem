@@ -1,0 +1,795 @@
+/// The files of an agent, as Blood's own `std.sys.Fs`. A unit test can provide
+/// `std.sys.MemFs` instead, and the same code then works on files in memory.
+namespace golem;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+fn file_error(e: wasi.filesystem.types.v0_2_6.ErrorCode, path: str) -> std.sys.IoError {
+    match e {
+        .NoEntry => std.sys.io(.NotFound, path),
+        .Access | .NotPermitted => std.sys.io(.Denied, path),
+        .Exist => std.sys.io(.Exists, path),
+        .NotDirectory => std.sys.io(.NotDir, path),
+        .IsDirectory => std.sys.io(.IsDir, path),
+        .NotEmpty => std.sys.io(.NotEmpty, path),
+        .Invalid => std.sys.io(.Invalid, path),
+        .WouldBlock => std.sys.io(.WouldBlock, path),
+        .Pipe => std.sys.io(.BrokenPipe, path),
+        .BadDescriptor => std.sys.io_of(std.os.EBADF, path),
+        .Quota | .InsufficientSpace => std.sys.io_of(std.os.ENOSPC, path),
+        .Loop => std.sys.io_of(std.os.ELOOP, path),
+        .NameTooLong => std.sys.io_of(std.os.ENAMETOOLONG, path),
+        .CrossDevice => std.sys.io_of(std.os.EXDEV, path),
+        .ReadOnly => std.sys.io(.Denied, path),
+        .Unsupported => std.sys.io_of(std.os.ENOTSUP, path),
+        _ => std.sys.io_of(std.os.EIO, path),
+    }
+}
+
+fn no_such_operation(path: str) -> std.sys.IoError { std.sys.io_of(std.os.ENOTSUP, path) }
+
+// ---------------------------------------------------------------------------
+// Paths and descriptors
+// ---------------------------------------------------------------------------
+
+/// A path as WASI wants it: relative to the root directory, without `.` or
+/// repeated slashes. The root itself is `.`.
+///
+/// Only a leading `..` goes away. A later one can follow a symbolic link, so
+/// just the file system knows where it leads.
+pub fn below_root(path: str) -> str {
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part == "" || part == "." || (part == ".." && parts.len() == 0) { continue }
+        parts.push(part.clone())
+    }
+    if parts.len() == 0 { "." } else { std.text.join(parts, "/") }
+}
+
+const FOLLOW: wasi.filesystem.types.v0_2_6.PathFlags = wasi.filesystem.types.v0_2_6.PathFlags { bits: 1 }
+const NO_FOLLOW: wasi.filesystem.types.v0_2_6.PathFlags = wasi.filesystem.types.v0_2_6.PathFlags { bits: 0 }
+
+/// The directory `/`.
+fn root(path: str) -> wasi.filesystem.types.v0_2_6.Descriptor needs { golem.Api } fails { std.sys.IoError } {
+    let found: Option<u32> = .None
+    for (dir, name) in move wasi.filesystem.preopens.v0_2_6.get_directories() {
+        if name == "/" && found is .None {
+            found = .Some(wasi.filesystem.types.v0_2_6.Descriptor.into_raw(move dir))
+        } else {
+            wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+        }
+    }
+    match found {
+        .Some(h) => wasi.filesystem.types.v0_2_6.Descriptor.from_raw(h),
+        .None => fail std.sys.io(.NotFound, path),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Whole files and directories
+// ---------------------------------------------------------------------------
+
+fn open_flags(how: std.sys.OpenHow) -> (
+    wasi.filesystem.types.v0_2_6.PathFlags,
+    wasi.filesystem.types.v0_2_6.OpenFlags,
+    wasi.filesystem.types.v0_2_6.DescriptorFlags,
+) {
+    let keep = wasi.filesystem.types.v0_2_6.OpenFlags { bits: 0 }
+    let create = wasi.filesystem.types.v0_2_6.OpenFlags.CREATE
+    let empty = create.with(wasi.filesystem.types.v0_2_6.OpenFlags.TRUNCATE)
+    let fresh = create.with(wasi.filesystem.types.v0_2_6.OpenFlags.EXCLUSIVE)
+
+    let read = wasi.filesystem.types.v0_2_6.DescriptorFlags.READ
+    let write = wasi.filesystem.types.v0_2_6.DescriptorFlags.WRITE
+    let both = read.with(write)
+
+    match how {
+        .Read | .ReadNonBlock => (FOLLOW, keep, read),
+        .ReadNonBlockNoFollow => (NO_FOLLOW, keep, read),
+        .WriteOnly => (FOLLOW, keep, write),
+        .WriteOnlyNoFollow => (NO_FOLLOW, keep, write),
+        .ReadWrite => (FOLLOW, keep, both),
+        .ReadWriteNoFollow => (NO_FOLLOW, keep, both),
+        .ReadWriteCreate => (FOLLOW, create, both),
+        .ReadWriteCreateNoFollow => (NO_FOLLOW, create, both),
+        .ReadWriteCreateNew => (NO_FOLLOW, fresh, both),
+        .ReadWriteCreateTrunc => (FOLLOW, empty, both),
+        .ReadCreate => (FOLLOW, create, read),
+        .Truncate => (FOLLOW, empty, write),
+        .Append => (FOLLOW, create, write),
+        .CreateNew => (NO_FOLLOW, fresh, write),
+    }
+}
+
+fn open_file(
+    path: str,
+    how: std.sys.OpenHow,
+) -> wasi.filesystem.types.v0_2_6.Descriptor needs { golem.Api } fails { std.sys.IoError } {
+    open_for(path, path, how)?
+}
+
+/// Opens a file at `path`. Errors name the path `shown`, which the caller asked for.
+fn open_for(
+    path: str,
+    shown: str,
+    how: std.sys.OpenHow,
+) -> wasi.filesystem.types.v0_2_6.Descriptor needs { golem.Api } fails { std.sys.IoError } {
+    let (file, is_dir) = open_any(path, shown, how)?
+    errdefer wasi.filesystem.types.v0_2_6.Descriptor.close(move file)
+    if is_dir { fail std.sys.io(.IsDir, shown) }
+    file
+}
+
+/// Opens a file or a directory, and tells whether it is a directory. WASI opens
+/// both in the same way, and only reading from a directory fails.
+fn open_any(
+    path: str,
+    shown: str,
+    how: std.sys.OpenHow,
+) -> (wasi.filesystem.types.v0_2_6.Descriptor, bool) needs { golem.Api } fails { std.sys.IoError } {
+    let dir = root(shown)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+
+    let (follow, open, access) = open_flags(how)
+    let file = dir.open_at(follow, below_root(path), open, access) catch { e => fail file_error(e, shown) }
+    errdefer wasi.filesystem.types.v0_2_6.Descriptor.close(move file)
+
+    let kind = file.get_type() catch { e => fail file_error(e, shown) }
+    (move file, file_kind(kind) == .Dir)
+}
+
+/// Golem calls a directory a bad descriptor when somebody reads from it.
+fn read_error(
+    file: wasi.filesystem.types.v0_2_6.Descriptor,
+    e: wasi.filesystem.types.v0_2_6.ErrorCode,
+    path: str,
+) -> std.sys.IoError needs { golem.Api } {
+    if e is .BadDescriptor {
+        let kind = file.get_type() catch { _ => return file_error(e, path) }
+        if file_kind(kind) == .Dir { return std.sys.io(.IsDir, path) }
+    }
+    file_error(e, path)
+}
+
+/// Refuses what goes beyond the longest file.
+fn check_range(at: u64, len: u64, path: str) fails { std.sys.IoError } {
+    if at > std.sys.MAX_FILE_LEN || len > std.sys.MAX_FILE_LEN - at { fail std.sys.io(.Invalid, path) }
+}
+
+/// Reads up to `most` bytes from `at` on, and stops early only at the end of
+/// the file. A failure leaves `into` as it was.
+fn read_from(
+    file: wasi.filesystem.types.v0_2_6.Descriptor,
+    at: u64,
+    most: u64,
+    mut into: std.bytes.Bytes,
+    path: str,
+) -> u64 needs { golem.Api } fails { std.sys.IoError } {
+    check_range(at, 0, path)?
+    let before = into.len()
+    errdefer into.truncate(before)
+
+    let got = 0u64
+    while got < most {
+        let want = if most - got > 65536 { 65536 } else { most - got }
+        let (bytes, end) = file.read(want, at + got) catch { e => fail read_error(file, e, path) }
+        into.push_bytes(bytes.view_of())
+        got = got + bytes.len()
+        if end || bytes.len() == 0 { break }
+    }
+    got
+}
+
+fn write_from(
+    file: wasi.filesystem.types.v0_2_6.Descriptor,
+    at: u64,
+    bytes: [u8],
+    path: str,
+) needs { golem.Api } fails { std.sys.IoError } {
+    check_range(at, bytes.len(), path)?
+    let done = 0u64
+    while done < bytes.len() {
+        let end = if bytes.len() - done > 65536 { done + 65536 } else { bytes.len() }
+        let n = file.write(bytes[done..end], at + done) catch { e => fail file_error(e, path) }
+        if n == 0 { fail std.sys.io_of(std.os.EIO, path) }
+        done = done + n
+    }
+}
+
+fn read_file(path: str, mut into: std.bytes.Bytes) needs { golem.Api } fails { std.sys.IoError } {
+    let file = open_file(path, .Read)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move file)
+    let _ = read_from(file, 0, std.u64.MAX, mut into, path)?
+}
+
+/// Replaces a file in one step: whoever reads `path` finds the old content or
+/// the new one, also when this fails halfway. A symbolic link becomes a file,
+/// and its target stays as it is.
+///
+/// An agent whose permissions name single files cannot create the temporary
+/// one. It writes to the file itself.
+fn write_file(path: str, bytes: [u8]) needs { golem.Api } fails { std.sys.IoError } {
+    let is_link = false
+    if path_exists(path)? {
+        let kind = stat_path(path, NO_FOLLOW)?.kind
+        is_link = kind == .Symlink
+        // Renaming would also replace a file that the agent may only read.
+        if !is_link { wasi.filesystem.types.v0_2_6.Descriptor.close(open_file(path, .WriteOnlyNoFollow)?) }
+    }
+
+    let temp = write_beside(path, bytes) catch { e => {
+        if e.kind != .Denied { fail e }
+        if is_link { remove_path(path)? }
+        return write_over(path, bytes)?
+    } }
+    rename_path(temp, path) catch { e => {
+        remove_quietly(temp)
+        fail std.sys.io(e.kind, path)
+    } }
+}
+
+fn write_over(path: str, bytes: [u8]) needs { golem.Api } fails { std.sys.IoError } {
+    let file = open_file(path, .Truncate)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move file)
+    write_from(file, 0, bytes, path)?
+}
+
+fn remove_quietly(path: str) needs { golem.Api } { remove_path(path) catch { _ => () } }
+
+/// Writes a new file in the directory of `path`, and returns where it is.
+fn write_beside(path: str, bytes: [u8]) -> str needs { golem.Api } fails { std.sys.IoError } {
+    let parts = path.split("/")
+    let n = 0u32
+    loop {
+        parts[parts.len() - 1] = ".golem-tmp-${n}"
+        let temp = std.text.join(parts, "/")
+        let file = open_for(temp, path, .CreateNew) catch { e => {
+            if e.kind != .Exists || n == 63 { fail e }
+            n = n + 1
+            continue
+        } }
+        errdefer remove_quietly(temp)
+        defer wasi.filesystem.types.v0_2_6.Descriptor.close(move file)
+        write_from(file, 0, bytes, path)?
+        return temp
+    }
+}
+
+/// Golem refuses to list a directory through a link such as `../logs/new`, so
+/// this goes to the directory itself then.
+fn list_dir(path: str) -> Vec<std.sys.DirEntry> needs { golem.Api } fails { std.sys.IoError } {
+    list_at(path, path) catch { e => {
+        if e.kind != .Denied { fail e }
+        let real = resolve_path(path)?
+        if below_root(real) == below_root(path) { fail e }
+        list_at(real, path)?
+    } }
+}
+
+fn list_at(name: str, path: str) -> Vec<std.sys.DirEntry> needs { golem.Api } fails { std.sys.IoError } {
+    let top = root(path)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move top)
+
+    let dir = top.open_at(
+        FOLLOW,
+        below_root(name),
+        wasi.filesystem.types.v0_2_6.OpenFlags { bits: 0 },
+        wasi.filesystem.types.v0_2_6.DescriptorFlags.READ,
+    ) catch { e => fail file_error(e, path) }
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+    let kind = dir.get_type() catch { e => fail file_error(e, path) }
+    if file_kind(kind) != .Dir { fail std.sys.io(.NotDir, path) }
+
+    let entries = dir.read_directory() catch { e => fail file_error(e, path) }
+    defer wasi.filesystem.types.v0_2_6.DirectoryEntryStream.close(move entries)
+
+    let out: Vec<std.sys.DirEntry> = []
+    loop {
+        match entries.read_directory_entry() catch { e => fail file_error(e, path) } {
+            .Some(e) => out.push(std.sys.DirEntry { name: e.name.clone(), kind: file_kind(e.type) }),
+            .None => break,
+        }
+    }
+    out.sort_by({ a, b => a.name.cmp(b.name) })
+    out
+}
+
+fn file_kind(t: wasi.filesystem.types.v0_2_6.DescriptorType) -> std.sys.FileKind {
+    match t {
+        .RegularFile => .File,
+        .Directory => .Dir,
+        .SymbolicLink => .Symlink,
+        _ => .Other,
+    }
+}
+
+fn to_stat(
+    s: wasi.filesystem.types.v0_2_6.DescriptorStat,
+    id: wasi.filesystem.types.v0_2_6.MetadataHashValue,
+) -> std.sys.Stat {
+    std.sys.Stat {
+        kind: file_kind(s.type),
+        len: s.size,
+        modified: file_time(s.data_modification_timestamp),
+        inode: id.lower,
+        inode_hi: id.upper,
+        changed: file_time(s.status_change_timestamp),
+    }
+}
+
+/// The last second that fits into an `i64`.
+const LATEST: u64 = 9223372036854775807
+
+fn file_time(t: Option<wasi.clocks.wall_clock.v0_2_6.Datetime>) -> std.time.Timestamp {
+    match t {
+        .Some(t) => golem.timestamp((if t.seconds > LATEST { LATEST } else { t.seconds }).to_i64(), t.nanoseconds),
+        .None => std.time.Timestamp { ns: 0 },
+    }
+}
+
+fn stat_path(
+    path: str,
+    follow: wasi.filesystem.types.v0_2_6.PathFlags,
+) -> std.sys.Stat needs { golem.Api } fails { std.sys.IoError } {
+    let dir = root(path)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+
+    let name = below_root(path)
+    let s = dir.stat_at(follow, name) catch { e => fail file_error(e, path) }
+    let id = dir.metadata_hash_at(follow, name) catch { e => fail file_error(e, path) }
+    to_stat(s, id)
+}
+
+fn path_exists(path: str) -> bool needs { golem.Api } fails { std.sys.IoError } {
+    let _ = stat_path(path, NO_FOLLOW) catch { e => match e.kind {
+        .NotFound | .NotDir => return false,
+        _ => fail e,
+    } }
+    true
+}
+
+fn remove_path(path: str) needs { golem.Api } fails { std.sys.IoError } {
+    let is_dir = stat_path(path, NO_FOLLOW)?.kind == .Dir
+    let dir = root(path)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+
+    let name = below_root(path)
+    if is_dir {
+        dir.remove_directory_at(name) catch { e => fail file_error(e, path) }
+    } else {
+        dir.unlink_file_at(name) catch { e => fail file_error(e, path) }
+    }
+}
+
+fn remove_all(path: str) needs { golem.Api } fails { std.sys.IoError } {
+    if !stands_at(path, path)? { return }
+    if stat_path(path, NO_FOLLOW)?.kind == .Dir {
+        for e in list_dir(path)? { remove_all("${path}/${e.name}")? }
+    }
+    remove_path(path)?
+}
+
+fn create_dir(path: str) needs { golem.Api } fails { std.sys.IoError } {
+    let dir = root(path)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+    dir.create_directory_at(below_root(path)) catch { e => fail file_error(e, path) }
+}
+
+/// Creates a directory and the ones above it. Where one of them, or a link to
+/// one, stands already, it stays.
+fn create_dirs(path: str) needs { golem.Api } fails { std.sys.IoError } {
+    let name = below_root(path)
+    if name == "." { return }
+
+    let so_far = ""
+    for part in name.split("/") {
+        so_far = "${so_far}/${part}"
+        if path_exists(so_far)? {
+            let kind = stat_path(so_far, NO_FOLLOW)?.kind
+            if kind != .Dir && kind != .Symlink { fail std.sys.io(.Exists, path) }
+        } else {
+            create_dir(so_far)?
+        }
+    }
+}
+
+fn rename_path(from: str, to: str) needs { golem.Api } fails { std.sys.IoError } {
+    let dir = root(from)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+    dir.rename_at(below_root(from), dir, below_root(to)) catch { e => fail file_error(e, from) }
+}
+
+fn link_path(from: str, to: str) needs { golem.Api } fails { std.sys.IoError } {
+    let dir = root(to)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+    dir.link_at(NO_FOLLOW, below_root(from), dir, below_root(to)) catch { e => fail file_error(e, to) }
+}
+
+fn symlink_path(target: str, link: str) needs { golem.Api } fails { std.sys.IoError } {
+    let dir = root(link)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+    dir.symlink_at(target, below_root(link)) catch { e => fail file_error(e, link) }
+}
+
+fn link_target(path: str) -> str needs { golem.Api } fails { std.sys.IoError } {
+    let dir = root(path)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+    dir.readlink_at(below_root(path)) catch { e => fail file_error(e, path) }
+}
+
+/// The path without symbolic links, `.` and `..`. Its last parts may be missing.
+fn resolve_path(path: str) -> str needs { golem.Api } fails { std.sys.IoError } {
+    if path == "" { fail std.sys.io(.NotFound, path) }
+
+    // `rest` holds the parts still to visit, the next one last.
+    let rest: Vec<str> = []
+    add_parts(mut rest, path)
+    let done: Vec<str> = []
+    let links = 0u32
+
+    while rest.try_pop() is .Some(part) {
+        if part == ".." {
+            if stat_path("/${std.text.join(done, "/")}", FOLLOW)?.kind != .Dir { fail std.sys.io(.NotDir, path) }
+            let _ = done.try_pop()
+            continue
+        }
+
+        done.push(part.clone())
+        let here = "/${std.text.join(done, "/")}"
+        if !stands_at(here, path)? {
+            if rest.contains("..") { fail std.sys.io(.NotFound, path) }
+            while rest.try_pop() is .Some(missing) { done.push(missing.clone()) }
+        } else if stat_path(here, NO_FOLLOW)?.kind == .Symlink {
+            links = links + 1
+            if links > 40 { fail std.sys.io_of(std.os.ELOOP, path) }
+            let target = link_target(here)?
+            if target.starts_with("/") { done = [] } else { let _ = done.try_pop() }
+            add_parts(mut rest, target)
+        }
+    }
+    "/${std.text.join(done, "/")}"
+}
+
+/// Puts the parts of a path in front of the ones still to visit.
+fn add_parts(mut rest: Vec<str>, path: str) {
+    let parts = path.split("/")
+    while parts.try_pop() is .Some(part) {
+        if part != "" && part != "." { rest.push(part.clone()) }
+    }
+}
+
+/// Like `path_exists`, but a file in the place of a directory is a failure.
+fn stands_at(here: str, path: str) -> bool needs { golem.Api } fails { std.sys.IoError } {
+    let _ = stat_path(here, NO_FOLLOW) catch { e => match e.kind {
+        .NotFound => return false,
+        _ => fail std.sys.io(e.kind, path),
+    } }
+    true
+}
+
+/// WASI has no words for a time before 1970.
+fn new_time(
+    t: std.sys.FileTime,
+    path: str,
+) -> wasi.filesystem.types.v0_2_6.NewTimestamp fails { std.sys.IoError } {
+    match t {
+        .Omit => .NoChange,
+        .Now => .Now,
+        .At { value } => if value.ns < 0 {
+            fail std.sys.io(.Invalid, path)
+        } else {
+            .Timestamp(wasi.clocks.wall_clock.v0_2_6.Datetime {
+                seconds: (value.ns / 1000000000).to_u64(),
+                nanoseconds: (value.ns % 1000000000).to_u32(),
+            })
+        },
+    }
+}
+
+fn set_path_times(
+    path: str,
+    follow: wasi.filesystem.types.v0_2_6.PathFlags,
+    read: std.sys.FileTime,
+    written: std.sys.FileTime,
+) needs { golem.Api } fails { std.sys.IoError } {
+    let (a, b) = (new_time(read, path)?, new_time(written, path)?)
+    let dir = root(path)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move dir)
+    dir.set_times_at(follow, below_root(path), a, b) catch {
+        e => fail file_error(e, path)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Open files
+// ---------------------------------------------------------------------------
+
+// WASI's files have no position, and `std.os.Fd` holds nothing but a number. That
+// number is the address of a block with what an open file needs:
+//
+//   0  the WASI handle (u32)
+//   4  1 when every write goes to the end (u32)
+//   8  where the next read or write happens (u64)
+
+const OPEN_FILE_SIZE: u32 = 16
+
+fn block_of(fd: std.os.Fd) -> u32 { std.i32.cast_unsigned(fd.borrow().raw_fd()) }
+fn position(fd: std.os.Fd) -> u64 needs { golem.Api } { golem.Rt.get_u64(block_of(fd) + 8) }
+fn move_to(fd: std.os.Fd, at: u64) needs { golem.Api } { golem.Rt.set_u64(block_of(fd) + 8, at) }
+fn appends(fd: std.os.Fd) -> bool needs { golem.Api } { golem.Rt.get_u32(block_of(fd) + 4) == 1 }
+
+/// Runs `f` with the WASI file of an open descriptor, which stays open.
+fn with_file<R>(
+    fd: std.os.Fd,
+    f: (wasi.filesystem.types.v0_2_6.Descriptor) -> R from { f } fails E,
+) -> R needs { golem.Api } fails E {
+    let file = wasi.filesystem.types.v0_2_6.Descriptor.from_raw(golem.Rt.get_u32(block_of(fd)))
+    defer { let _ = wasi.filesystem.types.v0_2_6.Descriptor.into_raw(move file) }
+    f(file)?
+}
+
+fn open_fd(path: str, how: std.sys.OpenHow) -> std.os.Fd needs { golem.Api } fails { std.sys.IoError } {
+    // As on Linux, a directory can be opened to read, for example to set its times.
+    let (file, is_dir) = open_any(path, path, how)?
+    errdefer wasi.filesystem.types.v0_2_6.Descriptor.close(move file)
+    let reads = how == .Read || how == .ReadNonBlock || how == .ReadNonBlockNoFollow
+    if is_dir && !reads { fail std.sys.io(.IsDir, path) }
+
+    let block = golem.Rt.alloc(OPEN_FILE_SIZE)
+    golem.Rt.set_u32(block, wasi.filesystem.types.v0_2_6.Descriptor.into_raw(move file))
+    golem.Rt.set_u32(block + 4, if how == .Append { 1 } else { 0 })
+    golem.Rt.set_u64(block + 8, 0)
+    std.os.from_raw(std.u32.cast_signed(block))
+}
+
+fn close_fd(move fd: std.os.Fd) needs { golem.Api } {
+    let block = std.i32.cast_unsigned(std.os.into_raw(move fd))
+    wasi.filesystem.types.v0_2_6.Descriptor.close(
+        wasi.filesystem.types.v0_2_6.Descriptor.from_raw(golem.Rt.get_u32(block)),
+    )
+    golem.Rt.free(block, OPEN_FILE_SIZE)
+}
+
+fn stat_open(fd: std.os.Fd) -> std.sys.Stat needs { golem.Api } fails { std.sys.IoError } {
+    with_file(fd, { file =>
+        let s = file.stat() catch { e => fail file_error(e, "") }
+        let id = file.metadata_hash() catch { e => fail file_error(e, "") }
+        to_stat(s, id)
+    })?
+}
+
+fn read_next(
+    fd: std.os.Fd,
+    most: u64,
+    mut into: std.bytes.Bytes,
+) -> u64 needs { golem.Api } fails { std.sys.IoError } {
+    let at = position(fd)
+    let n = with_file(fd, { file => read_from(file, at, most, mut into, "")? })?
+    move_to(fd, at + n)
+    n
+}
+
+fn write_next(fd: std.os.Fd, bytes: [u8]) needs { golem.Api } fails { std.sys.IoError } {
+    let at = if appends(fd) { stat_open(fd)?.len } else { position(fd) }
+    with_file(fd, { file => write_from(file, at, bytes, "")? })?
+    move_to(fd, at + bytes.len())
+}
+
+/// Writes at a place of its own. A file that is open to append has none.
+fn write_there(fd: std.os.Fd, at: u64, bytes: [u8]) needs { golem.Api } fails { std.sys.IoError } {
+    if appends(fd) { fail std.sys.io(.Invalid, "") }
+    with_file(fd, { file => write_from(file, at, bytes, "")? })?
+}
+
+fn cut_open(fd: std.os.Fd, len: u64) needs { golem.Api } fails { std.sys.IoError } {
+    check_range(len, 0, "")?
+    with_file(fd, { file => file.set_size(len) catch { e => fail file_error(e, "") } })?
+}
+
+fn set_open_times(
+    fd: std.os.Fd,
+    read: std.sys.FileTime,
+    written: std.sys.FileTime,
+) needs { golem.Api } fails { std.sys.IoError } {
+    let (a, b) = (new_time(read, "")?, new_time(written, "")?)
+    with_file(fd, { file => file.set_times(a, b) catch { e => fail file_error(e, "") } })?
+}
+
+/// Whether two names lead to one file. The identity in `std.sys.Stat` cannot
+/// tell on Golem, which makes it from the size and the time of the last change.
+fn is_same_file(a: str, b: str) -> bool needs { golem.Api } fails { std.sys.IoError } {
+    let one = open_file(a, .ReadNonBlockNoFollow)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move one)
+    let two = open_file(b, .ReadNonBlockNoFollow)?
+    defer wasi.filesystem.types.v0_2_6.Descriptor.close(move two)
+    one.is_same_object(two)
+}
+
+fn copy_path(
+    from: str,
+    to: str,
+    options: std.sys.CopyOptions,
+) -> u64 needs { golem.Api } fails { std.sys.IoError } {
+    let source = stat_path(from, NO_FOLLOW)?
+    if source.kind == .Dir { fail std.sys.io(.IsDir, from) }
+    if source.kind != .File { fail std.sys.io(.Invalid, from) }
+
+    if path_exists(to)? {
+        if options.overwrite == .FailIfExists { fail std.sys.io(.Exists, to) }
+        let target = stat_path(to, NO_FOLLOW)?
+        if target.kind == .Dir { fail std.sys.io(.IsDir, to) }
+        if target.kind != .File || is_same_file(from, to)? { fail std.sys.io(.Invalid, to) }
+    }
+
+    let bytes = std.bytes.Bytes.new()
+    read_file(from, mut bytes)?
+    write_file(to, bytes.view_of())?
+    bytes.len()
+}
+
+fn whole_open_file(fd: std.os.Fd) -> Vec<u8> needs { golem.Api } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let _ = with_file(fd, { file => read_from(file, 0, std.u64.MAX, mut bytes, "")? })?
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+// ---------------------------------------------------------------------------
+// The layer
+// ---------------------------------------------------------------------------
+
+/// The files of the agent. Every agent has its own, and the files that
+/// `golem.yaml` lists are there from the start.
+///
+/// Relative paths start at `/`. Locks do not exist, because no other agent sees
+/// the files. Golem refuses to create a file through a link to nothing.
+pub layer Fs: std.sys.Fs needs { golem.Api } {
+    // --- Whole files ---
+
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let bytes = std.bytes.Bytes.new()
+        read_file(path, mut bytes)?
+        std.bytes.Bytes.into_vec(move bytes)
+    }
+
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file(path, mut into)? }
+
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let bytes = std.bytes.Bytes.new()
+        read_file(path, mut bytes)?
+        std.bytes.to_str(bytes.view_of())?
+    }
+
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { write_file(path, bytes.view_of())? }
+
+    fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        copy_path(from, to, opts)?
+    }
+
+    // --- Directories and names ---
+
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { list_dir(dir)? }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { stat_path(path, NO_FOLLOW)? }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { path_exists(path)? }
+    fn remove(path: str) fails { std.sys.IoError } { remove_path(path)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { remove_all(path)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { rename_path(from, to)? }
+    fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } { create_dir(path)? }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { create_dirs(path)? }
+    fn symlink(target: str, link: str) fails { std.sys.IoError } { symlink_path(target, link)? }
+    fn read_link(path: str) -> str fails { std.sys.IoError } { link_target(path)? }
+    fn resolve(path: str) -> str fails { std.sys.IoError } { resolve_path(path)? }
+
+    fn set_times(path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } {
+        set_path_times(path, FOLLOW, atime, mtime)?
+    }
+
+    fn set_times_nofollow(path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } {
+        set_path_times(path, NO_FOLLOW, atime, mtime)?
+    }
+
+    // --- Open files ---
+
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        open_fd(path, how)?
+    }
+
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        close_fd(move fd)
+    }
+
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        read_next(fd, std.sys.READ_SPARE, mut into)?
+    }
+
+    fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        read_next(fd, max_bytes, mut into)?
+    }
+
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { write_next(fd, bytes)? }
+
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        with_file(fd, { file => read_from(file, at, len, mut into, "")? })?
+    }
+
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        write_there(fd, at, bytes)?
+        bytes.len()
+    }
+
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { stat_open(fd)? }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { stat_open(fd)?.len }
+
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { cut_open(fd, len)? }
+
+    fn set_times_fd(fd: std.os.Fd, atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } {
+        set_open_times(fd, atime, mtime)?
+    }
+
+    fn sync(fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } {
+        with_file(fd, { file => file.sync() catch { e => fail file_error(e, "") } })?
+    }
+
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } { fail no_such_operation("") }
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+    fn temp_seed(_leaf: str) -> (i32, u64) { (0, 0) }
+
+    // --- The same for paths that may not be text ---
+
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        open_fd(std.sys.os_path_vkey(path)?, how)?
+    }
+
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        read_file(std.sys.os_path_vkey(path)?, mut into)?
+    }
+
+    fn write_os(path: std.path.OsPath, bytes: Vec<u8>) fails { std.sys.IoError } {
+        write_file(std.sys.os_path_vkey(path)?, bytes.view_of())?
+    }
+
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        stat_path(std.sys.os_path_vkey(path)?, NO_FOLLOW)?
+    }
+
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        stat_path(std.sys.os_path_vkey(path)?, FOLLOW)?
+    }
+
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } {
+        path_exists(std.sys.os_path_vkey(path)?)?
+    }
+
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { remove_path(std.sys.os_path_vkey(path)?)? }
+
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        rename_path(std.sys.os_path_vkey(from)?, std.sys.os_path_vkey(to)?)?
+    }
+
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        link_path(std.sys.os_path_vkey(from)?, std.sys.os_path_vkey(to)?)?
+    }
+
+    fn create_dir_mode_os(path: std.path.OsPath, _mode: u32) fails { std.sys.IoError } {
+        create_dir(std.sys.os_path_vkey(path)?)?
+    }
+
+    fn sync_dir_os(_dir: std.path.OsPath) fails { std.sys.IoError } { () }
+
+    // --- Memory maps, which are copies here ---
+
+    fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } {
+        let bytes = std.bytes.Bytes.new()
+        read_file(std.sys.os_path_vkey(path)?, mut bytes)?
+        std.ReadMap.from_vec(std.bytes.Bytes.into_vec(move bytes))
+    }
+
+    fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } {
+        std.ReadMap.from_vec(whole_open_file(fd)?)
+    }
+
+    fn mmap_shm_ro_fd(fd: std.os.Fd) -> std.SharedReadMap fails { std.sys.IoError } {
+        std.SharedReadMap.from_vec(whole_open_file(fd)?)
+    }
+}

@@ -1,0 +1,97 @@
+/// HTTP routers: what they say about themselves, and their requests as values.
+/// `examples/features/src/site.blood` tests them on Golem.
+namespace golem.tests;
+
+fn random_headers(mut t: std.Tape) -> Vec<golem.WebHeader> {
+    let out: Vec<golem.WebHeader> = []
+    for i in 0..t.pick(5) {
+        let value: Vec<u8> = []
+        for _ in 0..t.pick(6) { value.push(t.pick(256).to_u8()) }
+        out.push(golem.WebHeader { name: "x-${t.pick(3)}", value })
+    }
+    out
+}
+
+test "a request keeps every byte on its way" {
+    verify.property(seed: 401, trials: 300) { mut t =>
+        let headers = random_headers(mut t)
+        // An empty query differs from none.
+        let query: Option<str> = match t.pick(3) { 0 => .None, 1 => .Some(""), _ => .Some(t.draw<str>()) }
+        let path = t.draw<str>()
+        let body = 1 + t.pick(1000).to_u32()
+
+        let head = golem.WebHead {
+            method: "mIxEd", scheme: "https", authority: "example.test:8443",
+            path, query, headers: headers.clone(),
+        }
+        let sent = golem.pack(head.with_body(feed_stream<Vec<u8>>(body)))
+        let same_stream = streams_in(sent) == [body].to_vec()
+
+        defer golem.forget_tree(move sent)
+        let request = golem.from_tree<golem.WebRequest>(sent) catch { _ => return false }
+        let (got, rest) = golem.WebRequest.split(move request)
+        golem.Schema.forget(move rest)
+        same_stream && got == head
+    }
+}
+
+test "the first header with a name counts, in any case" {
+    verify.property(seed: 402, trials: 300) { mut t =>
+        let headers = random_headers(mut t)
+        let head = golem.WebHead {
+            method: "GET", scheme: "http", authority: "a", path: "/", query: .None, headers: headers.clone(),
+        }
+        let want: Option<str> = .None
+        for h in headers {
+            if want.is_none() && h.name == "x-1" { want = .Some(std.text.from_utf8_lossy(h.value)) }
+        }
+        head.header("X-1") == want
+    }
+}
+
+test "a router describes itself as Golem wants it" {
+    let d = golem.AgentInfo.new("Site", "", true, 0)
+    d.router()
+    d.constructor("", "")
+    d.mount("/site", true, "*", false, "")
+    d.files("/=", "/index.html")
+    d.files("/a/*", "/one")
+    d.files("/a/*", "/two")
+
+    d.param<golem.WebRequest>("request", "", golem.SchemaOptions.new())
+    d.method("handle", "", "")
+    d.returns<golem.WebResponse>()
+    d.handler()
+    d.method("openapi", "", "")
+    d.returns<str>()
+    d.openapi()
+    let about = golem.AgentInfo.finish(move d)
+
+    assert about.kind is .HttpRouter && about.mode is .Ephemeral && about.snapshotting is .Disabled
+    let .Some(mount) = about.http_mount else { assert false; return }
+    // Both mappings of a path stay, in their order.
+    assert mount.static_bindings.len() == 3 && mount.filesystem_bindings.is_empty()
+    let .Subtree(first) = mount.static_bindings[1] else { assert false; return }
+    assert first.filesystem_root == "/one"
+    assert mount.openapi_provider_method == Option<str>.Some("openapi")
+
+    assert about.methods[0].http_endpoint.len() == 1 && about.methods[1].http_endpoint.is_empty()
+    let e = about.methods[0].http_endpoint[0].clone()
+    assert e.http_method is .Any && e.path_suffix.is_empty() && e.auth_details.is_none()
+}
+
+test "a body is cut into parts, and nothing of it gets lost" {
+    verify.property(seed: 521, trials: 60) { mut t =>
+        // Around the borders of a part, too.
+        let size = [0u64, 1, 65535, 65536, 65537, 131072, t.pick(200000)][t.pick(7)]
+        let body = [(i * 7 % 251).to_u8() for i in 0..size]
+        let parts = golem.body_parts(body)
+
+        let whole: Vec<u8> = []
+        for part in parts {
+            if part.is_empty() || part.len() > 65536 { return false }
+            for b in part { whole.push(b) }
+        }
+        whole == body && parts.len() == (size + 65535) / 65536
+    }
+}

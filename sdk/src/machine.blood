@@ -1,0 +1,363 @@
+/// Blood's own services for logging, output, settings of the process, time and
+/// randomness, provided by Golem. Libraries written for `std.Log` or
+/// `std.sys.Clock` work in an agent without knowing about Golem.
+namespace golem;
+
+/// Every machine service that Golem has. Provide it next to the agents:
+///
+/// ```
+/// provide { golem.Machine, Counter.Live, App } { .. }
+/// ```
+pub bundle Machine = { Log, Stdio, Env, Clock, Random, Fs }
+
+// ---------------------------------------------------------------------------
+// Logging and tracing
+// ---------------------------------------------------------------------------
+
+/// Writes `std.Log` events to the log of the agent, and turns its spans into
+/// spans of the invocation. The target of an event becomes its context.
+///
+/// Golem always nests a new span in the one that is open, so the `parent` that
+/// `std.Log.span_at` takes has no effect.
+pub layer Log: std.Log needs { golem.Api } {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+
+    fn emit(
+        level: std.log.Level,
+        target: str,
+        _ctx: Option<std.log.SpanContext>,
+        msg: str,
+        fields: [std.log.Field],
+    ) {
+        wasi.logging.logging.log(log_level(level), target, log_line(msg, fields))
+    }
+
+    fn begin_span(
+        level: std.log.Level,
+        target: str,
+        _parent: Option<std.log.SpanContext>,
+        name: str,
+        fields: [std.log.Field],
+    ) -> Option<std.log.SpanOpen> {
+        let span = golem.api.context.start_span(name)
+        golem.api.context.Span.set_attribute(span, "level", .String(level.as_str()))
+        if target.len() > 0 { golem.api.context.Span.set_attribute(span, "target", .String(target.clone())) }
+        span_fields(span, fields)
+
+        // `std.Log` keeps this token until the span ends. The start time in it is
+        // only for the layer, so it can carry the handle of Golem's span instead.
+        let handle = golem.api.context.Span.into_raw(move span)
+        .Some(std.log.SpanOpen.new(current_span(), .None, handle.to_u64()))
+    }
+
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        let (_, _, handle) = std.log.SpanOpen.into_parts(move open)
+        let span = golem.api.context.Span.from_raw(handle.to_u32())
+        span_fields(span, fields)
+
+        match status {
+            .Unset => (),
+            .Ok => golem.api.context.Span.set_attribute(span, "status", .String("ok")),
+            .Error => golem.api.context.Span.set_attribute(span, "status", .String("error")),
+        }
+
+        golem.api.context.Span.finish(span)
+        golem.api.context.Span.close(move span)
+    }
+}
+
+fn log_level(level: std.log.Level) -> wasi.logging.logging.Level {
+    match level {
+        .Trace => .Trace,
+        .Debug => .Debug,
+        .Info => .Info,
+        .Warn => .Warn,
+        .Error => .Error,
+    }
+}
+
+/// The text of a field's value.
+pub fn field_text(f: std.log.Field) -> str {
+    match f {
+        .Str(_, v) => std.text.show(v),
+        .Int(_, v) => std.text.show(v),
+        .Uint(_, v) => std.text.show(v),
+        .Float(_, v) => std.text.show(v),
+        .Bool(_, v) => if v { "true" } else { "false" },
+    }
+}
+
+/// The message, followed by `key=value` for each field. Golem's log has no
+/// place for fields. A text that would be hard to read back is quoted.
+pub fn log_line(msg: str, fields: [std.log.Field]) -> str {
+    let out = msg.clone()
+    for f in fields {
+        out.push(" ")
+        out.push(f.key())
+        out.push("=")
+        let text = field_text(f)
+        if plain_word(text) { out.push(text) } else { out.push(std.json.encode(text)) }
+    }
+    out
+}
+
+/// Whether a text ends at the next space and holds nothing that needs escaping.
+fn plain_word(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 32 || b == '"' || b == '=' || b == '\\' || b == 127 { return false }
+    }
+    true
+}
+
+fn span_fields(span: golem.api.context.Span, fields: [std.log.Field]) needs { golem.Api } {
+    for f in fields { golem.api.context.Span.set_attribute(span, f.key(), .String(field_text(f))) }
+}
+
+/// The trace and the span that this code runs in.
+pub fn current_span() -> std.log.SpanContext needs { golem.Api } {
+    let cx = golem.api.context.current_context()
+    defer golem.api.context.InvocationContext.close(move cx)
+
+    std.log.SpanContext {
+        trace_id: match std.log.TraceId.from_hex(cx.trace_id()) {
+            .Some(id) => id,
+            .None => std.log.TraceId.zero(),
+        },
+        span_id: match std.log.SpanId.from_hex(cx.span_id()) {
+            .Some(id) => id,
+            .None => std.log.SpanId.zero(),
+        },
+        flags: 1,
+    }
+}
+
+/// A span that `with_span` opened.
+pub linear struct Span { priv span: golem.api.context.Span }
+
+/// Adds an attribute, or replaces the one with its name.
+pub fn Span.set(s: Span, name: str, value: str) needs { golem.Api } {
+    golem.api.context.Span.set_attribute(s.span, name, .String(value.clone()))
+}
+
+pub fn Span.started(s: Span) -> std.time.Timestamp needs { golem.Api } {
+    let t = golem.api.context.Span.started_at(s.span)
+    timestamp(t.seconds, t.nanoseconds)
+}
+
+/// Runs `f` in a new span, which ends with it. Use this in place of
+/// `std.Log.span` where attributes become known only during the work:
+///
+/// ```
+/// golem.with_span("import") { span =>
+///     let rows = read_rows()
+///     span.set("rows", "${rows.len()}")
+/// }
+/// ```
+pub fn with_span<R: ?Discard>(name: str, f: (Span) -> R from {} fails E) -> R needs { golem.Api } fails E {
+    let span = Span { span: golem.api.context.start_span(name) }
+    defer finish_span(move span)
+    f(span)?
+}
+
+fn finish_span(move s: Span) needs { golem.Api } {
+    let Span { span } = move s
+    golem.api.context.Span.finish(span)
+    golem.api.context.Span.close(move span)
+}
+
+/// The ids of the spans around this code, from the innermost one to the one that
+/// called this agent. A span of an overlapping invocation can be among them, and
+/// may have ended already.
+pub fn span_ids() -> Vec<str> needs { golem.Api } {
+    let out: Vec<str> = []
+    let next = Option.Some(golem.api.context.current_context())
+
+    loop {
+        match move next {
+            .None => return out,
+            .Some(cx) => {
+                defer golem.api.context.InvocationContext.close(move cx)
+                out.push(cx.span_id())
+                next = cx.parent()
+            },
+        }
+    }
+}
+
+/// The attributes of the innermost open span, sorted by name. With `inherited`,
+/// also those of the spans around it that it does not set itself.
+pub fn span_attributes(inherited: bool) -> Vec<(str, str)> needs { golem.Api } {
+    // Only the current span is sure to be open. Golem traps for one that is not.
+    let cx = golem.api.context.current_context()
+    defer golem.api.context.InvocationContext.close(move cx)
+
+    let out: Vec<(str, str)> = []
+    for a in cx.get_attributes(inherited) {
+        let .String(text) = a.value
+        out.push((a.key.clone(), text.clone()))
+    }
+    out.sort()
+    out
+}
+
+/// An attribute of the innermost open span that has it.
+pub fn span_attribute(name: str) -> Option<str> needs { golem.Api } {
+    let cx = golem.api.context.current_context()
+    defer golem.api.context.InvocationContext.close(move cx)
+
+    match cx.get_attribute(name, true) {
+        .Some(.String(text)) => .Some(text.clone()),
+        .None => .None,
+    }
+}
+
+/// The headers that tell another service which trace a request belongs to.
+pub fn trace_headers() -> Vec<(str, str)> needs { golem.Api } {
+    let cx = golem.api.context.current_context()
+    defer golem.api.context.InvocationContext.close(move cx)
+    cx.trace_context_headers()
+}
+
+/// Runs `f` with or without the trace headers that Golem adds to HTTP requests.
+pub fn with_trace_headers<R>(allow: bool, f: () -> R from { f } fails E) -> R needs { golem.Api } fails E {
+    let before = golem.api.context.allow_forwarding_trace_context_headers(allow)
+    defer { let _ = golem.api.context.allow_forwarding_trace_context_headers(before) }
+    f()?
+}
+
+// ---------------------------------------------------------------------------
+// Standard output
+// ---------------------------------------------------------------------------
+
+/// The output that `golem agent stream` shows. There is no standard input.
+pub layer Stdio: std.sys.Stdio needs { golem.Api } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError } { 0 }
+
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let out = wasi.cli.stdout.v0_2_6.get_stdout()
+        defer wasi.io.streams.OutputStream.close(move out)
+        if !write_stream(out, bytes) { fail std.sys.io(.BrokenPipe, "<stdout>") }
+    }
+
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
+        if !write_stderr(bytes) { fail std.sys.io(.BrokenPipe, "<stderr>") }
+    }
+
+    fn eprintln(s: str) { let _ = write_stderr(std.bytes.of_str("${s}\n")) }
+
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+fn write_stderr(bytes: [u8]) -> bool needs { golem.Api } {
+    let out = wasi.cli.stderr.v0_2_6.get_stderr()
+    defer wasi.io.streams.OutputStream.close(move out)
+    write_stream(out, bytes)
+}
+
+/// Writes everything. One write of a WASI stream takes at most 4096 bytes.
+fn write_stream(out: wasi.io.streams.OutputStream, bytes: [u8]) -> bool needs { golem.Api } {
+    let at = 0u64
+    while at < bytes.len() {
+        let end = if bytes.len() - at > 4096 { at + 4096 } else { bytes.len() }
+        match move out.blocking_write_and_flush(bytes[at..end]) {
+            .Ok(_) => (),
+            .Err(e) => {
+                wasi.io.streams.StreamError.close(move e)
+                return false
+            },
+        }
+        at = end
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Environment variables
+// ---------------------------------------------------------------------------
+
+/// The environment variables of the agent.
+pub layer Env: std.sys.Env needs { golem.Api } {
+    fn var(name: str) -> Option<str> { env_var(name) }
+
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        match env_var(name) {
+            .Some(v) => .Some(bytes_of(v)),
+            .None => .None,
+        }
+    }
+
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> {
+        let out: Vec<std.sys.EnvEntryBytes> = []
+        for (key, value) in wasi.cli.environment.v0_3_0.get_environment() {
+            out.push(std.sys.EnvEntryBytes { key: bytes_of(key), value: bytes_of(value) })
+        }
+        out
+    }
+
+    fn arg(i: u64) -> Option<str> { program_argument(i) }
+
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> {
+        match program_argument(i) {
+            .Some(v) => .Some(bytes_of(v)),
+            .None => .None,
+        }
+    }
+
+    fn hostname() -> str fails { std.sys.IoError } { "golem" }
+}
+
+/// The first argument in WASI's list is the name of the program.
+fn program_argument(i: u64) -> Option<str> needs { golem.Api } {
+    let args = wasi.cli.environment.v0_3_0.get_arguments()
+    if i + 1 < args.len() { .Some(args[i + 1].clone()) } else { .None }
+}
+
+fn bytes_of(s: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.bytes.of_str(s))
+    out
+}
+
+/// One environment variable.
+pub fn env_var(name: str) -> Option<str> needs { golem.Api } {
+    for (key, value) in env_vars() {
+        if key == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
+/// All environment variables.
+pub fn env_vars() -> Vec<(str, str)> needs { golem.Api } { wasi.cli.environment.v0_3_0.get_environment() }
+
+// ---------------------------------------------------------------------------
+// Clock and random numbers
+// ---------------------------------------------------------------------------
+
+/// The clocks of Golem. The time zone is always UTC.
+pub layer Clock: std.sys.Clock needs { golem.Api } {
+    fn now() -> u64 { wasi.clocks.monotonic_clock.v0_3_0.now() }
+    fn wall() -> std.time.Timestamp { golem.now() }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+
+    /// Holds up every invocation of the agent. `golem.sleep` lets the others run.
+    fn sleep(d: std.time.Duration) {
+        let p = wasi.clocks.monotonic_clock.v0_2_6.subscribe_duration(nanoseconds(d))
+        defer wasi.io.poll.Pollable.close(move p)
+        p.block()
+    }
+}
+
+/// Random bytes, which repeat exactly when the agent recovers.
+pub layer Random: std.sys.Random needs { golem.Api } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = []
+        while out.len() < n {
+            // The host may return fewer bytes than asked for.
+            for b in wasi.random.random.v0_3_0.get_random_bytes(n - out.len()) { out.push(b) }
+        }
+        out
+    }
+}

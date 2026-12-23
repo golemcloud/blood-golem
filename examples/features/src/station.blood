@@ -1,0 +1,112 @@
+/// Logging, tracing, environment variables and files. Everything here is
+/// Blood's own API: `golem.Machine` in `main.blood` connects it to Golem.
+namespace features;
+
+/// Works with the machine that an agent runs on.
+@derive(golem.Agent)
+@golem.Agent(mount: "/stations/{name}")
+pub service Station {
+    fn new(name: str) -> str
+
+    /// Writes to the log, to standard output and to standard error.
+    fn report(state: str, load: u32)
+
+    /// Does some work inside two spans, and returns the ids of the trace, of
+    /// the outer span and of the inner span.
+    fn traced(state: str) -> (str, str, str)
+
+    /// The headers that carry the trace to another service.
+    fn trace_headers(state: str) -> Vec<(str, str)>
+
+    /// The district from the environment, if there is one.
+    fn district(state: str) -> Option<str>
+
+    /// The file that `golem.yaml` puts into every station.
+    fn greeting(state: str) -> str fails { Broken }
+
+    /// Adds a line to the station's journal and returns all of them.
+    fn journal(mut state: str, line: str) -> Vec<str> fails { Broken }
+
+    /// The names in a directory. Directories end with a slash.
+    fn files(state: str, dir: str) -> Vec<str> fails { Broken }
+
+    /// Replaces a file, and returns what it holds then.
+    fn save(state: str, path: str, text: str) -> str fails { Broken }
+}
+
+const JOURNAL: str = "/var/station/journal.txt"
+
+fn file_broken(e: std.sys.IoError) -> Broken { Broken { why: std.text.show(e) } }
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path } => fail file_broken(std.sys.io(kind, path)),
+        std.Malformed { .. } => fail Broken { why: "${path} is not text" },
+    }
+}
+
+/// Nothing here mentions Golem, so a unit test can run it on `std.sys.MemFs`.
+pub fn write_journal(line: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.make_dir_all("/var/station") catch { e => fail file_broken(e) }
+
+    let file = std.sys.Fs.open(JOURNAL, .Append) catch { e => fail file_broken(e) }
+    let written = try {
+        std.sys.Fs.write_all(file, std.bytes.of_str("${line}\n"))?
+        Result<(), std.sys.IoError>.Ok(())
+    } catch { e => Result<(), std.sys.IoError>.Err(e) }
+    std.sys.Fs.close_quiet(move file)
+    if written is .Err(e) { fail file_broken(e) }
+
+    let lines = read_text(JOURNAL)?.split("\n")
+    let _ = lines.try_pop()
+    lines
+}
+
+pub layer Station.Live: Station needs { golem.Api, std.Log, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn report(state: str, load: u32) {
+        std.Log.debug("checking ${state}")
+        std.Log.info("load measured", [.Uint("load", load.to_u64()), .Str("station", state)])
+        if load > 90 { std.Log.warn("load is high", [.Uint("load", load.to_u64())]) }
+
+        // A target groups events. Golem calls it the context of the event.
+        std.Log.log(.Error, "sensors", "no answer from the sensor")
+
+        std.sys.Stdio.write_out(std.bytes.of_str("to standard output\n")) catch { _ => () }
+        std.sys.Stdio.eprintln("to standard error")
+    }
+
+    fn traced(state: str) -> (str, str, str) {
+        let outer = std.Log.span("inspect", [.Str("station", state)])
+        defer outer.end()
+        let one = golem.current_span()
+
+        let inner = std.Log.span("measure")
+        let two = golem.current_span()
+        inner.end_with(.Ok, [.Uint("samples", 3)])
+
+        (one.trace_id.to_hex(), one.span_id.to_hex(), two.span_id.to_hex())
+    }
+
+    fn trace_headers(state: str) -> Vec<(str, str)> { golem.trace_headers() }
+
+    fn district(state: str) -> Option<str> { std.sys.Env.var("STATION_DISTRICT") }
+
+    fn greeting(state: str) -> str fails { Broken } { read_text("/data/greeting.txt")? }
+
+    fn journal(mut state: str, line: str) -> Vec<str> fails { Broken } { write_journal(line)? }
+
+    fn save(state: str, path: str, text: str) -> str fails { Broken } {
+        std.sys.Fs.write(path, std.bytes.of_str(text)) catch { e => fail file_broken(e) }
+        read_text(path)?
+    }
+
+    fn files(state: str, dir: str) -> Vec<str> fails { Broken } {
+        let out: Vec<str> = []
+        for e in std.sys.Fs.list(dir) catch { e => fail file_broken(e) } {
+            out.push(if e.kind == .Dir { "${e.name}/" } else { e.name.clone() })
+        }
+        out
+    }
+}

@@ -1,0 +1,506 @@
+/// How the agents of `agents.blood` work.
+namespace features;
+
+// ---------------------------------------------------------------------------
+// Settings and secrets
+// ---------------------------------------------------------------------------
+
+fn config_broken(e: golem.ConfigError) -> Broken {
+    match e {
+        .Denied(s) => Broken { why: "denied ${s}" },
+        .Unusable { setting, reason } => Broken { why: "${setting}: ${reason}" },
+    }
+}
+
+/// Reads the settings again, so a changed value shows up without a restart.
+fn load() -> LabConfig needs { golem.Api } fails { Broken } {
+    golem.settings<LabConfig>() catch {
+        golem.ConfigError.Denied(s) => fail Broken { why: "denied ${s}" },
+        golem.ConfigError.Unusable { setting, reason } => fail Broken { why: "${setting}: ${reason}" },
+    }
+}
+
+/// A secret stays with Golem until `reveal` asks for its value.
+fn reveal(s: golem.Secret<str>) -> str needs { golem.Api } fails { Broken } {
+    s.reveal<str>() catch {
+        golem.SecretFailure.Config(e) => fail config_broken(e),
+        golem.SecretFailure.Reveal(_) => fail Broken { why: "no secret" },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers of the laboratory
+// ---------------------------------------------------------------------------
+
+/// How to take back each step of the trip.
+enum Undo { FreeSeat(u32), FreeRoom(u32) }
+
+fn seconds(n: i64) -> std.time.Duration { std.time.Duration { ns: n * 1000000000 } }
+
+// Blood 0.0.19 refuses closures in a layer's operation whose result is a plain
+// `str`, so the bodies of `step` and `listen` are functions of their own.
+
+/// Golem records the result of a durable step. When the agent recovers, it gets
+/// the recorded result and the closure does not run again.
+fn run_step(
+    mut cx: golem.Cx<Lab>,
+    input: str,
+    pause: std.time.Duration,
+) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
+    // With `commit`, the result is stored before the agent goes on.
+    let options = golem.DurableOptions { commit: true }
+
+    let out = golem.durable<str, Result<str, str>>(mut cx.io, "features/step", input, options, { mut io =>
+        golem.sleep(mut io, std.time.Duration { ns: 10000000 })?
+        if input == "bad" {
+            Result<str, str>.Err("refused")
+        } else {
+            .Ok("${input}-${golem.new_uuid()}")
+        }
+    }) catch {
+        golem.BadValue { reason } => fail Broken { why: reason.clone() },
+        _ => ?,
+    }
+
+    // Kill the agent during this pause to see that the UUID stays the same.
+    golem.sleep(mut cx.io, pause)?
+
+    match out {
+        .Ok(s) => s.clone(),
+        .Err(e) => fail Broken { why: e.clone() },
+    }
+}
+
+/// Golem can suspend the agent while it waits for the request.
+fn await_hook(mut cx: golem.Cx<Lab>) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
+    let hook = golem.Webhook.new() catch {
+        golem.agent.host.WebhookError.PermissionDenied => fail Broken { why: "denied" },
+        golem.agent.host.WebhookError.InternalError(s) => fail Broken { why: s.clone() },
+    }
+    defer golem.Webhook.close(move hook)
+
+    // Other calls can read the address from the state while this one waits.
+    let url = hook.url()
+    cx.with_state { mut s => s.hook = url.clone() }
+
+    std.text.from_utf8_lossy(hook.wait(mut cx.io)?)
+}
+
+fn brittle_step(
+    mut io: golem.Io,
+) -> str needs { golem.Api } fails { golem.Cancelled, golem.BadValue, Broken } {
+    golem.durable<str, str>(mut io, "brittle", "", golem.DurableOptions {}, { mut io =>
+        golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+        if true { fail Broken { why: "too brittle" } }
+        "it held"
+    })?
+}
+
+fn refused_step(
+    mut io: golem.Io,
+    why: str,
+) -> Result<str, Broken> needs { golem.Api } fails { golem.Cancelled, golem.BadValue } {
+    golem.durable<str, Result<str, Broken>>(mut io, "refused", why, golem.DurableOptions {}, { mut io =>
+        golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+        Result<str, Broken>.Err(Broken { why: why.clone() })
+    })?
+}
+
+fn torn_saga(
+    mut io: golem.Io,
+    mut log: Vec<str>,
+) needs { golem.Api } fails { golem.Cancelled, Broken } {
+    let _ = golem.saga<Undo, str, str>(mut io, { mut io, mut steps =>
+        steps.done(Undo.FreeSeat(1))
+        steps.done(Undo.FreeRoom(2))
+        golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+        if true { fail Broken { why: "torn" } }
+        Result<str, str>.Ok("booked")
+    }, { mut io, step =>
+        golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+        log.push(match step { .FreeSeat(n) => "free seat ${n}", .FreeRoom(n) => "free room ${n}" })
+        Result<(), str>.Ok(())
+    })?
+}
+
+// ---------------------------------------------------------------------------
+// Laboratory
+// ---------------------------------------------------------------------------
+
+pub layer Laboratory.Live: Laboratory needs { golem.Api } {
+    fn new(name: str, settings: golem.Settings<LabConfig>) -> Lab fails { Broken } {
+        Lab { name: name.clone(), greeting: load()?.greeting.clone(), runs: 0, log: [], hook: "" }
+    }
+
+    // --- Settings ---
+
+    fn read(state: Lab) -> (str, Option<u32>, str) fails { Broken } {
+        let c = load()?;
+        (c.greeting.clone(), c.limit, c.db.host.clone())
+    }
+
+    fn secrets(state: Lab) -> (u64, u64) fails { Broken } {
+        let c = load()?;
+        (reveal(c.api_key)?.len(), reveal(c.db.password)?.len())
+    }
+
+    // --- Plain methods ---
+
+    fn log(state: Lab) -> Vec<str> { state.log.clone() }
+
+    fn sum(state: Lab, numbers: [u32]) -> u32 {
+        let s = 0u32
+        for n in numbers { s = s + n }
+        s
+    }
+
+    fn note(mut state: Lab, text: str) -> u64 {
+        state.runs = state.runs + 1
+        state.log.push(text.clone())
+        state.runs
+    }
+
+    // --- Waiting and durable steps ---
+
+    fn nap(mut cx: golem.Cx<Lab>, time: std.time.Duration) -> std.time.Duration fails { golem.Cancelled } {
+        let before = golem.now()
+        golem.sleep(mut cx.io, time)?
+        std.time.Duration { ns: golem.now().ns - before.ns }
+    }
+
+    fn step(
+        mut cx: golem.Cx<Lab>,
+        input: str,
+        pause: std.time.Duration,
+    ) -> str fails { golem.Cancelled, Broken } {
+        run_step(mut cx, input, pause)?
+    }
+
+    fn brittle(mut cx: golem.Cx<Lab>) -> str fails { golem.Cancelled, Broken } {
+        brittle_step(mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail Broken { why: reason.clone() },
+            Broken { why } => fail Broken { why: why.clone() },
+        }
+    }
+
+    fn refused(mut cx: golem.Cx<Lab>, why: str) -> str fails { golem.Cancelled, Broken } {
+        let answer = refused_step(mut cx.io, why) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail Broken { why: reason.clone() },
+        }
+        match answer { .Ok(text) => text.clone(), .Err(e) => "recorded: ${e.why}" }
+    }
+
+    // --- Sagas ---
+
+    // A saga has two parts. The first does the work and calls `steps.done` with
+    // the way to undo each finished step. When the first part ends with an
+    // error, the second part runs for each of those steps, the newest first.
+    fn trip(mut cx: golem.Cx<Lab>, fail_at: u32, stuck: bool) -> SagaReport fails { golem.Cancelled } {
+        let log: Vec<str> = []
+
+        let out = golem.saga<Undo, str, str>(mut cx.io, { mut io, mut steps =>
+            golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+            steps.done(Undo.FreeSeat(1))
+            steps.done(Undo.FreeRoom(2))
+            if fail_at == 2 { Result<str, str>.Err("no car") } else { .Ok("booked") }
+        }, { mut io, step =>
+            golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+            match step {
+                .FreeSeat(n) => {
+                    log.push("free seat ${n}")
+                    if stuck { Result<(), str>.Err("seat is locked") } else { .Ok(()) }
+                },
+                .FreeRoom(n) => {
+                    log.push("free room ${n}")
+                    .Ok(())
+                },
+            }
+        })?
+
+        cx.with_state { mut s => for l in log { s.log.push(l.clone()) } }
+
+        match out {
+            .Ok(s) => .Finished(s.clone()),
+            .Err(e) => match e {
+                .Undone(f) => .Undone(f.clone()),
+                .Stuck { failure, undo, left } => .Stuck {
+                    failure: failure.clone(),
+                    undo: undo.clone(),
+                    left,
+                },
+            },
+        }
+    }
+
+    fn torn(mut cx: golem.Cx<Lab>) -> Vec<str> fails { golem.Cancelled } {
+        let log: Vec<str> = []
+        try { torn_saga(mut cx.io, mut log)? } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            Broken { why } => log.push(why),
+        }
+        log
+    }
+
+    // `repeat_saga` starts again after undoing, as often as the retry policy
+    // named "saga" allows.
+    fn insist(mut cx: golem.Cx<Lab>, succeed_at: u32) -> SagaReport fails { golem.Cancelled } {
+        let tries = 0u32
+        let undone = 0u32
+
+        let out = golem.repeat_saga<Undo, str, str>(mut cx.io, { mut io, mut steps =>
+            golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+            tries = tries + 1
+            steps.done(Undo.FreeSeat(tries))
+            if tries < succeed_at {
+                Result<str, str>.Err("try ${tries}")
+            } else {
+                .Ok("after ${tries} tries")
+            }
+        }, { mut io, step =>
+            golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+            undone = undone + 1
+            Result<(), str>.Ok(())
+        })?
+
+        cx.with_state { mut s => s.log.push("undone ${undone}") }
+
+        match out {
+            .Ok(s) => .Finished(s.clone()),
+            .Err(e) => match e {
+                .GaveUp(f) => .GaveUp(f.clone()),
+                .BadPolicy { reason, .. } => .BadPolicy(reason.clone()),
+                .Stuck { failure, undo, left } => .Stuck {
+                    failure: failure.clone(),
+                    undo: undo.clone(),
+                    left,
+                },
+            },
+        }
+    }
+
+    // --- Webhooks and promises ---
+
+    fn listen(mut cx: golem.Cx<Lab>) -> str fails { golem.Cancelled, Broken } { await_hook(mut cx)? }
+
+    fn hook(state: Lab) -> str { state.hook.clone() }
+
+    fn ask(mut cx: golem.Cx<Lab>, other: str) -> str fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let p = golem.Promise.new()
+        defer golem.Promise.close(move p)
+
+        let them = Laboratory.Client.new(other)?
+        defer Laboratory.Client.close(move them)
+
+        // `trigger` does not wait for the method. The answer comes back through
+        // the promise instead.
+        them.answer_call(p.id()).trigger()?
+
+        p.wait_json<str>(mut cx.io) catch {
+            golem.BadValue { reason } => fail Broken { why: reason.clone() },
+            _ => ?,
+        }
+    }
+
+    fn answer(mut state: Lab, promise: golem.core.types.PromiseId) -> bool {
+        golem.complete_json(promise, "from ${state.name}")
+    }
+
+    // --- Calling other agents ---
+
+    fn later(mut cx: golem.Cx<Lab>, other: str) fails { golem.Cancelled, golem.RemoteError } {
+        let them = Laboratory.Client.new(other)?
+        defer Laboratory.Client.close(move them)
+
+        them.note_call("triggered").trigger()?
+
+        // Closing a scheduled call only gives up the handle: the call still
+        // happens. Cancelling it takes the call back.
+        let soon = std.time.Timestamp { ns: golem.now().ns + 2000000000 }
+        golem.Scheduled.close(them.note_call("scheduled").at(soon)?)
+        golem.Scheduled.cancel(them.note_call("cancelled").at(soon)?)
+    }
+
+    // Phantoms have the same constructor arguments and differ only in their id,
+    // so `a` and `b` are two agents.
+    fn phantoms(mut cx: golem.Cx<Lab>) -> (u64, u64, str) fails { golem.Cancelled, golem.RemoteError } {
+        let a = Laboratory.Client.new_call(golem.NewOptions.new().phantom(golem.new_uuid()), "p")?
+        defer Laboratory.Client.close(move a)
+
+        // `set` overrides one setting for the new agent.
+        let b = Laboratory.Client.new_call(
+            golem.NewOptions.new().phantom(golem.new_uuid()).set("db.host", "elsewhere"),
+            "p",
+        )?
+        defer Laboratory.Client.close(move b)
+
+        let one = a.note(mut cx.io, "a")?
+        let two = a.note(mut cx.io, "a")? + b.note(mut cx.io, "b")?
+
+        let host = b.read(mut cx.io) catch {
+            Broken { why } => ("", Option<u32>.None, why.clone()),
+            _ => ?,
+        }
+        (one, two, host.2.clone())
+    }
+
+    fn unlucky(mut cx: golem.Cx<Lab>, number: u32) -> str fails { golem.Cancelled } {
+        try { ask_picky(mut cx.io, number)? } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => std.text.show(e),
+        }
+    }
+
+    // `other` runs one call at a time, so the note waits behind the nap and can
+    // still be taken back.
+    fn give_up(mut cx: golem.Cx<Lab>, other: str) -> (str, str) fails { golem.Cancelled, golem.RemoteError } {
+        let them = Laboratory.Client.new(other)?
+        defer Laboratory.Client.close(move them)
+
+        let nap = them.nap_call(seconds(2)).start()
+        defer golem.Pending.close(move nap)
+
+        let note = them.note_call("taken back").start()
+        defer golem.Pending.close(move note)
+        let about = note.info()
+
+        golem.sleep(mut cx.io, std.time.Duration { ns: 500000000 })?
+        note.cancel()
+
+        let end = try { "noted as ${note.wait(mut cx.io)?}" } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => std.text.show(e),
+        }
+
+        let _ = nap.wait(mut cx.io)?
+        (about.agent, end)
+    }
+
+    // --- Managing agents ---
+
+    fn about(state: Lab) -> (str, u64, u64) fails { Broken } {
+        let me = golem.self_metadata() catch {
+            golem.api.host.AgentOperationError.PermissionDenied => fail Broken { why: "denied" },
+            golem.api.host.AgentOperationError.BackendError(s) => fail Broken { why: s.clone() },
+        }
+
+        let named = golem.find_agents(
+            me.agent_id.component_id,
+            [golem.AgentQuery.new().name(.StartsWith, "Vault(")],
+            true,
+        ) catch {
+            golem.api.host.AgentOperationError.PermissionDenied => fail Broken { why: "denied" },
+            golem.api.host.AgentOperationError.BackendError(s) => fail Broken { why: s.clone() },
+        }
+
+        (me.agent_id.agent_id.clone(), me.component_revision, named.len())
+    }
+
+    // Both agents continue from here, each with its own state.
+    fn duplicate(mut state: Lab) -> str fails { Broken } {
+        let which = golem.fork() catch {
+            golem.api.host.AgentOperationError.PermissionDenied => fail Broken { why: "denied" },
+            golem.api.host.AgentOperationError.BackendError(s) => fail Broken { why: s.clone() },
+        }
+        match which {
+            .Original(id) => {
+                state.log.push("original")
+                "original ${id}"
+            },
+            .Copy(id) => {
+                state.log.push("copy")
+                "copy ${id}"
+            },
+        }
+    }
+
+    // --- Retry policies ---
+
+    fn retries(state: Lab) -> (u64, u64, u64) {
+        let count = golem.api.retry.get_retry_policies().len()
+
+        // Up to four tries with growing pauses of 1 to 5 seconds. After that,
+        // every 9 seconds, but only for GET requests that ended with a 404.
+        let first = golem.Retry.exponential(seconds(1), 2.0).clamp(seconds(1), seconds(5)).jitter(0.1).max(4)
+        let missing_page = golem.When.is("verb", .Text("GET")).and(
+            golem.When.is_not("status-code", .Integer(404)).not(),
+        )
+        let policy = first.then(golem.Retry.every(seconds(9)).only(missing_page))
+
+        // The policy applies inside the block, and is gone after it.
+        let inside = golem.with_retry(golem.RetryRule { name: "mine", policy, priority: 7 }) {
+            match golem.api.retry.get_retry_policy_by_name("mine") {
+                .Some(p) => p.policy.nodes.len(),
+                .None => 0,
+            }
+        }
+
+        (count, inside, golem.api.retry.get_retry_policies().len())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vault
+// ---------------------------------------------------------------------------
+
+/// The first byte of each snapshot, to recognise one of ours.
+const VAULT_MARK: u8 = 42
+
+impl golem.Snapshot for Safe {
+    fn save(state: Safe) -> Vec<u8> {
+        let out: Vec<u8> = [VAULT_MARK]
+        for i in state.items { out.push(i) }
+        out
+    }
+
+    fn load(bytes: [u8]) -> Safe fails { golem.BadValue } {
+        if bytes.len() == 0 || bytes[0] != VAULT_MARK { fail golem.expected("a vault") }
+        Safe { items: bytes[1..].to_vec() }
+    }
+}
+
+pub layer Vault.Live: Vault {
+    fn new(name: str) -> Safe { Safe { items: [] } }
+
+    fn put(mut state: Safe, item: u8) -> u64 {
+        state.items.push(item)
+        state.items.len()
+    }
+
+    fn all(state: Safe) -> Vec<u8> { state.items.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// Echo and Picky
+// ---------------------------------------------------------------------------
+
+pub layer Echo.Live: Echo {
+    fn new() -> u32 { 0 }
+
+    // Always answers "#1", because an ephemeral agent starts anew for each call.
+    fn say(mut state: u32, text: str) -> str {
+        state = state + 1
+        "${text} #${state}"
+    }
+}
+
+pub layer Picky.Live: Picky {
+    // A failing constructor means that the agent never exists.
+    fn new(number: u32) -> u32 fails { Broken } {
+        if number % 2 == 1 { fail Broken { why: "${number} is odd" } }
+        number
+    }
+
+    fn number(state: u32) -> u32 { state }
+}
+
+/// The number of a `Picky`, which starts only for even ones.
+fn ask_picky(
+    mut io: golem.Io,
+    number: u32,
+) -> str needs { golem.Api } fails { golem.Cancelled, golem.RemoteError } {
+    let them = Picky.Client.new(number)?
+    defer Picky.Client.close(move them)
+    "it is ${them.number(mut io)?}"
+}

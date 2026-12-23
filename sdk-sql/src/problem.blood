@@ -1,0 +1,170 @@
+/// What can go wrong, in the words of the database.
+///
+/// `sql.Db` only fails with the short `sql.Error`. The services `Postgres`, `Mysql`
+/// and `Ignite` fail with a `Problem`, and keep the last one for you:
+///
+/// ```
+/// sql"insert into users values (${name})".exec() catch {
+///     e => fail Trouble { why: golem.sql.Postgres.last_problem()?.text() }
+/// }
+/// ```
+namespace golem.sql;
+
+@derive(Eq, Show)
+pub enum Problem {
+    /// The database cannot be reached, or does not let the agent in.
+    NoConnection(str),
+    /// A parameter has no form that the database takes.
+    BadParameter(str),
+    /// The permission cards of the agent do not allow the statement, or Golem
+    /// cannot tell which tables it touches. See `PostgresDb`.
+    Denied(str),
+    /// The database refused the statement, or it failed.
+    Refused(str),
+    /// The answer has a form that Golem or this package cannot read.
+    BadAnswer(str),
+    /// A transaction did not survive the recovery from a crash.
+    ///
+    /// It was never committed, so it is safe to run it again. Golem finds out by
+    /// itself how a commit ended that a crash interrupted. For Postgres it says this
+    /// as well when the commit violates a `deferred` constraint, which no new
+    /// attempt can help.
+    Lost(str),
+    /// The rest of an answer that was read in parts is gone, after a crash or with
+    /// its transaction. The statement may have changed the database all the same.
+    StreamLost(str),
+    /// The transaction still has an open stream, which has to be closed first.
+    StreamOpen,
+    /// The transaction has ended, or never began.
+    NoTransaction,
+    /// The statement begins or ends a transaction. That is what `sql.tx` is for.
+    TransactionStatement,
+    Other(str),
+}
+
+/// The words of the database.
+pub fn Problem.text(p: Problem) -> str {
+    match p {
+        .NoConnection(s) | .BadParameter(s) | .Denied(s) | .Refused(s) | .BadAnswer(s) | .Lost(s) | .StreamLost(s) | .Other(s) => s.clone(),
+        .StreamOpen => "the transaction still has an open stream",
+        .NoTransaction => "the transaction has ended",
+        .TransactionStatement => "use `sql.tx` to begin and to end a transaction",
+    }
+}
+
+/// Golem has no kind of its own for this.
+fn refused(s: str) -> Problem {
+    if s.starts_with("RDBMS permission denied") { .Denied(s.clone()) } else { .Refused(s.clone()) }
+}
+
+/// A problem while an answer is read in parts.
+fn of_stream(p: Problem) -> Problem { match p { .Lost(s) => .StreamLost(s.clone()), _ => p.clone() } }
+
+/// The nearest `sql.Error`.
+///
+/// Golem passes on the message of the database, and only MySQL puts a code into
+/// it. For Postgres the English message decides, so a server that speaks
+/// another language gives `sql.Error.Internal` for a violated constraint.
+pub fn Problem.kind(p: Problem) -> sql.Error {
+    match p {
+        .NoConnection(s) => if s.contains("timed out") || s.contains("timeout") { .Timeout } else { .Connection },
+        .BadParameter(_) | .Denied(_) | .StreamOpen | .TransactionStatement => .Usage,
+        .BadAnswer(_) => .Decode,
+        // `sql.tx_retry` repeats the transaction for this one.
+        .Lost(_) => .Busy,
+        .StreamLost(_) => .Connection,
+        .NoTransaction => .Transaction,
+        .Other(s) | .Refused(s) => refusal(s),
+    }
+}
+
+const FROM_DATABASE: str = "error returned from database: "
+
+/// A message can quote what somebody stored in the database, so only its beginning
+/// says what kind it is.
+fn refusal(s: str) -> sql.Error {
+    if s.starts_with(FROM_DATABASE) {
+        let message = s[FROM_DATABASE.len()..].clone()
+        return match mysql_code(message) { .Some(code) => mysql_kind(code), .None => postgres_kind(message) }
+    }
+
+    // Of the connections in Golem.
+    if s.starts_with("pool timed out") { return .Timeout }
+    if s.starts_with("error communicating with database") { return .Connection }
+
+    // Ignite. Golem puts its own words before the ones of the server.
+    if s.contains("Duplicate key during INSERT") { return .UniqueViolation }
+    if s.contains("Null value is not allowed") { return .Constraint }
+    if s.contains("Failed to parse query") { return .Syntax { at: 0 } }
+    .Internal
+}
+
+/// Whether MySQL has undone the whole transaction, and not only the statement: after a
+/// deadlock, with a full lock table, and, if its settings say so, when a lock takes too
+/// long. Nobody can see that setting here, so the last one always counts.
+fn undoes_transaction(p: Problem) -> bool {
+    let s = match p { .Refused(s) | .Other(s) => s, _ => return false }
+    if !s.starts_with(FROM_DATABASE) { return false }
+    match mysql_code(s[FROM_DATABASE.len()..]) { .Some(1205 | 1206 | 1213) => true, _ => false }
+}
+
+/// The number in `1062 (23000): Duplicate entry ..`.
+fn mysql_code(message: str) -> Option<u64> {
+    let digits = 0u64
+    while is_digit(message, digits) { digits = digits + 1 }
+    let rest: view str = message[digits..]
+    if digits != 4 || !rest.starts_with(" (") { return .None }
+    (try std.num.parse_u64(message[..4])).ok()
+}
+
+fn mysql_kind(code: u64) -> sql.Error {
+    match code {
+        1062 | 1586 => .UniqueViolation,
+        1216 | 1217 | 1451 | 1452 => .ForeignKeyViolation,
+        1048 | 1364 | 3819 => .Constraint,
+        // Deadlock, full lock table, `nowait`, too many connections.
+        1213 | 1206 | 3572 | 1040 => .Busy,
+        1205 | 3024 => .Timeout,
+        1064 => .Syntax { at: 0 },
+        // Unknown columns, tables, functions and databases, and missing rights.
+        1054 | 1109 | 1146 | 1305 | 1049 | 1142 | 1143 => .Usage,
+        1264 | 1292 | 1366 | 1406 => .Decode,
+        1792 => .Transaction,
+        1053 => .Connection,
+        _ => .Internal,
+    }
+}
+
+fn begins(text: str, words: [str]) -> bool {
+    for w in words { if text.starts_with(w) { return true } }
+    false
+}
+
+/// The kinds that Blood's own driver gives the same errors.
+fn postgres_kind(message: str) -> sql.Error {
+    if message.starts_with("duplicate key value violates unique constraint") { return .UniqueViolation }
+    if begins(message, ["insert or update on table", "update or delete on table"])
+        && message.contains("violates foreign key constraint")
+    { return .ForeignKeyViolation }
+    if begins(message, ["null value in column", "new row for relation", "value for domain", "conflicting key value violates"]) {
+        return .Constraint
+    }
+    if begins(message, [
+        "deadlock detected", "could not serialize access", "could not obtain lock on",
+        "canceling statement due to lock timeout", "sorry, too many clients already",
+        "remaining connection slots are reserved", "too many connections for",
+    ]) {
+        return .Busy
+    }
+    if message.starts_with("canceling statement due to") { return .Timeout }
+    if begins(message, ["terminating connection due to", "the database system is"]) { return .Connection }
+    if message.starts_with("syntax error at") { return .Syntax { at: 0 } }
+    if message.starts_with("current transaction is aborted") { return .Transaction }
+    if message.starts_with("cannot execute") && message.ends_with("in a read-only transaction") { return .Transaction }
+    if begins(message, ["invalid input syntax for", "invalid input value for", "value too long for", "division by zero"])
+        || message.ends_with("out of range")
+    { return .Decode }
+    if begins(message, ["permission denied for", "column reference"]) { return .Usage }
+    if message.ends_with("does not exist") || message.ends_with("already exists") || message.starts_with("operator does not exist") { return .Usage }
+    .Internal
+}

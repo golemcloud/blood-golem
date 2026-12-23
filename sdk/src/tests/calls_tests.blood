@@ -1,0 +1,94 @@
+/// Properties of calls: what an agent's description promises, what its server
+/// answers, and what a client reads have to agree.
+namespace golem.tests;
+
+/// The type of the last method's result.
+fn promises(info: golem.agent.common.AgentType, tree: golem.core.types.SchemaValueTree) -> bool {
+    let .Single(ty) = info.methods[info.methods.len() - 1].output_schema else { return false }
+    conforms(info.schema, ty, tree, tree.root)
+}
+
+fn info() -> golem.AgentInfo {
+    let d = golem.AgentInfo.new("Test", "", false, 0)
+    d.method("m", "", "")
+    d
+}
+
+test "one kind of failure: description, server and client agree" {
+    verify.property(seed: 31, trials: 400) { mut t =>
+        let ok = t.bool()
+        let value = t.draw<Vec<u16>>()
+        let error = t.draw<Tree>()
+        let d = info()
+        d.failure<Tree>("Tree")
+        d.returns_or_fails<Vec<u16>>()
+        let about = golem.AgentInfo.finish(move d)
+
+        let tree = if ok { golem.success_tree(value.clone()) } else { golem.failure_tree(error, 0, 1) }
+        defer forget(move tree)
+        if !promises(about, tree) { return false }
+        match golem.from_tree<Result<Vec<u16>, Tree>>(tree) catch { _ => return false } {
+            .Ok(v) => ok && v == value,
+            .Err(e) => !ok && e == error,
+        }
+    }
+}
+
+test "several kinds of failure: description, server and client agree" {
+    verify.property(seed: 32, trials: 400) { mut t =>
+        let case = t.pick(4)
+        let tree_error = t.draw<Tree>()
+        let suit_error = t.draw<Suit>()
+        let code_error = t.draw<Scalars>()
+        let d = info()
+        d.failure<Tree>("Tree")
+        d.failure<Suit>("Suit")
+        d.failure<Scalars>("Scalars")
+        d.returns_or_fails<()>()
+        let about = golem.AgentInfo.finish(move d)
+
+        let tree = match case {
+            0 => golem.failure_tree(tree_error, 0, 3),
+            1 => golem.failure_tree(suit_error, 1, 3),
+            2 => golem.failure_tree(code_error, 2, 3),
+            _ => golem.success_tree(()),
+        }
+        defer forget(move tree)
+        if !promises(about, tree) { return false }
+        match golem.from_tree<Result<(), golem.OneOf3<Tree, Suit, Scalars>>>(tree) catch { _ =>
+            return false
+        } {
+            .Ok(_) => case == 3,
+            .Err(e) => match e {
+                .First(x) => case == 0 && x == tree_error,
+                .Second(x) => case == 1 && x == suit_error,
+                .Third(x) => case == 2 && x == code_error,
+            },
+        }
+    }
+}
+
+test "arguments arrive in order" {
+    verify.property(seed: 33, trials: 300) { mut t =>
+        let a = t.draw<Vec<str>>()
+        let b = t.draw<Tree>()
+        let c = t.draw<i64>()
+        let args = golem.Args.new()
+        args.push(a)
+        args.push(b)
+        args.push(c)
+        let tree = golem.Args.finish(move args)
+        defer forget(move tree)
+
+        let p = golem.argument<Vec<str>>(tree, 0, 3) catch { _ => return false }
+        let q = golem.argument<Tree>(tree, 1, 3) catch { _ => return false }
+        let r = golem.argument<i64>(tree, 2, 3) catch { _ => return false }
+        let too_few = try {
+            let _ = golem.argument<Vec<str>>(tree, 0, 4)?
+            false
+        } catch {
+            golem.BadValue { .. } => true
+        }
+        p == a && q == b && r == c && too_few
+    }
+}

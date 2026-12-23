@@ -1,0 +1,358 @@
+/// Streams that clients reach over HTTP, and an agent that uses such streams.
+///
+/// `PUT /pipes/p/loud/invocations/one` starts a call, and then
+/// `/pipes/p/loud/invocations/one/streams/inbox` takes words while `../outbox`
+/// returns them.
+namespace features;
+
+/// Two streams, each with a URL of its own.
+@derive(golem.Schema)
+pub linear struct Halves { pub even: golem.Stream<u32>, pub odd: golem.Stream<u32> }
+
+/// The state counts the items that came in.
+@derive(golem.Agent)
+@golem.Agent(mount: "/pipes/{name}")
+pub service Pipe {
+    fn new(name: str) -> u64
+
+    /// Returns each word in capitals, as soon as it is there.
+    @golem.put_(path: "/loud")
+    @golem.streams(names: "inbox=words, outbox=result", max_readers: 8, max_writes: 500)
+    fn loud(
+        mut cx: golem.Cx<u64>,
+        move words: golem.Stream<str>,
+        mut answer: golem.Answer<golem.Stream<str>>,
+    ) fails { golem.Cancelled }
+
+    /// The numbers up to `to`. All that it needs is in the URL.
+    @golem.put_(path: "/count/{to}?pause={pause}")
+    fn count(
+        mut cx: golem.Cx<u64>,
+        to: u32,
+        pause: u32,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled }
+
+    /// The plain result is there to read at the stream `$$result`.
+    @golem.put_(path: "/total")
+    fn total(mut cx: golem.Cx<u64>, start: u64, move numbers: golem.Stream<u32>) -> u64 fails { golem.Cancelled }
+
+    @golem.put_(path: "/halves")
+    fn halves(
+        mut cx: golem.Cx<u64>,
+        move numbers: golem.Stream<u32>,
+        mut answer: golem.Answer<Halves>,
+    ) fails { golem.Cancelled }
+
+    /// Bytes go through as they are. Nobody can delete them.
+    @golem.put_(path: "/picture")
+    @golem.streams(names: "in=data, out=result", types: "image/png=data, image/png=result", delete: false, delete_call: false)
+    fn picture(state: u64, move data: golem.Stream<u8>) -> golem.Stream<u8>
+
+    /// Clients see this input, but only agents can write to it.
+    @golem.put_(path: "/closed")
+    @golem.streams(write: false)
+    fn closed(state: u64, move words: golem.Stream<str>) -> golem.Stream<str>
+
+    fn seen(state: u64) -> u64
+}
+
+/// The next item of a stream. Golem has checked it already.
+fn hear<T: golem.Schema + ?Discard>(
+    mut io: golem.Io,
+    mut r: golem.Reader<T>,
+) -> Option<T> needs { golem.Api } fails { golem.Cancelled } {
+    r.next(mut io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        _ => { golem.trap(); .None },
+    }
+}
+
+pub layer Pipe.Live: Pipe needs { golem.Api } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn loud(
+        mut cx: golem.Cx<u64>,
+        move words: golem.Stream<str>,
+        mut answer: golem.Answer<golem.Stream<str>>,
+    ) fails { golem.Cancelled } {
+        let input = golem.Stream.open(move words, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+
+        loop {
+            let .Some(word) = hear(mut cx.io, mut input)? else { break }
+            cx.with_state { mut seen => seen = seen + 1 }
+            if !out.write(mut cx.io, std.text.upper(word))? { break }
+        }
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn count(
+        mut cx: golem.Cx<u64>,
+        to: u32,
+        pause: u32,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled } {
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+
+        for n in 1u32..=to {
+            if pause > 0 { golem.sleep(mut cx.io, millis(pause))? }
+            if !out.write(mut cx.io, n)? { break }
+        }
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn total(mut cx: golem.Cx<u64>, start: u64, move numbers: golem.Stream<u32>) -> u64 fails { golem.Cancelled } {
+        let input = golem.Stream.open(move numbers, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        let sum = start
+        loop {
+            match hear(mut cx.io, mut input)? { .Some(n) => sum = sum + n.to_u64(), .None => return sum }
+        }
+    }
+
+    fn halves(
+        mut cx: golem.Cx<u64>,
+        move numbers: golem.Stream<u32>,
+        mut answer: golem.Answer<Halves>,
+    ) fails { golem.Cancelled } {
+        let input = golem.Stream.open(move numbers, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        let (even, even_stream) = golem.stream<u32>(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move even)
+        let (odd, odd_stream) = {
+            errdefer golem.Stream.close(move even_stream)
+            golem.stream<u32>(mut cx.io)?
+        }
+        errdefer golem.StreamWriter.abort(move odd)
+        answer.send(Halves { even: move even_stream, odd: move odd_stream })
+
+        loop {
+            let .Some(n) = hear(mut cx.io, mut input)? else { break }
+            let wanted = if n % 2 == 0 { even.write(mut cx.io, n)? } else { odd.write(mut cx.io, n)? }
+            if !wanted { break }
+        }
+        golem.StreamWriter.finish(move even)
+        golem.StreamWriter.finish(move odd)
+    }
+
+    fn picture(state: u64, move data: golem.Stream<u8>) -> golem.Stream<u8> { data }
+
+    fn closed(state: u64, move words: golem.Stream<str>) -> golem.Stream<str> { words }
+
+    fn seen(state: u64) -> u64 { state }
+}
+
+/// Uses durable streams at URLs: here those of `Pipe`, but any server will do.
+/// The state is what it has read, so that a crash shows whether something is
+/// missing or there twice.
+@derive(golem.Agent)
+pub service Plumber {
+    fn new(name: str) -> Vec<u32>
+
+    /// Appends all numbers, one request for each, and ends the stream if asked.
+    /// Returns the sequence numbers that the server has confirmed.
+    fn send(
+        mut cx: golem.Cx<Vec<u32>>,
+        url: str,
+        numbers: Vec<u32>,
+        pause: u32,
+        finish: bool,
+    ) -> Vec<u64> fails { golem.Cancelled, Broken }
+
+    /// Reads a stream to its end.
+    fn receive(mut cx: golem.Cx<Vec<u32>>, url: str, events: bool) -> Vec<u32> fails { golem.Cancelled, Broken }
+
+    /// Reads `n` items and returns the place, for `after`.
+    fn some(mut cx: golem.Cx<Vec<u32>>, url: str, n: u32) -> golem.DurablePlace fails { golem.Cancelled, Broken }
+
+    fn after(
+        mut cx: golem.Cx<Vec<u32>>,
+        url: str,
+        place: golem.DurablePlace,
+    ) -> Vec<u32> fails { golem.Cancelled, Broken }
+
+    /// Writes bytes to one URL and reads them from another.
+    fn bytes(
+        mut cx: golem.Cx<Vec<u32>>,
+        to: str,
+        from_: str,
+        count: u32,
+    ) -> bool fails { golem.Cancelled, Broken }
+
+    /// Turns a durable stream into a stream between agents.
+    fn relay(
+        mut cx: golem.Cx<Vec<u32>>,
+        url: str,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled, Broken }
+
+    fn relayed(mut cx: golem.Cx<Vec<u32>>, by: str, url: str) -> Vec<u32> fails { golem.Cancelled, Broken }
+
+    /// What goes wrong at the URL, without any second attempts.
+    fn problem(mut cx: golem.Cx<Vec<u32>>, url: str, write: bool) -> str fails { golem.Cancelled }
+
+    fn kept(state: Vec<u32>) -> Vec<u32>
+}
+
+fn broken_stream(e: golem.DurableError) -> Broken {
+    Broken { why: "${std.text.show(e.problem)}: ${e.message}" }
+}
+
+/// The next number, and remembers it.
+fn take_number(
+    mut cx: golem.Cx<Vec<u32>>,
+    mut r: golem.DurableReader,
+) -> Option<u32> needs { golem.Api } fails { golem.Cancelled, Broken } {
+    let next = r.next_as<u32>(mut cx.io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        golem.BadValue { reason } => fail Broken { why: reason.clone() },
+        e => fail broken_stream(e),
+    }
+    if next is .Some(n) { cx.with_state { mut kept => kept.push(n) } }
+    next
+}
+
+fn take_all(
+    mut cx: golem.Cx<Vec<u32>>,
+    url: str,
+    options: golem.DurableReadOptions,
+) -> Vec<u32> needs { golem.Api } fails { golem.Cancelled, Broken } {
+    let input = golem.DurableReader.json(url, options)
+    defer golem.DurableReader.close(move input)
+
+    let out: Vec<u32> = []
+    loop {
+        match take_number(mut cx, mut input)? { .Some(n) => out.push(n), .None => return out }
+    }
+}
+
+pub layer Plumber.Live: Plumber needs { golem.Api } {
+    fn new(name: str) -> Vec<u32> { [] }
+
+    fn send(
+        mut cx: golem.Cx<Vec<u32>>,
+        url: str,
+        numbers: Vec<u32>,
+        pause: u32,
+        finish: bool,
+    ) -> Vec<u64> fails { golem.Cancelled, Broken } {
+        let out = golem.DurableWriter.json(url, golem.DurableWriteOptions {})
+        defer golem.DurableWriter.close(move out)
+
+        let confirmed: Vec<u64> = []
+        try {
+            for n in numbers {
+                if pause > 0 { golem.sleep(mut cx.io, millis(pause))? }
+                if out.append_all(mut cx.io, [n].to_vec())? is .Some(r) { confirmed.push(r.sequence) }
+            }
+            if finish && out.finish(mut cx.io)? is .Some(r) { confirmed.push(r.sequence) }
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail Broken { why: reason.clone() },
+            e => fail broken_stream(e),
+        }
+        confirmed
+    }
+
+    fn receive(mut cx: golem.Cx<Vec<u32>>, url: str, events: bool) -> Vec<u32> fails { golem.Cancelled, Broken } {
+        take_all(mut cx, url, golem.DurableReadOptions { live: if events { .Events } else { .LongPoll } })?
+    }
+
+    fn some(mut cx: golem.Cx<Vec<u32>>, url: str, n: u32) -> golem.DurablePlace fails { golem.Cancelled, Broken } {
+        let input = golem.DurableReader.json(url, golem.DurableReadOptions {})
+        defer golem.DurableReader.close(move input)
+        for _ in 0u32..n { if take_number(mut cx, mut input)?.is_none() { break } }
+        input.place()
+    }
+
+    fn after(
+        mut cx: golem.Cx<Vec<u32>>,
+        url: str,
+        place: golem.DurablePlace,
+    ) -> Vec<u32> fails { golem.Cancelled, Broken } {
+        take_all(mut cx, url, golem.DurableReadOptions { from_: place.clone() })?
+    }
+
+    fn bytes(
+        mut cx: golem.Cx<Vec<u32>>,
+        to: str,
+        from_: str,
+        count: u32,
+    ) -> bool fails { golem.Cancelled, Broken } {
+        let data: Vec<u8> = [(i * 7 % 256).to_u8() for i in 0u32..count]
+        let out = golem.DurableWriter.bytes(to, "image/png", golem.DurableWriteOptions {})
+        defer golem.DurableWriter.close(move out)
+        let input = golem.DurableReader.bytes(from_, golem.DurableReadOptions {})
+        defer golem.DurableReader.close(move input)
+
+        let got: Vec<u8> = []
+        try {
+            let _ = out.append_bytes(mut cx.io, data[0..data.len() / 3])?
+            let _ = out.append_bytes(mut cx.io, data[data.len() / 3..])?
+            let _ = out.finish(mut cx.io)?
+            while input.next_bytes(mut cx.io)? is .Some(part) { for b in part { got.push(b) } }
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail broken_stream(e),
+        }
+        got == data
+    }
+
+    fn relay(
+        mut cx: golem.Cx<Vec<u32>>,
+        url: str,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled, Broken } {
+        let input = golem.DurableReader.json(url, golem.DurableReadOptions {})
+        defer golem.DurableReader.close(move input)
+
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+        let _ = input.forward(mut cx.io, mut out) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail Broken { why: reason.clone() },
+            e => fail broken_stream(e),
+        }
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn relayed(mut cx: golem.Cx<Vec<u32>>, by: str, url: str) -> Vec<u32> fails { golem.Cancelled, Broken } {
+        let other = Plumber.Client.new(by) catch { _ => fail Broken { why: "no such agent" } }
+        defer Plumber.Client.close(move other)
+        let numbers = other.relay(mut cx.io, url) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            Broken { why } => fail Broken { why: why.clone() },
+            _ => fail Broken { why: "the call failed" },
+        }
+        hear_all(mut cx.io, move numbers, 1000)?
+    }
+
+    fn problem(mut cx: golem.Cx<Vec<u32>>, url: str, write: bool) -> str fails { golem.Cancelled } {
+        let once = golem.DurableRetry { times: 0 }
+        try {
+            if write {
+                let out = golem.DurableWriter.json(url, golem.DurableWriteOptions { retry: once })
+                defer golem.DurableWriter.close(move out)
+                let _ = out.append(mut cx.io, [std.json.Value.parse("1")?])?
+            } else {
+                let input = golem.DurableReader.json(url, golem.DurableReadOptions { retry: once })
+                defer golem.DurableReader.close(move input)
+                let _ = input.next(mut cx.io)?
+            }
+            "none"
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.DurableError { problem, .. } => std.text.show(problem),
+            _ => "no JSON",
+        }
+    }
+
+    fn kept(state: Vec<u32>) -> Vec<u32> { state.clone() }
+}

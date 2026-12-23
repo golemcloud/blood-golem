@@ -1,0 +1,171 @@
+/// Properties of the small functions between Blood's interfaces and Golem's:
+/// log lines, paths, addresses and times.
+namespace golem.tests;
+
+// ---------------------------------------------------------------------------
+// Log lines
+// ---------------------------------------------------------------------------
+
+/// A text with characters that could break a log line.
+fn awkward_text(mut t: std.Tape) -> str {
+    let parts = ["a", "Z9", " ", "=", "\"", "\\", "\n", "\t", "é", "日本", "\u{7f}", "\u{1}", "/"]
+    let out = ""
+    for _ in 0..t.pick(6) { out.push(parts[t.pick(parts.len())]) }
+    out
+}
+
+/// Reads the fields after a message back, as a person would: a value ends at
+/// the next space, unless it starts with a quote.
+fn read_fields(line: str) -> Vec<(str, str)> fails { golem.BadValue } {
+    let out: Vec<(str, str)> = []
+    let at = 0u64
+    while at < line.len() {
+        if line.byte(at) != ' ' { fail golem.BadValue { reason: "no space" } }
+        let start = at + 1
+        let eq = start
+        while eq < line.len() && line.byte(eq) != '=' { eq = eq + 1 }
+
+        let end = eq + 1
+        let quoted = end < line.len() && line.byte(end) == '"'
+        if quoted {
+            end = end + 1
+            while end < line.len() && line.byte(end) != '"' {
+                end = end + (if line.byte(end) == '\\' { 2 } else { 1 })
+            }
+            end = end + 1
+        } else {
+            while end < line.len() && line.byte(end) != ' ' { end = end + 1 }
+        }
+
+        let value = line[eq + 1..end].clone()
+        if quoted {
+            value = std.json.decode<str>(value) catch { _ => fail golem.BadValue { reason: value.clone() } }
+        }
+        out.push((line[start..eq].clone(), value))
+        at = end
+    }
+    out
+}
+
+test "the fields of a log line can be read back" {
+    verify.property(seed: 61, trials: 3000) { mut t =>
+        let (a, b) = (awkward_text(mut t), awkward_text(mut t))
+        let (n, yes) = (t.draw<i64>(), t.bool())
+        let line = golem.log_line("msg", [.Str("a", a), .Int("n", n), .Bool("yes", yes), .Str("b", b)])
+
+        let back = read_fields(line[3..line.len()]) catch { _ => return false }
+        let expected: Vec<(str, str)> = [
+            ("a", a), ("n", "${n}"), ("yes", if yes { "true" } else { "false" }), ("b", b),
+        ]
+        // A log entry stays on one line.
+        line.starts_with("msg") && !line.contains("\n") && back == expected
+    }
+    assert golem.log_line("just text", []) == "just text"
+}
+
+// ---------------------------------------------------------------------------
+// Paths
+// ---------------------------------------------------------------------------
+
+test "a path below the root keeps its names and nothing else" {
+    verify.property(seed: 62, trials: 2000) { mut t =>
+        let path = if t.bool() { "/" } else { "" }
+        let kept: Vec<str> = []
+        for i in 0..t.pick(7) {
+            let part = ["", ".", "..", "a", "...", "b c", ".x"][t.pick(7)]
+            if i > 0 { path.push("/") }
+            path.push(part)
+
+            let empty = part == "" || part == "."
+            let above_root = part == ".." && kept.is_empty()
+            if !empty && !above_root { kept.push(part.clone()) }
+        }
+
+        let expected = if kept.is_empty() { "." } else { std.text.join(kept, "/") }
+        let got = golem.below_root(path)
+        got == expected && golem.below_root(got) == got && golem.below_root("/${got}") == got
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Addresses
+// ---------------------------------------------------------------------------
+
+test "a URL is split into scheme, server and path" {
+    verify.property(seed: 63, trials: 1000) { mut t =>
+        let scheme = ["http", "https"][t.pick(2)].clone()
+        let host = ["example.com", "localhost", "10.0.0.1", "[::1]"][t.pick(4)].clone()
+        // Not the usual port of either scheme, which may be left out.
+        let server = if t.bool() { "${host}:${t.uint_span(1000, 65535)}" } else { host }
+        let path = ["/", "/a", "/a/b%20c", "/a/"][t.pick(4)].clone()
+        let query = ["", "?x=1", "?x=1&y=a%26b", "?u=http://other.test/"][t.pick(4)].clone()
+        let fragment = ["", "#top"][t.pick(2)].clone()
+
+        let got = golem.http_target("${scheme}://${server}${path}${query}${fragment}") catch { _ => return false }
+        got == (scheme, server, "${path}${query}")
+    }
+}
+
+test "only web addresses are accepted" {
+    for url in ["", "example.com", "/path", "ftp://example.com/", "file:///etc/passwd", "ws://example.com/"] {
+        let refused = try { let _ = golem.http_target(url)?; false } catch { _ => true }
+        assert refused
+    }
+}
+
+test "a login in a URL becomes a header" {
+    // The examples of RFC 7617 and RFC 2617.
+    assert golem.url_login("http://Aladdin:open%20sesame@example.com/") == .Some("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+    assert golem.url_login("http://test:123%C2%A3@example.com/") == .Some("Basic dGVzdDoxMjPCow==")
+    // `+` is a character like any other here, and not a space.
+    assert golem.url_login("http://user:a+b@example.com/") == .Some("Basic dXNlcjphK2I=")
+    // Without a password, the colon still has to be there.
+    assert golem.url_login("http://ada@example.com/") == .Some("Basic YWRhOg==")
+    assert golem.url_login("http://example.com/").is_none()
+}
+
+// ---------------------------------------------------------------------------
+// Times
+// ---------------------------------------------------------------------------
+
+test "times that Blood cannot hold become the nearest one" {
+    let most = 9223372036854775807
+    assert golem.timestamp(0, 5).ns == 5
+    assert golem.timestamp(-1, 999999999).ns == -1
+    assert golem.timestamp(9223372035, 999999999).ns == 9223372035999999999
+    assert golem.timestamp(-9223372036, 0).ns == -9223372036000000000
+    assert golem.timestamp(most, 999999999).ns == most
+    assert golem.timestamp(-most - 1, 0).ns == -most - 1
+    assert golem.duration(18446744073709551615).ns == most
+    assert golem.duration(7).ns == 7
+}
+
+test "cache times stay in range" {
+    let ms = 1000000i64
+    let cases: Vec<(i64, u32)> = [
+        (-5 * ms, 0), (0, 0), (ms - 1, 0), (ms, 1), (2 * ms - 1, 1),
+        (4294967295 * ms, 4294967295), (4294967296 * ms, 4294967295), (9223372036854775807, 4294967295),
+    ]
+    for (ns, expected) in cases { assert golem.ttl_millis(.Some(std.time.Duration { ns })) == .Some(expected) }
+    assert golem.ttl_millis(.None) == .None
+}
+
+test "a card never lasts longer than asked" {
+    verify.property(seed: 64, trials: 1000) { mut t =>
+        let seconds = t.int_span(0, 4000000000)
+        let rest = t.int_span(0, 999999999)
+        golem.lifespan_text(std.time.Duration { ns: seconds * 1000000000 + rest }) == "PT${seconds}S"
+    }
+    assert golem.lifespan_text(std.time.Duration { ns: -1 }) == "PT0S"
+}
+
+test "a step takes only the result that it recorded itself" {
+    let kinds: Vec<golem.api.oplog.WrappedFunctionType> = [.ReadLocal, .WriteLocal, .ReadRemote, .WriteRemote]
+    for i in 0..kinds.len() {
+        for j in 0..kinds.len() {
+            let same_kind = try { golem.check_step("pay", kinds[i], "pay", kinds[j])?; true } catch { _ => false }
+            let other_name = try { golem.check_step("ship", kinds[i], "pay", kinds[j])?; true } catch { _ => false }
+            assert same_kind == (i == j) && !other_name
+        }
+    }
+}

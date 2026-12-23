@@ -1,0 +1,167 @@
+/// The values of Apache Ignite.
+///
+/// Let the server run in UTC. Ignite counts all times in UTC, but its server
+/// reads them in the time zone of its machine. East of UTC, Golem gives a
+/// `date` one day too early, and loses a `time` close to midnight.
+namespace golem.sql;
+
+@derive(Eq, Show)
+pub enum IgniteValue {
+    Null,
+    Bool(bool),
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    /// One unit of UTF-16, as in Java.
+    Char(u16),
+    Text(str),
+    Uuid(std.Uuid),
+    Date(Date),
+    Timestamp(Timestamp),
+    /// Ignite keeps milliseconds.
+    Time(Time),
+    /// A decimal number of any length, as text.
+    Decimal(str),
+    Bytes(Vec<u8>),
+}
+
+/// The value as text, or nothing for `Null` and for bytes that are no text.
+pub fn IgniteValue.text(v: IgniteValue) -> Option<str> {
+    match v {
+        .Null => .None,
+        .Bool(b) => .Some(if b { "true" } else { "false" }),
+        .Byte(n) => .Some("${n}"),
+        .Short(n) => .Some("${n}"),
+        .Int(n) => .Some("${n}"),
+        .Long(n) => .Some("${n}"),
+        .Float(x) => { let out = ""; std.text.push_f32_shortest(mut out, x); .Some(float_words(out)) },
+        .Double(x) => { let out = ""; std.text.push_f64_shortest(mut out, x); .Some(float_words(out)) },
+        // Half of a pair stands for no letter of its own.
+        .Char(c) => { let out = ""; std.text.push_scalar(mut out, c.to_u32()); .Some(out) },
+        .Uuid(u) => .Some(u.text()),
+        .Date(d) => .Some(d.text()),
+        .Timestamp(t) => .Some(t.text()),
+        .Time(t) => .Some(t.text()),
+        .Text(s) | .Decimal(s) => .Some(s.clone()),
+        .Bytes(b) => match (try std.text.from_utf8_slice(b)) { .Ok(s) => .Some(s), .Err(_) => .None },
+    }
+}
+
+impl Value for IgniteValue {
+    fn to_sql(v: IgniteValue) -> sql.Val fails { Problem } {
+        match v {
+            .Null => .Null,
+            .Bool(b) => .Bool(b),
+            .Byte(n) => .Int(n.to_i64()),
+            .Short(n) => .Int(n.to_i64()),
+            .Int(n) => .Int(n.to_i64()),
+            .Long(n) => .Int(n),
+            .Float(x) => .Real(x.to_f64()),
+            .Double(x) => .Real(x),
+            .Bytes(b) => .Bytes(b.clone()),
+            _ => match v.text() { .Some(s) => .Text(s), .None => .Null },
+        }
+    }
+}
+
+/// A parameter of Blood's `sql` package for Golem.
+pub fn IgniteValue.of(v: sql.Val) -> IgniteValue fails { Problem } {
+    match v {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Long(n),
+        .Real(x) => .Double(x),
+        .Text(s) => .Text(s.clone()),
+        .Bytes(b) => .Bytes(b.clone()),
+        .Ext { .. } => fail Problem.BadParameter("the parameter is for another database"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// To Golem and back
+// ---------------------------------------------------------------------------
+
+fn ignite_problem(e: golem.rdbms.ignite2.Error) -> Problem {
+    match e {
+        .ConnectionFailure(s) => .NoConnection(s.clone()),
+        .QueryParameterFailure(s) => .BadParameter(s.clone()),
+        .QueryExecutionFailure(s) => refused(s),
+        .QueryResponseFailure(s) => .BadAnswer(s.clone()),
+        .ResourceLost(s) => .Lost(s.clone()),
+        .Other(s) => .Other(s.clone()),
+    }
+}
+
+/// Milliseconds since 1970. A date that does not exist counts on into the next month.
+fn millis_of(t: Timestamp) -> i64 {
+    let first = std.time.date(t.date.year, std.time.Month(t.date.month), std.time.Day(1)) catch { _ => return 0 }
+    let days = std.time.days_from_civil(first) + t.date.day.to_i64() - 1
+    days * 86400000 + (nanos_of(t.time) / 1000000).to_i64()
+}
+
+fn nanos_of(t: Time) -> u64 {
+    (t.hour.to_u64() * 3600 + t.minute.to_u64() * 60 + t.second.to_u64()) * 1000000000 + t.nano.to_u64()
+}
+
+fn check_ignite(v: IgniteValue) fails { Problem } {
+    let d = match v { .Date(d) => d, .Timestamp(t) => t.date, _ => return }
+    // Milliseconds in 64 bits go further than this, and so does no calendar.
+    if d.year < -200000000 || d.year > 200000000 { fail Problem.BadParameter("the year ${d.year} is too far away") }
+    if d.month < 1 || d.month > 12 || d.day < 1 || d.day > 31 { fail Problem.BadParameter("there is no day ${d.text()}") }
+}
+
+fn to_ignite_all(values: [IgniteValue]) -> Vec<golem.rdbms.ignite2.DbValue> fails { Problem } {
+    let out: Vec<golem.rdbms.ignite2.DbValue> = []
+    for v in values {
+        check_ignite(v)?
+        out.push(to_ignite(v))
+    }
+    out
+}
+
+fn to_ignite(v: IgniteValue) -> golem.rdbms.ignite2.DbValue {
+    match v {
+        .Null => .DbNull,
+        .Bool(b) => .DbBoolean(b),
+        .Byte(n) => .DbByte(n),
+        .Short(n) => .DbShort(n),
+        .Int(n) => .DbInt(n),
+        .Long(n) => .DbLong(n),
+        .Float(x) => .DbFloat(x),
+        .Double(x) => .DbDouble(x),
+        .Char(c) => .DbChar(c),
+        .Text(s) => .DbString(s.clone()),
+        .Uuid(u) => .DbUuid((u.hi, u.lo)),
+        // Noon is on the same day in the time zone of the server.
+        .Date(d) => .DbDate(millis_of(Timestamp { date: d, time: Time { hour: 12, minute: 0, second: 0 } })),
+        .Timestamp(t) => .DbTimestamp((millis_of(t), (t.time.nano % 1000000).to_i32())),
+        .Time(t) => .DbTime(nanos_of(t).to_i64()),
+        .Decimal(s) => .DbDecimal(s.clone()),
+        .Bytes(b) => .DbByteArray(b.clone()),
+    }
+}
+
+fn of_ignite(v: golem.rdbms.ignite2.DbValue) -> IgniteValue {
+    match v {
+        .DbNull => .Null,
+        .DbBoolean(b) => .Bool(b),
+        .DbByte(n) => .Byte(n),
+        .DbShort(n) => .Short(n),
+        .DbInt(n) => .Int(n),
+        .DbLong(n) => .Long(n),
+        .DbFloat(x) => .Float(x),
+        .DbDouble(x) => .Double(x),
+        .DbChar(c) => .Char(c),
+        .DbString(s) => .Text(s.clone()),
+        .DbUuid((hi, lo)) => .Uuid(std.Uuid { hi, lo }),
+        .DbDate(ms) => .Date(Timestamp.of_millis(ms, 0).date),
+        .DbTimestamp((ms, nanos)) => .Timestamp(Timestamp.of_millis(ms, nanos.to_u32())),
+        // The server may add or subtract hours, which leads into another day.
+        .DbTime(ns) => .Time(Timestamp.of_millis(floor_div(ns, 1000000), 0).time),
+        .DbDecimal(s) => .Decimal(plain_number(s)),
+        .DbByteArray(b) => .Bytes(b.clone()),
+    }
+}

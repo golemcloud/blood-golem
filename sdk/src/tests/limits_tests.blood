@@ -1,0 +1,356 @@
+/// Limits on values: refined types, the options of `@golem.Schema(..)`, and the
+/// types that only Golem knows.
+namespace golem.tests;
+
+// ---- the rules of refined types
+
+/// One comparison of a rule, as text and as a function.
+struct Clause { left: bool, op: u64, n: i64 }
+
+const OPS: [str; 6] = ["<=", ">=", "==", "<", ">", "!="]
+
+fn Clause.text(c: Clause) -> str {
+    if c.left { "self ${OPS[c.op]} ${c.n}" } else { "${c.n} ${OPS[c.op]} self" }
+}
+
+fn Clause.holds(c: Clause, v: i64) -> bool {
+    let (a, b) = if c.left { (v, c.n) } else { (c.n, v) }
+    match c.op { 0 => a <= b, 1 => a >= b, 2 => a == b, 3 => a < b, 4 => a > b, _ => a != b }
+}
+
+fn any_clauses(mut t: std.Tape, least: i64, most: i64) -> Vec<Clause> {
+    let out: Vec<Clause> = []
+    for _ in 0..t.uint_span(1, 3) {
+        out.push(Clause { left: t.bool(), op: t.pick(6), n: t.int_span(least, most) })
+    }
+    out
+}
+
+/// The limits that Golem gets for `rule`, tried on one value.
+fn golem_allows<T: golem.Schema>(rule: str, v: T) -> bool {
+    let g = golem.TypeGraph.new()
+    let root = golem.describe_with<T>(mut g, rule, golem.SchemaOptions.new())
+    let graph = g.finish(root)
+    let tree = golem.to_tree(v)
+    defer forget(move tree)
+    conforms(graph, graph.root, tree, tree.root)
+}
+
+/// Every value of the type is tried. Golem must never refuse a value that keeps
+/// the rule, and must refuse all others when the rule is only about a range.
+test "the limits in Golem follow the rule of a refined type" {
+    verify.property(seed: 60, trials: 150) { mut t =>
+        let small = t.bool()
+        // Numbers beyond the type also have to work.
+        let clauses = any_clauses(mut t, if small { -140 } else { 0 }, if small { 140 } else { 270 })
+        let rule = std.text.join([c.text() for c in clauses], " && ")
+
+        let holes = false
+        for c in clauses { if c.op == 5 { holes = true } }
+        let (first, last) = if small { (-128i64, 127i64) } else { (0i64, 255i64) }
+        let kept = 0u64
+        for v in first..last + 1 {
+            let ok = true
+            for c in clauses { if !c.holds(v) { ok = false } }
+            if ok { kept = kept + 1 }
+        }
+
+        for v in first..last + 1 {
+            let ok = true
+            for c in clauses { if !c.holds(v) { ok = false } }
+            let allowed = if small { golem_allows(rule, v.to_i8()) } else { golem_allows(rule, v.to_u8()) }
+            if ok && !allowed { return false }
+            // An impossible rule has no limits that Golem would accept.
+            if !ok && allowed && !holes && kept > 0 { return false }
+        }
+        true
+    }
+}
+
+test "rules that Golem cannot express limit nothing there" {
+    assert golem_allows("self <= 3 || self >= 9", 5u8)
+    assert golem_allows("!(self <= 3)", 1u8)
+    assert golem_allows("small(self) && self <= 3", 5u8)
+    assert golem_allows("self % 2 == 0", 3u8)
+}
+
+test "numbers in rules can have types, separators and other bases" {
+    assert golem_allows("self <= 1_000u16", 1000u16) && !golem_allows("self <= 1_000u16", 1001u16)
+    assert golem_allows("self < 0x10", 15u32) && !golem_allows("self < 0x10", 16u32)
+    assert golem_allows("self >= 0.5", 0.5f64) && !golem_allows("self >= 0.5", 0.25f64)
+    assert golem_allows("self > -1.5f32", -1.0f32) && !golem_allows("self > -1.5f32", -2.0f32)
+    // 0.1 is no `f32`, and Golem would refuse the type.
+    assert golem_allows("self <= 0.1", 5.0f32)
+}
+
+// ---- fields with limits
+
+/// A percentage.
+pub type Percent = u8 where self <= 100;
+
+/// An even number. Golem cannot check this rule, but the agent does.
+pub type Even = i32 where self % 2 == 0;
+
+@derive(Copy, std.BitFlags, golem.Schema, std.Draw, Eq, Show)
+pub enum Access { Read, Write, Admin }
+
+@derive(golem.Schema, Eq, Show)
+pub struct Parcel {
+    /// How much is taken off.
+    @golem.Schema(unit: "%", aliases: "rebate, cut", examples: "5\n10") pub discount: Percent,
+    pub pieces: Even,
+    @golem.Schema(name: "country-code", min_length: 2, max_length: 3, regex: "^[A-Z]+$") pub country: str,
+    @golem.Schema(max_length: 5) pub note: Option<str>,
+    @golem.Schema(length: 3) pub size: Vec<u32>,
+    @golem.Schema(length: 2) pub spare: Option<Vec<bool>>,
+    @golem.Schema(languages: "en, de") pub title: golem.Text,
+    @golem.Schema(mime_types: "image/png", max_length: 64) pub label: golem.Binary,
+    @golem.Schema(unit: "kg", units: "kg, g", min: "0 kg", max: "30.5 kg") pub weight: golem.Quantity,
+    @golem.Schema(direction: "output", kind: "file", extensions: "pdf, txt") pub receipt: golem.Path,
+    @golem.Schema(deprecated: "use `access`") pub initial: std.text.Char,
+    pub access: std.Flags8<Access>,
+}
+
+fn any_parcel(mut t: std.Tape) -> Parcel {
+    Parcel {
+        discount: Percent(t.uint_span(0, 100).to_u8()),
+        pieces: Even(t.int_span(-500, 500).to_i32() * 2),
+        country: ["DE", "HUN", "CH"][t.pick(3)].clone(),
+        note: if t.bool() { .Some(t.utf8(5)) } else { .None },
+        size: [t.draw<u32>(), t.draw<u32>(), t.draw<u32>()],
+        spare: if t.bool() { .Some([t.bool(), t.bool()]) } else { .None },
+        title: golem.Text { text: t.utf8(20), language: if t.bool() { .Some("de") } else { .None } },
+        label: golem.Binary {
+            bytes: t.bytes(64),
+            mime_type: if t.bool() { .Some("image/png") } else { .None },
+        },
+        weight: golem.Quantity {
+            mantissa: t.int_span(0, 305), scale: 1, unit: if t.bool() { "kg" } else { "g" },
+        },
+        receipt: golem.Path { path: ["/tmp/a.pdf", "b.txt", "plain"][t.pick(3)].clone() },
+        initial: std.text.decode_char(["ä", "z", "🙂"][t.pick(3)], 0).c,
+        access: std.Flags8.from_bits_truncate<Access>(t.pick(8).to_u8()),
+    }
+}
+
+test "fields with limits survive and match their description" {
+    verify.property(seed: 61, trials: 500) { mut t => survives(any_parcel(mut t)) }
+}
+
+/// A value that Golem let through, or that another agent sent.
+fn refusal<From: golem.Schema, To: golem.Schema>(v: From) -> str {
+    let tree = golem.to_tree(v)
+    defer forget(move tree)
+    try { let _ = golem.from_tree<To>(tree)?; "accepted" } catch { golem.BadValue { reason } => reason }
+}
+
+@derive(golem.Schema) pub struct Raw { pub discount: u8, pub pieces: i32 }
+@derive(golem.Schema) pub struct Refined { pub discount: Percent, pub pieces: Even }
+
+test "decoding a refined type checks its rule" {
+    verify.property(seed: 62, trials: 600) { mut t =>
+        let raw = Raw { discount: t.draw<u8>(), pieces: t.int_span(-9, 9).to_i32() }
+        let ok = raw.discount <= 100 && raw.pieces % 2 == 0
+        (refusal<Raw, Refined>(raw) == "accepted") == ok
+    }
+    assert refusal<Raw, Refined>(Raw { discount: 101, pieces: 0 }) == "expected Percent (self <= 100)"
+}
+
+// ---- refined types with a schema of their own
+
+/// A part of a hundred.
+pub type Share = u8 where self <= 100;
+
+/// Refines a refined type.
+pub type SmallShare = Share where self >= 5;
+
+impl golem.Schema for Share {
+    fn type_id() -> str { "tests.Share" }
+
+    fn describe(mut g: golem.TypeGraph) -> i32 {
+        golem.describe_with<u8>(mut g, "self <= 100", golem.SchemaOptions { unit: "%" })
+    }
+
+    fn encode(v: Share, mut t: golem.core.types.SchemaValueTree) -> i32 { golem.Schema.encode<u8>(v, mut t) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Share fails { golem.BadValue } {
+        let x = golem.Schema.decode<u8>(t, at)?
+        if x <= 100 { Share(x) } else { fail golem.expected("a Share") }
+    }
+
+    fn forget(move v: Share) {}
+}
+
+impl golem.Schema for SmallShare {
+    fn type_id() -> str { "tests.SmallShare" }
+
+    fn describe(mut g: golem.TypeGraph) -> i32 {
+        golem.describe_with<Share>(mut g, "self >= 5", golem.SchemaOptions.new())
+    }
+
+    fn encode(v: SmallShare, mut t: golem.core.types.SchemaValueTree) -> i32 { golem.Schema.encode<Share>(v, mut t) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> SmallShare fails { golem.BadValue } {
+        let x = golem.Schema.decode<Share>(t, at)?
+        if x >= 5 { SmallShare(x) } else { fail golem.expected("a SmallShare") }
+    }
+
+    fn forget(move v: SmallShare) {}
+}
+
+@derive(golem.Schema)
+pub struct Split { pub one: Share, pub rest: Vec<Share>, pub least: Option<SmallShare> }
+
+/// Its field is refined twice, without a schema for the outer type.
+@derive(golem.Schema) pub struct Deep { @golem.Schema(aliases: "x") pub one: SmallShare }
+
+fn numbers(s: Split) -> Vec<u8> {
+    let out: Vec<u8> = [s.one, s.rest.len().to_u8()]
+    for x in s.rest { let n: u8 = x; out.push(n) }
+    if s.least is .Some(x) { let share: Share = x; let n: u8 = share; out.push(n) }
+    out
+}
+
+test "refined types work inside of other types and alone" {
+    verify.property(seed: 63, trials: 400) { mut t =>
+        let share = Share(t.uint_span(0, 100).to_u8())
+        let small = SmallShare(Share(t.uint_span(5, 100).to_u8()))
+        let split = Split {
+            one: share,
+            rest: [Share(t.uint_span(0, 100).to_u8()) for _ in 0..t.pick(4)],
+            least: if t.bool() { .Some(small) } else { .None },
+        }
+        let back = round_trip(split) catch { _ => return false }
+        let alone = round_trip(share) catch { _ => return false }
+        fits(split) && fits(share) && fits(Deep { one: small })
+            && numbers(back) == numbers(split) && alone == share
+    }
+
+    // Each level checks its own part of the rule.
+    verify.property(seed: 64, trials: 400) { mut t =>
+        let n = t.draw<u8>()
+        (refusal<Vec<u8>, Vec<Share>>([n]) == "accepted") == (n <= 100)
+            && (refusal<u8, SmallShare>(n) == "accepted") == (n >= 5 && n <= 100)
+    }
+}
+
+test "a refined type of a refined type has both limits" {
+    let g = golem.graph_of<SmallShare>()
+    let .U8Type(.Some(r)) = g.type_nodes[g.root.to_u64()].body else { assert false; return }
+    assert r.min is .Some(.Unsigned(5)) && r.max is .Some(.Unsigned(100)) && (r.unit.clone() ?? "") == "%"
+    assert golem.check_schema<Split>() == []
+}
+
+@derive(golem.Schema) pub struct Loose { pub size: Vec<u32> }
+@derive(golem.Schema) pub struct Strict { @golem.Schema(length: 3) pub size: Vec<u32> }
+
+test "a list of a fixed length has that length" {
+    for n in 0..6 {
+        let loose = Loose { size: [i.to_u32() for i in 0..n] }
+        assert (refusal<Loose, Strict>(loose) == "accepted") == (n == 3)
+    }
+}
+
+// ---- what the options become
+
+test "options become the documentation of a field" {
+    let g = golem.graph_of<Parcel>()
+    let .RecordType(fields) = g.type_nodes[g.defs[0].body.to_u64()].body else { assert false; return }
+
+    let m = fields[0].metadata
+    assert (m.doc.clone() ?? "") == "How much is taken off."
+    assert m.aliases == ["rebate", "cut"] && m.examples == ["5", "10"]
+    let .U8Type(.Some(r)) = g.type_nodes[fields[0].body.to_u64()].body else { assert false; return }
+    assert (r.unit.clone() ?? "") == "%" && r.min.is_none() && r.max is .Some(.Unsigned(100))
+
+    assert fields[2].name == "country-code"
+    let .TextType(r) = g.type_nodes[fields[2].body.to_u64()].body else { assert false; return }
+    assert (r.regex.clone() ?? "") == "^[A-Z]+$" && (r.min_length ?? 0) == 2
+
+    let .PathType(r) = g.type_nodes[fields[9].body.to_u64()].body else { assert false; return }
+    assert r.direction is .Output && r.kind is .File
+
+    assert (fields[10].metadata.deprecated.clone() ?? "") == "use `access`"
+    let .FlagsType(names) = g.type_nodes[fields[11].body.to_u64()].body else { assert false; return }
+    assert names == ["Read", "Write", "Admin"]
+}
+
+// ---- unions
+
+/// Comes from outside, without the name of its case.
+@derive(golem.Schema, Eq, Show)
+@golem.Schema(union: true, role: "source")
+pub enum Source {
+    @golem.Schema(prefix: "ssh://") Ssh(str),
+    @golem.Schema(name: "archive", regex: "[.](zip|tar)$") Archive(str),
+    @golem.Schema(field: "kind", equals: "mirror") Mirror { kind: str, of: Vec<Source> },
+}
+
+fn any_source(mut t: std.Tape, depth: u64) -> Source {
+    match t.pick(if depth == 0 { 2 } else { 3 }) {
+        0 => .Ssh("ssh://${t.ascii(5)}"),
+        1 => .Archive("${t.ascii(5)}.zip"),
+        _ => .Mirror { kind: "mirror", of: [any_source(mut t, depth - 1) for _ in 0..t.pick(3)] },
+    }
+}
+
+test "unions survive and carry the name of their case" {
+    verify.property(seed: 63, trials: 300) { mut t => survives(any_source(mut t, 3)) }
+
+    let g = golem.graph_of<Source>()
+    let named = g.type_nodes[g.defs[0].body.to_u64()]
+    assert named.metadata.role is .Some(.Other(r)) && r == "source"
+    let .UnionType(u) = named.body else { assert false; return }
+    assert [b.tag.clone() for b in u.branches] == ["Ssh", "archive", "Mirror"]
+    assert u.branches[0].discriminator is .Prefix(p) && p == "ssh://"
+    assert u.branches[2].discriminator is .FieldEquals(f) && f.field_name == "kind"
+}
+
+// ---- content
+
+@derive(golem.Schema, Eq, Show)
+pub enum Piece { Words(golem.Text), Picture(golem.BinarySource), Quote(golem.TextSource) }
+
+test "mixed content survives" {
+    verify.property(seed: 64, trials: 300) { mut t =>
+        let items: Vec<Piece> = []
+        for _ in 0..t.pick(5) {
+            items.push(match t.pick(5) {
+                0 => .Words(golem.Text.of(t.utf8(9))),
+                1 => .Picture(.Url("https://example.com/a.png")),
+                2 => .Picture(.Inline(golem.Binary { bytes: t.bytes(9) })),
+                3 => .Quote(.Url("https://example.com/a.txt")),
+                _ => .Quote(.Inline(golem.Text.of(t.utf8(9)))),
+            })
+        }
+        survives(golem.Multimodal<Piece> { items })
+    }
+
+    let g = golem.graph_of<golem.Multimodal<Piece>>()
+    assert g.type_nodes[g.root.to_u64()].metadata.role is .Some(.Multimodal)
+}
+
+// ---- quantities
+
+test "a quantity reads back from its text" {
+    verify.property(seed: 65, trials: 2000) { mut t =>
+        let q = golem.Quantity {
+            mantissa: if t.bool() { t.draw<i64>() } else { t.int_span(-120, 120) },
+            scale: t.uint_span(0, 25).to_i32(),
+            unit: ["kg", "m/s", "%"][t.pick(3)].clone(),
+        }
+        let back = golem.Quantity.parse(q.text()) catch { _ => return false }
+        back == q
+    }
+
+    assert golem.Quantity.parse("1.5kg")? == golem.Quantity { mantissa: 15, scale: 1, unit: "kg" }
+    assert golem.Quantity { mantissa: -5, scale: 2, unit: "m" }.text() == "-0.05 m"
+    assert golem.Quantity { mantissa: 12, scale: -2, unit: "B" }.text() == "1200 B"
+}
+
+test "other texts are no quantity" {
+    for text in ["", "5", "kg", "1. kg", "1.2.3 kg", "- kg", "--1 kg", "99999999999999999999 kg"] {
+        let ok = try { let _ = golem.Quantity.parse(text)?; true } catch { golem.BadValue { .. } => false }
+        assert !ok
+    }
+}

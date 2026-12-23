@@ -1,0 +1,54 @@
+manifestVersion: 1.6.0
+app: blood-databases
+environments:
+  local:
+    server: local
+components:
+  blood:databases:
+    dir: .
+    build:
+      - command: ../../sdk/build-component.sh . golem-temp/databases.wasm
+        sources: [src, ../../sdk/src, ../../sdk/bindings, ../../sdk-sql/src]
+        targets: [golem-temp/databases.wasm]
+    componentWasm: golem-temp/databases.wasm
+agents:
+  Shop:
+    env:
+      SHOP_DATABASE: postgres://blood@127.0.0.1:15432/postgres
+    # Golem reads each statement to see which tables it touches. It cannot read
+    # savepoints and functions such as `count`, which need the last right.
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : *"
+          - "rdbms(?env) @ ?agent : * : postgres.*.*"
+          - "rdbms(?env) @ ?agent : unanalyzed : database(postgres)"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  PostgresProbe:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "rdbms(?env) @ ?agent : * : *.*.*"
+          - "rdbms(?env) @ ?agent : unanalyzed : database(postgres)"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  MysqlProbe:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "rdbms(?env) @ ?agent : * : *.*.*"
+          - "rdbms(?env) @ ?agent : unanalyzed : database(golem_test)"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  IgniteProbe:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "rdbms(?env) @ ?agent : * : *.*.*"
+          - "rdbms(?env) @ ?agent : unanalyzed : database(default)"
+        negative: []
+      upperBound: {positive: [], negative: []}

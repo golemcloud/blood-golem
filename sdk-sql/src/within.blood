@@ -1,0 +1,169 @@
+/// Code that asks for `sql.Db`, inside of a transaction.
+namespace golem.sql;
+
+/// The names of savepoints start here, so that nobody takes one for a transaction.
+const SAVEPOINT: u64 = 9223372036854775808
+
+struct Inner {
+    /// The savepoints that are open, the innermost one last.
+    live: Vec<Point>,
+    next: u64,
+    /// The database may not be where the caller believes that it is.
+    broken: bool,
+}
+
+/// A savepoint: `sp_<seq>` in the database.
+struct Point {
+    /// Whether another `Within` inside of this one has made it.
+    nested: bool,
+    /// What its owner calls it.
+    name: u64,
+    seq: u64,
+}
+
+/// Runs everything in the transaction `id`:
+///
+/// ```
+/// sql.tx { mut tx => pay_within(tx.id(), order)? }?
+///
+/// fn pay_within(tx: u64, order: Order) needs { sql.Db } fails { sql.Error } {
+///     provide { golem.sql.Within(tx) } { pay(order)? }
+/// }
+/// ```
+///
+/// Blood cannot compile the `provide` directly inside of the closure.
+///
+/// This is `sql.InTx`, which Blood cannot compile for a wasm module without
+/// WASI. A transaction in the inner code becomes a savepoint, which only
+/// Postgres offers here. When a savepoint cannot be undone, everything after it
+/// fails with `sql.Error.Transaction`, and the whole transaction is rolled back.
+///
+/// Several of them can be inside of each other for the same transaction. The outer
+/// ones then give the savepoints their numbers, and hear of a broken transaction.
+///
+/// Unlike `sql.InTx`, this does not look for savepoints that the inner code
+/// makes with SQL of its own. Do not name them `sp_1`, `sp_2` and so on.
+pub layer Within(id: u64): sql.Db needs { sql.Db } {
+    let at: u64 = new_inner()
+    defer leave(id, at)
+
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+
+    fn run(
+        scope: sql.TxScope,
+        kind: sql.BatchKind,
+        text: str,
+        params: [sql.Val],
+        statement: u64,
+    ) -> sql.BatchOut fails { sql.Error } {
+        check_scope(id, at, scope)?
+        sql.Db.run(.In(id), kind, text, params, statement)?
+    }
+
+    /// A script has a transaction of its own.
+    fn exec_script(_text: str) fails { sql.Error } { fail sql.Error.Usage }
+
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
+        let name = (id | SAVEPOINT) + next_seq(at)?
+        save(id, at, false, name)?
+        name
+    }
+    fn commit(point: u64) fails { sql.Error } { release(id, at, false, point)? }
+
+    fn rollback(point: u64) fails { sql.Error } {
+        // This is how a `Within` inside of this one says that it is broken. Anybody
+        // else has to hear that only the owner of the transaction can end it.
+        if point == id { set_broken(at); fail sql.Error.Transaction }
+        undo(id, at, false, point)?
+        release(id, at, false, point) catch { e => { set_broken(at); fail e } }
+    }
+
+    /// The savepoints of a `Within` inside of this one.
+    fn run_savepoint(tx: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        if seq == 0 { fail sql.Error.Usage }
+        check_scope(id, at, .In(tx))?
+        match op {
+            .Save => save(id, at, true, seq)?,
+            .Release => release(id, at, true, seq)?,
+            .Rollback => undo(id, at, true, seq)?,
+        }
+    }
+}
+
+fn new_inner() -> u64 { std.hot.box_new<Inner>(Inner { live: [], next: 1, broken: false }) }
+
+fn is_broken(at: u64) -> bool { std.hot.with_box_mut<Inner, bool>(at, |mut s: Inner| -> bool { s.broken }) }
+fn set_broken(at: u64) { std.hot.with_box_mut<Inner, ()>(at, |mut s: Inner| -> () { s.broken = true }) }
+
+fn leave(id: u64, at: u64) needs { sql.Db } {
+    let s = std.hot.box_into_inner<Inner>(at)
+    // The first problem has reached the caller already.
+    if s.broken { let _ = try sql.Db.rollback(id) }
+}
+
+/// Only the transaction and the innermost savepoint of this layer can be meant. Layers
+/// inside of this one may have savepoints of their own above it.
+fn check_scope(id: u64, at: u64, scope: sql.TxScope) fails { sql.Error } {
+    if is_broken(at) { fail sql.Error.Transaction }
+    match scope {
+        .Auto => (),
+        .In(wanted) => if wanted != id && innermost(at) != .Some(wanted) { fail sql.Error.Transaction },
+    }
+}
+
+/// What the innermost savepoint of this layer itself is called.
+fn innermost(at: u64) -> Option<u64> {
+    std.hot.with_box_mut<Inner, Option<u64>>(at, |mut s: Inner| -> Option<u64> {
+        let name: Option<u64> = .None
+        for p in s.live { if !p.nested { name = .Some(p.name) } }
+        name
+    })
+}
+
+/// The number that the next savepoint gets.
+fn next_seq(at: u64) -> u64 fails { sql.Error } {
+    if is_broken(at) { fail sql.Error.Transaction }
+    std.hot.with_box_mut<Inner, u64>(at, |mut s: Inner| -> u64 { s.next })
+}
+
+/// The number of the innermost savepoint, if it is the one called `name`.
+fn top(at: u64, nested: bool, name: u64) -> u64 fails { sql.Error } {
+    let found = std.hot.with_box_mut<Inner, Option<u64>>(at, |mut s: Inner| -> Option<u64> {
+        if s.live.is_empty() { return .None }
+        let last = s.live[s.live.len() - 1]
+        if last.nested == nested && last.name == name { .Some(last.seq) } else { .None }
+    })
+    match found { .Some(seq) => seq, .None => fail sql.Error.Transaction }
+}
+
+fn save(id: u64, at: u64, nested: bool, name: u64) needs { sql.Db } fails { sql.Error } {
+    let seq = next_seq(at)?
+    std.hot.with_box_mut<Inner, ()>(at, |mut s: Inner| -> () { s.next = seq + 1 })
+    sql.Db.run_savepoint(id, .Save, seq)?
+    std.hot.with_box_mut<Inner, ()>(at, |mut s: Inner| -> () { s.live.push(Point { nested, name, seq }) })
+}
+
+fn release(id: u64, at: u64, nested: bool, name: u64) needs { sql.Db } fails { sql.Error } {
+    if is_broken(at) { fail sql.Error.Transaction }
+    let seq = top(at, nested, name)?
+    sql.Db.run_savepoint(id, .Release, seq)?
+    std.hot.with_box_mut<Inner, ()>(at, |mut s: Inner| -> () { s.live.truncate(s.live.len() - 1) })
+}
+
+/// Goes back to a savepoint, which stays.
+fn undo(id: u64, at: u64, nested: bool, name: u64) needs { sql.Db } fails { sql.Error } {
+    if is_broken(at) { fail sql.Error.Transaction }
+    let seq = top(at, nested, name) catch { e => {
+        // An outer savepoint would take the inner ones with it.
+        if is_live(at, nested, name) { set_broken(at) }
+        fail e
+    } }
+    sql.Db.run_savepoint(id, .Rollback, seq) catch { e => { set_broken(at); fail e } }
+}
+
+fn is_live(at: u64, nested: bool, name: u64) -> bool {
+    std.hot.with_box_mut<Inner, bool>(at, |mut s: Inner| -> bool {
+        for p in s.live { if p.nested == nested && p.name == name { return true } }
+        false
+    })
+}

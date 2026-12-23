@@ -1,0 +1,170 @@
+/// The files of an agent must behave like files on Linux. `check.sh` runs the
+/// same operations on both and compares the lines.
+namespace checks;
+
+const TOP: str = "/tmp/checks"
+
+/// Few names, so that operations often meet the same file.
+fn some_path(mut dice: Dice) -> str {
+    match dice.roll(8) {
+        0 => "/tmp/checks/a",
+        1 => "/tmp/checks/b",
+        2 => "/tmp/checks/./dir",
+        3 => "/tmp/checks/dir/a",
+        4 => "/tmp/checks/dir/deep",
+        5 => "/tmp/checks/b/a",
+        6 => "/tmp/checks/dir/../b",
+        _ => "/tmp/checks/dir//deep/../deep/a",
+    }
+}
+
+/// Where a symbolic link leads: also to nothing, or to itself.
+fn some_target(mut dice: Dice) -> str {
+    match dice.roll(4) {
+        0 => "a",
+        1 => "dir",
+        2 => "../checks/b",
+        _ => "deep/a",
+    }
+}
+
+fn some_bytes(mut dice: Dice) -> Vec<u8> {
+    // Longer than the pieces in which the layer reads and writes, now and then.
+    let n = if dice.roll(12) == 0 { 65530 + dice.roll(20) } else { dice.roll(20) }
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(dice.roll(256).to_u8()) }
+    out
+}
+
+/// A short text that tells byte strings apart.
+@overflow(wrap)
+fn digest(bytes: [u8]) -> str {
+    let h = 14695981039346656037u64
+    for b in bytes { h = (h ^ b.to_u64()) * 1099511628211 }
+    "${bytes.len()} bytes, ${h}"
+}
+
+/// Writes in two parts to an open file, moves around in it, and reads it back.
+fn use_open_file(path: str, mut dice: Dice) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let how: std.sys.OpenHow = match dice.roll(6) {
+        0 => .ReadWriteCreate,
+        1 => .ReadWriteCreateTrunc,
+        2 => .ReadWriteCreateNew,
+        3 => .ReadWrite,
+        4 => .Read,
+        _ => .Append,
+    }
+    let one = some_bytes(mut dice)
+    let two = some_bytes(mut dice)
+    let at = dice.roll(30)
+    let cut = dice.roll(40)
+
+    // Golem does not create a file through a link to nothing.
+    let link = std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind == .Symlink
+    if link && !std.sys.Fs.exists(std.sys.Fs.resolve(path)?)? { return "a link to nothing" }
+
+    let file = std.sys.Fs.open(path, how)?
+    defer std.sys.Fs.close_quiet(move file)
+
+    // Both refuse to write in the middle, and to go beyond the longest file.
+    let refused = [
+        try { let _ = std.sys.Fs.write_at(file, std.sys.MAX_FILE_LEN, [1, 2])?; "written" } catch { e => e.kind.message() },
+        try { std.sys.Fs.truncate(file, std.sys.MAX_FILE_LEN + 1)?; "cut" } catch { e => e.kind.message() },
+    ]
+    if how == .Read {
+        let start = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(file, at, 25, mut start)?
+        return "${std.text.join(refused.to_vec(), ", ")}, read ${n}: ${digest(start.view_of())}"
+    }
+
+    std.sys.Fs.write_all(file, one.view_of())?
+    std.sys.Fs.write_all(file, two.view_of())?
+    let size = std.sys.Fs.size(file)?
+    if how == .Append {
+        let _ = std.sys.Fs.write_at(file, at, one.view_of())?
+        return "appended, now ${size}"
+    }
+
+    let part = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(file, at, 25, mut part)?
+    let _ = std.sys.Fs.write_at(file, at, one.view_of())?
+    std.sys.Fs.truncate(file, cut)?
+    "size ${size}, read ${n}: ${digest(part.view_of())}, then ${std.sys.Fs.size(file)?}"
+}
+
+/// Does one random operation and describes what happened.
+fn step(mut dice: Dice) -> str needs { std.sys.Fs } {
+    let what = dice.roll(17)
+    let path = some_path(mut dice)
+    let other = some_path(mut dice)
+    let bytes = some_bytes(mut dice)
+
+    let name = match what {
+        0 | 1 => "write",
+        2 => "read",
+        3 => "exists",
+        4 => "list",
+        5 => "stat",
+        6 => "remove",
+        7 => "remove_tree",
+        8 => "rename",
+        9 => "create_dir",
+        10 => "make_dir_all",
+        11 => "copy",
+        12 => "resolve",
+        13 => "symlink",
+        14 => "read_link",
+        _ => "open",
+    }
+    let result = try {
+        match what {
+            0 | 1 => { std.sys.Fs.write(path, bytes)?; "done" },
+            2 => digest(std.sys.Fs.read(path)?.view_of()),
+            3 => "${std.sys.Fs.exists(path)?}",
+            4 => {
+                let names: Vec<str> = []
+                for e in std.sys.Fs.list(path)? { names.push("${e.name}:${std.text.show(e.kind)}") }
+                names.sort()
+                std.text.join(names, " ")
+            },
+            5 => {
+                let s = std.sys.Fs.stat(path)?
+                if s.kind == .File { "file ${s.len}" } else { std.text.show(s.kind) }
+            },
+            6 => { std.sys.Fs.remove(path)?; "done" },
+            7 => { std.sys.Fs.remove_tree(path)?; "done" },
+            8 => { std.sys.Fs.rename(path, other)?; "done" },
+            9 => { std.sys.Fs.create_dir(path)?; "done" },
+            10 => { std.sys.Fs.make_dir_all(path)?; "done" },
+            11 => "${std.sys.Fs.copy_file(path, other)?}",
+            12 => std.sys.Fs.resolve(path)?,
+            13 => { std.sys.Fs.symlink(some_target(mut dice), path)?; "done" },
+            14 => std.sys.Fs.read_link(path)?,
+            _ => use_open_file(path, mut dice)?,
+        }
+    } catch {
+        // A link that leads to itself can fail in two ways.
+        std.sys.IoError { kind, .. } => if kind == std.sys.io_of(std.os.ELOOP, "").kind {
+            "failed: Invalid argument"
+        } else {
+            "failed: ${kind.message()}"
+        },
+    }
+    "${name} ${path} ${other}: ${result}"
+}
+
+/// What each of the random operations did, one line for each.
+pub fn try_files(seed: u64, steps: u32) -> Vec<str> needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(TOP) catch { _ => () }
+    std.sys.Fs.make_dir_all(TOP) catch { _ => () }
+
+    let dice = Dice { state: seed }
+    let out: Vec<str> = []
+    for _ in 0..steps {
+        // Each step gets dice of its own. A step that fails early then leaves
+        // the later steps as they are.
+        let own = Dice { state: dice.roll(1000000007) }
+        out.push(step(mut own))
+    }
+    out
+}

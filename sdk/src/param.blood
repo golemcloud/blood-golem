@@ -1,0 +1,70 @@
+/// Options of the parameters of an agent. Each attribute sets one option, for
+/// one or more parameters by their names:
+///
+/// ```
+/// @golem.param.unit(weight: "kg")
+/// @golem.param.max(weight: "30 kg")
+/// @golem.param.regex(from: "^[A-Z]{3}$", to: "^[A-Z]{3}$")
+/// fn send(state: Office, weight: golem.Quantity, from: str, to: str) -> str
+/// ```
+///
+/// They mean the same as in `@golem.Schema(..)` on a field: see
+/// `golem.SchemaOptions`.
+namespace golem.param;
+
+/// The unit of a number or a `golem.Quantity`, which needs one.
+pub trait unit {}
+
+/// The units that a quantity may have, with commas between them.
+pub trait units {}
+
+/// The smallest quantity, such as `"0.5 kg"`.
+pub trait min {}
+
+/// The largest quantity.
+pub trait max {}
+
+/// The fewest characters of a text, or bytes of a `golem.Binary`.
+pub trait min_length {}
+
+/// The most characters of a text, or bytes of a `golem.Binary`.
+pub trait max_length {}
+
+/// What a text has to match.
+pub trait regex {}
+
+/// Languages of a text, such as `"en, de"`.
+pub trait languages {}
+
+/// Media types of a binary or a file.
+pub trait mime_types {}
+
+/// `input`, `output` or `inout`: whether a file is read or written.
+pub trait direction {}
+
+/// `file`, `directory` or `any`.
+pub trait kind {}
+
+/// File name extensions, such as `"csv, tsv"`.
+pub trait extensions {}
+
+/// Schemes of a URL, such as `"https"`.
+pub trait schemes {}
+
+/// Hosts of a URL.
+pub trait hosts {}
+
+/// The exact number of items in a list.
+pub trait length {}
+
+/// Other names of the parameter, with commas between them.
+pub trait aliases {}
+
+/// Example values in JSON, one on each line.
+pub trait examples {}
+
+/// What to use instead, when the parameter is deprecated.
+pub trait deprecated {}
+
+/// What the parameter is for, in a word that a tool understands.
+pub trait role {}

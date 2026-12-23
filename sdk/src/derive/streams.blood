@@ -1,0 +1,272 @@
+/// Endpoints of methods that take or return streams. Golem serves them with the
+/// protocol of Durable Streams: each stream gets a URL of its own.
+namespace golem;
+
+/// Settings for the streams of an endpoint. A method with streams needs only an
+/// endpoint such as `@golem.put_(path: "/loud")`. Golem then serves:
+///
+/// - `PUT <path>`: starts a call and tells its URL, `<path>/invocations/<call>`.
+///   `PUT` to such a URL starts the call with that name.
+///   All methods of an agent share these names.
+/// - `<path>/invocations/<call>/streams/<stream>`: `GET` reads and `POST` writes.
+///
+/// A call goes on until its streams have ended, and until then Golem does not start
+/// another call of the same agent. Use an agent, or a phantom, for each client.
+///
+/// The first URL is for `PUT` with any other verb, too. This attribute changes what is
+/// not right yet:
+///
+/// ```
+/// @golem.put_(path: "/loud")
+/// @golem.streams(names: "inbox=words, outbox=result", max_readers: 8)
+/// fn loud(mut cx: golem.Cx<S>, move words: golem.Stream<str>, mut answer: golem.Answer<golem.Stream<str>>) ..
+/// ```
+///
+/// - `names`: how the streams are called in URLs. The right side is a parameter, a
+///   field of the result, or `result` for the result itself.
+/// - `types`: media types for streams of single bytes, `"image/png=picture"`.
+/// - `write: false`: clients cannot write to the parameters.
+/// - `delete: false`: clients cannot give up a stream, and `delete_call: false`
+///   not the whole call.
+/// - `max_readers`: how many can wait at a stream, up to 16.
+/// - `max_writes`: how many requests a second can write to a stream.
+///
+/// Every stream has to be a parameter, the result, or a field of a result that has
+/// only streams, and its items cannot hold streams.
+pub trait streams {}
+
+/// A stream as Golem's URLs know it.
+struct StreamSlot { input: bool, name: str, bytes: bool }
+
+/// Words that these URLs need themselves.
+fn is_stream_word(name: str) -> bool { name == "invocations" || name == "streams" || name == "forks" }
+
+/// Refuses a name that cannot be a part of the URL.
+fn check_slot_name(of: str, name: str) fails { std.meta.Refused } {
+    if is_stream_word(name) || name.starts_with("__ds") {
+        fail golem.derive.refuse(of, "no stream can be called `${name}`")
+    }
+    let marks = std.bytes.of_str("-_.~")
+    let fits = !name.is_empty() && name.len() <= 64 && name != "." && name != ".."
+    for b in std.bytes.of_str(name) { if !std.text.is_ascii_alnum(b) && !marks.contains(b) { fits = false } }
+    if !fits { fail golem.derive.refuse(of, "`${name}` cannot be the name of a stream in a URL") }
+}
+
+/// Media types of bytes: neither text nor JSON.
+fn check_slot_type(of: str, value: str) fails { std.meta.Refused } {
+    let lower = std.text.lower(value)
+    if !is_mime(value) || lower.starts_with("text/") || lower == "application/json" || lower.ends_with("+json") {
+        fail golem.derive.refuse(of, "`${value}` has to be a media type of bytes, such as `image/png`")
+    }
+}
+
+/// `item` for a stream at `ty`.
+fn AgentPlan.slot(p: AgentPlan, of: str, input: bool, name: str, item: std.meta.Ty) -> StreamSlot fails { std.meta.Refused } {
+    if argument_of(p.s, item, "golem.Stream").is_some() {
+        fail golem.derive.refuse(of, "the items of `${name}` are streams, which an endpoint cannot serve")
+    }
+    for handle in ["golem.Stream", "golem.SecretHandle", "golem.Quota", "golem.Card"] {
+        if mentions(p.s, item, handle) {
+            fail golem.derive.refuse(of, "the items of `${name}` hold a `${handle}`, which has no JSON form for an endpoint")
+        }
+    }
+    let bytes = std.meta.ty_node(p.s, base_of(p.s, item)) is .Scalar { kind: .U8 }
+    StreamSlot { input, name: name.clone(), bytes }
+}
+
+/// Whether a value of this type can hold a stream. This looks into structs, but not
+/// deeper than `depth`, because types can hold themselves.
+fn AgentPlan.holds_stream(p: AgentPlan, ty: std.meta.Ty, depth: u32) -> bool {
+    if mentions(p.s, ty, "golem.Stream") { return true }
+    if depth == 0 { return false }
+
+    match std.meta.ty_node(p.s, ty) {
+        .Tuple { items } => { for x in items { if p.holds_stream(x, depth - 1) { return true } } },
+        .Slice { elem } => return p.holds_stream(elem, depth - 1),
+        .Named { def, args } => {
+            for x in args { if p.holds_stream(x, depth - 1) { return true } }
+            match std.meta.def_info(p.s, def).shape {
+                .Struct { fields, .. } => { for f in fields { if p.holds_stream(f.ty, depth - 1) { return true } } },
+                _ => (),
+            }
+        },
+        _ => (),
+    }
+    false
+}
+
+/// The streams of a method, for its endpoints. Without any, this is empty.
+fn AgentPlan.stream_slots(p: AgentPlan, m: AgentMethod) -> Vec<StreamSlot> fails { std.meta.Refused } {
+    let out: Vec<StreamSlot> = []
+    for q in m.params {
+        if argument_of(p.s, q.ty, "golem.Stream") is .Some(item) && !q.injected() {
+            check_slot_name(m.name, q.name)?
+            out.push(p.slot(m.name, true, q.name, item)?)
+        }
+    }
+
+    for q in m.params {
+        if !q.injected() && argument_of(p.s, q.ty, "golem.Stream").is_none() && p.holds_stream(q.ty, 6) {
+            fail golem.derive.refuse(m.name, "`${q.name}` holds a stream; at an endpoint, a stream is a parameter of its own")
+        }
+    }
+
+    let results: Vec<StreamSlot> = []
+    if argument_of(p.s, m.result, "golem.Stream") is .Some(item) {
+        results.push(p.slot(m.name, false, "$$result", item)?)
+    } else if std.meta.ty_node(p.s, m.result) is .Tuple { items } {
+        for x in items {
+            if argument_of(p.s, x, "golem.Stream").is_some() {
+                fail golem.derive.refuse(m.name, "the streams of an endpoint need names; return a struct")
+            }
+        }
+    } else if std.meta.ty_node(p.s, m.result) is .Named { def, .. } {
+        if std.meta.def_info(p.s, def).shape is .Struct { fields, .. } {
+            for f in fields {
+                if argument_of(p.s, f.ty, "golem.Stream") is .Some(item) {
+                    check_slot_name(m.name, f.name)?
+                    results.push(p.slot(m.name, false, f.name, item)?)
+                }
+            }
+            if !results.is_empty() && results.len() != fields.len() {
+                fail golem.derive.refuse(m.name, "an endpoint returns only streams, or no stream")
+            }
+        }
+    }
+    if results.is_empty() && p.holds_stream(m.result, 6) {
+        fail golem.derive.refuse(m.name, "an endpoint returns a stream, or a struct with nothing but streams")
+    }
+    if !results.is_empty() && !m.failures.is_empty() {
+        fail golem.derive.refuse(m.name, "an endpoint that returns a stream cannot fail; send failures as items")
+    }
+
+    for x in results {
+        for known in out {
+            if known.name == x.name { fail golem.derive.refuse(m.name, "two of its streams are called `${x.name}`") }
+        }
+        out.push(x.clone())
+    }
+    // Next to a stream that comes in, the plain result can be read at a URL, too. A
+    // method that returns nothing can still fail there.
+    let plain = !(std.meta.ty_node(p.s, m.result) is .Unit) || !m.failures.is_empty()
+    if !out.is_empty() && results.is_empty() && plain {
+        out.push(StreamSlot { input: false, name: "$$result", bytes: false })
+    }
+    out
+}
+
+/// Refuses a path that gets in the way of what Golem adds to it.
+fn AgentPlan.check_stream_path(p: AgentPlan, m: AgentMethod, path: str) fails { std.meta.Refused } {
+    let mount = read_route(std.meta.attr_str(p.options, "mount", "")?, "mount")?
+    let route = read_route(path, m.name)?
+    if !route.rest.is_empty() {
+        fail golem.derive.refuse(m.name, "{*${route.rest}} cannot be there, because the URLs of its streams go on after `${path}`")
+    }
+    for names in [mount.path, route.path] {
+        for name in names {
+            if is_stream_word(name) { fail golem.derive.refuse(m.name, "{${name}} is a word that the URLs of its streams need") }
+        }
+    }
+}
+
+/// The place in `slots` of what an attribute calls `name`.
+fn find_slot(slots: Vec<StreamSlot>, of: str, name: str) -> u64 fails { std.meta.Refused } {
+    for i in 0..slots.len() { if slots[i].name == name { return i } }
+    for i in 0..slots.len() { if name == "result" && slots[i].name == "$$result" { return i } }
+    fail golem.derive.refuse(of, "`@golem.streams` names `${name}`, which is not one of its streams")
+}
+
+/// `left=right, ..` as the right sides' slots with their left sides.
+fn slot_words(
+    slots: Vec<StreamSlot>,
+    of: str,
+    list: str,
+) -> Vec<Option<str>> fails { std.meta.Refused } {
+    let out: Vec<Option<str>> = []
+    for _ in slots { out.push(.None) }
+    for pair in list.split(",") {
+        if pair.trim().is_empty() { continue }
+        let kv = pair.split("=")
+        if kv.len() != 2 { fail golem.derive.refuse(of, "write `name=stream`, not `${pair.trim()}`") }
+
+        let at = find_slot(slots, of, kv[1].trim())?
+        if out[at].is_some() { fail golem.derive.refuse(of, "`@golem.streams` names `${kv[1].trim()}` twice") }
+        out[at] = .Some(kv[0].trim())
+    }
+    out
+}
+
+/// 0 for `false`, 1 for `true`, 2 when it is not there.
+fn maybe_flag(args: Vec<std.meta.AttrArg>, key: str) -> u32 fails { std.meta.Refused } {
+    if !std.meta.has_attr(args, key)? { return 2 }
+    if std.meta.attr_bool(args, key)? { 1 } else { 0 }
+}
+
+/// Checks the streams of the last method, and adds what `@golem.streams` says.
+fn AgentPlan.about_streams(
+    mut p: AgentPlan,
+    m: AgentMethod,
+    served: bool,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let route = attr_of(p.s, m.attrs, "streams")
+    if !served {
+        if route.is_some() { fail golem.derive.refuse(m.name, "`@golem.streams` needs an endpoint") }
+        return
+    }
+
+    let slots = p.stream_slots(m)?
+    if !slots.is_empty() {
+        let id = std.meta.attr_str(p.options, "phantom_id", "")?
+        if id == "?offset" || id == "?live" || id == "?cursor" {
+            fail golem.derive.refuse(m.name, "the URLs of its streams use `${id}`, which is the `phantom_id`")
+        }
+    }
+    let .Some(route) = route else { return }
+    let args = route.args
+    known_keys(args, "golem.streams", ["names", "types", "write", "delete", "delete_call", "max_readers", "max_writes"])?
+    if slots.is_empty() { fail golem.derive.refuse(m.name, "`@golem.streams`, but it takes and returns no stream") }
+
+    let names = slot_words(slots, m.name, std.meta.attr_str(args, "names", "")?)?
+    let types = slot_words(slots, m.name, std.meta.attr_str(args, "types", "")?)?
+    let public: Vec<str> = []
+    let inputs = false
+    for i in 0..slots.len() {
+        let slot = slots[i]
+        if slot.input { inputs = true }
+        if names[i] is .Some(name) { check_slot_name(m.name, name)? }
+        if types[i] is .Some(ty) {
+            if !slot.bytes { fail golem.derive.refuse(m.name, "`${slot.name}` is JSON; only a `golem.Stream<u8>` has another type") }
+            check_slot_type(m.name, ty)?
+        }
+
+        let shown = match names[i] { .Some(name) => name.clone(), .None => slot.name.clone() }
+        if public.contains(shown) { fail golem.derive.refuse(m.name, "two of its streams are called `${shown}`") }
+        public.push(shown)
+        if names[i].is_none() && types[i].is_none() { continue }
+
+        let info = p.info()
+        let input = p.flag(slot.input)
+        let name = p.str(slot.name)
+        let alias = p.str(match names[i] { .Some(name) => name.clone(), .None => "" })
+        let kind = p.str(match types[i] { .Some(ty) => ty.clone(), .None => "" })
+        steps.push(p.call("AgentInfo.stream_slot", [], [info, input, name, alias, kind])?)
+    }
+
+    let write = maybe_flag(args, "write")?
+    if write < 2 && !inputs { fail golem.derive.refuse(m.name, "`write`, but it takes no stream") }
+    let readers = std.meta.attr_int(args, "max_readers", 0)?
+    if std.meta.has_attr(args, "max_readers")? && (readers < 1 || readers > 16) {
+        fail golem.derive.refuse(m.name, "`max_readers` goes from 1 to 16")
+    }
+    let writes = std.meta.attr_int(args, "max_writes", 0)?
+    if std.meta.has_attr(args, "max_writes")? && (writes < 1 || writes > 4294967295 || write == 0) {
+        fail golem.derive.refuse(m.name, "`max_writes` has to be above 0, and does not go with `write: false`")
+    }
+
+    let info = p.info()
+    let numbers = [write, maybe_flag(args, "delete")?, maybe_flag(args, "delete_call")?, readers.to_u32(), writes.to_u32()]
+    let given: Vec<std.meta.CallArg> = [info]
+    for n in numbers { given.push(golem.derive.read(golem.derive.num32(mut p.b, n))) }
+    steps.push(p.call("AgentInfo.stream_rules", [], move given)?)
+}

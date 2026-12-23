@@ -1,0 +1,104 @@
+/// A plugin that tells a web server which methods the watched agents ran.
+namespace watcher;
+
+/// A method that has started.
+@derive(std.Json, Eq)
+pub struct Running { pub agent: str, pub method: str }
+
+/// What the processor remembers between two batches.
+@derive(std.Json)
+pub struct Seen {
+    pub batches: u64,
+    /// The method that an agent has started and not yet finished: its start can be
+    /// in one batch, and its end in the next one.
+    pub running: Vec<Running>,
+}
+
+/// One report to the server.
+@derive(std.Json)
+pub struct Report {
+    pub agent: str,
+    pub first: u64,
+    pub entries: u64,
+    pub batches: u64,
+    pub finished: Vec<str>,
+    pub lines: Vec<str>,
+}
+
+@derive(golem.LogProcessor)
+pub service Watcher {
+    fn new() -> Seen
+    fn process(
+        mut cx: golem.Cx<Seen>,
+        mut batch: golem.LogBatch,
+    ) fails { golem.Cancelled, golem.NotProcessed }
+}
+
+/// What an entry says, as far as it matters here.
+pub enum News { Started(str), Finished, Line(str), Other }
+
+pub fn news_of(entry: golem.api.oplog.PublicOplogEntry) -> News {
+    match entry {
+        .AgentInvocationStarted(start) => match start.invocation {
+            .AgentMethodInvocation(call) => .Started(call.method_name.clone()),
+            .AgentInitialization(_) => .Started("new"),
+            _ => .Started("something else"),
+        },
+        .AgentInvocationFinished(_) => .Finished,
+        .Log(line) => .Line(line.message.clone()),
+        _ => .Other,
+    }
+}
+
+/// Follows the invocations of `agent`, and returns the methods that have ended.
+pub fn follow(mut seen: Seen, agent: str, news: Vec<News>) -> Vec<str> {
+    let finished: Vec<str> = []
+    for n in news {
+        match n {
+            .Started(name) => {
+                seen.running = [r.clone() for r in seen.running if r.agent != agent]
+                seen.running.push(Running { agent: agent.clone(), method: name.clone() })
+            },
+            .Finished => {
+                for r in seen.running { if r.agent == agent { finished.push(r.method.clone()) } }
+                seen.running = [r.clone() for r in seen.running if r.agent != agent]
+            },
+            .Line(_) | .Other => (),
+        }
+    }
+    finished
+}
+
+fn refused(reason: str) -> golem.NotProcessed { golem.NotProcessed { reason: reason.clone() } }
+
+pub layer Watcher.Live: Watcher needs { golem.Api } {
+    fn new() -> Seen { Seen { batches: 0, running: [] } }
+
+    fn process(
+        mut cx: golem.Cx<Seen>,
+        mut batch: golem.LogBatch,
+    ) fails { golem.Cancelled, golem.NotProcessed } {
+        let .Some(url) = batch.setting("url") else { fail refused("the plugin needs the parameter `url`") }
+        let agent = batch.agent().agent_id
+        let first = batch.first
+        let entries = batch.len()
+
+        let news: Vec<News> = []
+        batch.read() { _, entry => news.push(news_of(entry)) } catch {
+            e => fail refused("the log cannot be read: ${std.text.show(e)}")
+        }
+
+        let (batches, finished) = cx.with_state { mut seen =>
+            seen.batches = seen.batches + 1
+            (seen.batches, follow(mut seen, agent, news))
+        }
+        let lines = [line.clone() for n in news if n is .Line(line)]
+        let report = Report { agent, first, entries, batches, finished, lines }
+
+        let answer = golem.HttpRequest.post(url).json(report).send(mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            _ => fail refused("the server does not answer"),
+        }
+        golem.HttpResponse.close(move answer)
+    }
+}

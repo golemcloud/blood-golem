@@ -1,0 +1,150 @@
+/// Properties of what agents say about themselves: HTTP paths, snapshot plans
+/// and settings.
+namespace golem.tests;
+
+fn segment_text(s: golem.agent.common.PathSegment) -> str {
+    match s {
+        .Literal(x) => x.clone(),
+        .PathVariable(v) => "{${v.variable_name}}",
+        .RemainingPathVariable(v) => "{*${v.variable_name}}",
+        .SystemVariable(v) => match v { .AgentType => "{agent-type}", .AgentVersion => "{agent-version}" },
+    }
+}
+
+test "paths and queries split into what they were joined from" {
+    verify.property(seed: 71, trials: 500) { mut t =>
+        let route: Vec<str> = []
+        for i in 0..t.pick(5) {
+            route.push(
+                match t.pick(4) { 0 =>
+                    "{agent-type}",
+                    1 => "{agent-version}",
+                    2 => "{p${i}}",
+                    _ => "word${i}",
+                },
+            )
+        }
+        if t.bool() { route.push("{*rest}") }
+        let query: Vec<(str, str)> = [("k${i}", "q${i}") for i in 0..t.pick(4)]
+        let path = "/${std.text.join(route, "/")}"
+        let asked = std.text.join(["${q.0}={${q.1}}" for q in query], "&")
+
+        let (found, found_query) = golem.split_query(
+            if query.is_empty() { path.clone() } else { "${path}?${asked}" },
+        )
+        found == path
+            && found_query == query
+            && [segment_text(s) for s in golem.path_segments(found)] == route
+    }
+}
+
+/// What a snapshot setting leads to: `invocations 10`, `period 5000000000`, ..
+fn plan_text(setting: str) -> str {
+    let code = golem.snapshot_code(setting) catch { _ => return "refused" }
+    let d = golem.AgentInfo.new("Test", "", false, code)
+    match golem.AgentInfo.finish(move d).snapshotting {
+        .Disabled => "off",
+        .Enabled(c) => match c {
+            .Default => "default",
+            .EveryNInvocation(n) => "invocations ${n}",
+            .Periodic(ns) => "period ${ns}",
+        },
+    }
+}
+
+test "snapshot settings mean what they say" {
+    assert plan_text("") == "off"
+    assert plan_text("default") == "default"
+    assert plan_text("sometimes") == "refused"
+
+    verify.property(seed: 72, trials: 800) { mut t =>
+        let n = if t.bool() { t.pick(5) } else { t.uint_span(0, 100000) }
+        let expected = if n == 0 || n > 65535 { "refused" } else { "invocations ${n}" }
+        plan_text("every ${n}") == expected
+    }
+    verify.property(seed: 73, trials: 1000) { mut t =>
+        let units = [("ms", 1000000u64), ("s", 1000000000u64), ("m", 60000000000u64), ("h", 3600000000000u64)]
+        let (unit, size) = units[t.pick(4)]
+        // Around the longest time that fits, or anywhere below it.
+        let most = 9223372036854775807 / size
+        let n = match t.pick(3) { 0 => t.pick(4), 1 => most - 2 + t.pick(5), _ => t.uint_span(0, most) }
+        let expected = if n == 0 || n > most { "refused" } else { "period ${n * size}" }
+        plan_text("every ${n}${unit}") == expected
+    }
+}
+
+@derive(golem.Config)
+struct Inner { tree: Tree, token: golem.Secret<str> }
+
+@derive(golem.Config)
+struct Outer { title: str, limit: Option<u32>, @golem.Config(nested: true) inner: Inner }
+
+test "settings are declared once each, and load from their own values" {
+    verify.property(seed: 74, trials: 200) { mut t =>
+        let title = t.draw<str>()
+        let limit = t.draw<Option<u32>>()
+        let tree = t.draw<Tree>()
+        let given = golem.ConfigValues.empty()
+        defer forget_values(move given)
+        // The order of the values does not matter.
+        let first = t.bool()
+        if first { given.add("inner.tree", golem.to_tree(tree)) }
+        given.add("limit", golem.to_tree(limit))
+        given.add("title", golem.to_tree(title))
+        if !first { given.add("inner.tree", golem.to_tree(tree)) }
+
+        let d = golem.AgentInfo.new("Test", "", false, 0)
+        d.settings<Outer>()
+        let about = golem.AgentInfo.finish(move d)
+        let declared = [(std.text.join(c.path, "."), c.source is .Secret) for c in about.config]
+
+        let loaded = golem.Config.load<Outer>(given, []) catch { _ => return false }
+        declared == [("title", false), ("limit", false), ("inner.tree", false), ("inner.token", true)]
+            && loaded.title == title && loaded.limit == limit && loaded.inner.tree == tree
+    }
+}
+
+fn forget_values(move v: golem.ConfigValues) {
+    Vec.drain_with(golem.ConfigValues.into_trees(move v)) { move t => forget(move t) }
+}
+
+@derive(golem.Config)
+struct More { extra: u8, spare: golem.Secret<str> }
+
+test "an agent can have settings of several types" {
+    let d = golem.AgentInfo.new("Test", "", false, 0)
+    d.settings<Outer>()
+    d.settings<More>()
+    let about = golem.AgentInfo.finish(move d)
+
+    let paths = [std.text.join(c.path, ".") for c in about.config]
+    assert paths == ["title", "limit", "inner.tree", "inner.token", "extra", "spare"]
+    // Their types still point into the graph that both share.
+    assert about.schema.type_nodes[about.config[4].value_type.to_u64()].body is .U8Type(_)
+}
+
+test "options of a parameter limit its values" {
+    let d = golem.AgentInfo.new("Test", "", false, 0)
+    d.param<Option<golem.Quantity>>("weight", "", golem.SchemaOptions { unit: "kg", max: "30 kg" })
+    d.param<str>("code", "", golem.SchemaOptions { regex: "^[A-Z]{3}$", aliases: "sign" })
+    d.param<Vec<u8>>("size", "", golem.SchemaOptions { length: 3 })
+    d.method("send", "", "")
+    let about = golem.AgentInfo.finish(move d)
+
+    let .Parameters(params) = about.methods[0].input_schema else { assert false; return }
+    let nodes = about.schema.type_nodes.clone()
+    let .OptionType(of) = nodes[params[0].schema.to_u64()].body else { assert false; return }
+    let .QuantityType(q) = nodes[of.to_u64()].body else { assert false; return }
+    assert q.base_unit == "kg" && q.min.is_none() && q.max.is_some()
+    assert params[1].metadata.aliases == ["sign"]
+
+    // What a client sends is what the description promises.
+    let args = golem.Args.new()
+    args.push(Option<golem.Quantity>.Some(golem.Quantity { mantissa: 15, scale: 1, unit: "kg" }))
+    args.push_rich("ABC")
+    args.push_rich([1u8, 2, 3].to_vec())
+    let tree = golem.Args.finish(move args)
+    defer forget(move tree)
+    let .RecordValue(items) = tree.value_nodes[tree.root.to_u64()] else { assert false; return }
+    for i in 0..3 { assert conforms(about.schema, params[i].schema, tree, items[i]) }
+}

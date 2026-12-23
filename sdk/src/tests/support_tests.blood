@@ -1,0 +1,221 @@
+/// What the property tests share: a way to drop trees without a host, and an
+/// independent check that a value matches its described type.
+namespace golem.tests;
+
+/// Drops a tree without a host. The tests put no handles into one.
+pub fn forget(move t: golem.core.types.SchemaValueTree) {
+    let golem.core.types.SchemaValueTree { value_nodes, .. } = move t
+
+    Vec.drain_with(move value_nodes) { move n =>
+        match move n {
+            .SecretValue(h) => { let _ = h.into_raw() },
+            .QuotaTokenHandle(h) => { let _ = h.into_raw() },
+            .PermissionCardHandle(h) => { let _ = h.into_raw() },
+            .StreamValue(h) => { let _ = h.into_raw() },
+            .BoolValue(_) | .S8Value(_) | .S16Value(_) | .S32Value(_) | .S64Value(_)
+            | .U8Value(_) | .U16Value(_) | .U32Value(_) | .U64Value(_) | .F32Value(_) | .F64Value(_)
+            | .CharValue(_) | .StringValue(_) | .RecordValue(_) | .VariantValue(_) | .EnumValue(_)
+            | .FlagsValue(_) | .TupleValue(_) | .ListValue(_) | .FixedListValue(_) | .MapValue(_)
+            | .OptionValue(_) | .ResultValue(_) | .TextValue(_) | .BinaryValue(_) | .PathValue(_)
+            | .UrlValue(_) | .UuidValue(_) | .DatetimeValue(_) | .DurationValue(_)
+            | .QuantityValueNode(_) | .UnionValue(_) => (),
+        }
+    }
+}
+
+pub fn round_trip<T: golem.Schema>(v: T) -> T fails { golem.BadValue } {
+    let t = golem.to_tree(v)
+    defer forget(move t)
+    golem.from_tree<T>(t)?
+}
+
+/// Whether `v` travels as a value of the type that `T` describes.
+pub fn fits<T: golem.Schema>(v: T) -> bool {
+    let g = golem.graph_of<T>()
+    let t = golem.to_tree(v)
+    defer forget(move t)
+    conforms(g, g.root, t, t.root)
+}
+
+/// Whether `v` comes back unchanged, and on the way matches the type that
+/// `T` describes.
+pub fn survives<T: golem.Schema + std.Eq>(v: T) -> bool {
+    if !fits(v) { return false }
+    let back = round_trip(v) catch { _ => return false }
+    back == v
+}
+
+fn part_conforms(
+    g: golem.core.types.SchemaGraph,
+    ty: Option<i32>,
+    t: golem.core.types.SchemaValueTree,
+    at: Option<i32>,
+) -> bool {
+    match ty {
+        .Some(ty) => if at is .Some(at) { conforms(g, ty, t, at) } else { false },
+        .None => at.is_none(),
+    }
+}
+
+fn between(n: u64, least: Option<u32>, most: Option<u32>) -> bool {
+    n >= (least ?? 0).to_u64() && n <= (most ?? 4294967295).to_u64()
+}
+
+/// A value without a language or media type fits any list.
+fn listed_in(allowed: Option<Vec<str>>, found: Option<str>) -> bool {
+    if allowed is .Some(names) && found is .Some(x) { names.contains(x) } else { true }
+}
+
+fn url_fits(r: golem.core.types.UrlRestrictions, text: str) -> bool {
+    let u = std.url.parse(text) catch { _ => return false }
+    listed_in(r.allowed_schemes, .Some(u.scheme.clone()))
+}
+
+fn path_fits(r: golem.core.types.PathSpec, path: str) -> bool {
+    let .Some(allowed) = r.allowed_extensions else { return !path.is_empty() }
+    if !path.contains(".") { return !path.is_empty() }
+    for e in allowed { if path.ends_with(".${e}") { return true } }
+    false
+}
+
+/// Whether a number is within the limits, which have to be of its own kind.
+fn within(r: Option<golem.core.types.NumericRestrictions>, x: golem.core.types.NumericBound) -> bool {
+    let .Some(r) = r else { return true }
+    if r.min is .Some(low) && !at_most(low, x) { return false }
+    if r.max is .Some(high) && !at_most(x, high) { return false }
+    true
+}
+
+fn at_most(a: golem.core.types.NumericBound, b: golem.core.types.NumericBound) -> bool {
+    match a {
+        .Signed(x) => if b is .Signed(y) { x <= y } else { false },
+        .Unsigned(x) => if b is .Unsigned(y) { x <= y } else { false },
+        .FloatBits(x) => if b is .FloatBits(y) { f64.from_bits(x) <= f64.from_bits(y) } else { false },
+    }
+}
+
+/// Golem's own rules for values, written from the WIT and not from the SDK.
+pub fn conforms(
+    g: golem.core.types.SchemaGraph,
+    ty: i32,
+    t: golem.core.types.SchemaValueTree,
+    at: i32,
+) -> bool {
+    if ty < 0 || ty.to_u64() >= g.type_nodes.len() { return false }
+    if at < 0 || at.to_u64() >= t.value_nodes.len() { return false }
+    let v: view golem.core.types.SchemaValueNode = t.value_nodes[at.to_u64()]
+
+    match g.type_nodes[ty.to_u64()].body {
+        .RefType(d) => d >= 0 && d.to_u64() < g.defs.len() && conforms(g, g.defs[d.to_u64()].body, t, at),
+        .BoolType => v is .BoolValue(_),
+        .S8Type(r) => if v is .S8Value(x) { within(r, .Signed(x.to_i64())) } else { false },
+        .S16Type(r) => if v is .S16Value(x) { within(r, .Signed(x.to_i64())) } else { false },
+        .S32Type(r) => if v is .S32Value(x) { within(r, .Signed(x.to_i64())) } else { false },
+        .S64Type(r) => if v is .S64Value(x) { within(r, .Signed(x)) } else { false },
+        .U8Type(r) => if v is .U8Value(x) { within(r, .Unsigned(x.to_u64())) } else { false },
+        .U16Type(r) => if v is .U16Value(x) { within(r, .Unsigned(x.to_u64())) } else { false },
+        .U32Type(r) => if v is .U32Value(x) { within(r, .Unsigned(x.to_u64())) } else { false },
+        .U64Type(r) => if v is .U64Value(x) { within(r, .Unsigned(x)) } else { false },
+        .F32Type(r) => if v is .F32Value(x) { within(r, .FloatBits(x.to_f64().to_bits())) } else { false },
+        .F64Type(r) => if v is .F64Value(x) { within(r, .FloatBits(x.to_bits())) } else { false },
+        .StringType => v is .StringValue(_),
+        .UuidType => v is .UuidValue(_),
+        .CharType => v is .CharValue(_),
+        .UrlType(r) => if v is .UrlValue(u) { url_fits(r, u) } else { false },
+        .PathType(r) => if v is .PathValue(p) { path_fits(r, p) } else { false },
+        .TextType(r) => match v {
+            .TextValue(x) => {
+                let n = 0u64
+                for _ in std.text.chars(x.text) { n = n + 1 }
+                between(n, r.min_length, r.max_length) && listed_in(r.languages, x.language)
+            },
+            _ => false,
+        },
+        .BinaryType(r) => match v {
+            .BinaryValue(x) => between(x.bytes.len(), r.min_bytes, r.max_bytes)
+                && listed_in(r.mime_types, x.mime_type),
+            _ => false,
+        },
+        .QuantityType(r) => match v {
+            .QuantityValueNode(q) => if r.allowed_suffixes.is_empty() {
+                q.unit == r.base_unit
+            } else {
+                r.allowed_suffixes.contains(q.unit)
+            },
+            _ => false,
+        },
+        .FlagsType(names) => if v is .FlagsValue(set) { set.len() == names.len() } else { false },
+        .FixedListType(of) => match v {
+            .FixedListValue(items) => {
+                if items.len() != of.length.to_u64() { return false }
+                for i in items { if !conforms(g, of.element, t, i) { return false } }
+                true
+            },
+            _ => false,
+        },
+        .UnionType(of) => match v {
+            .UnionValue(x) => {
+                for b in of.branches { if b.tag == x.tag { return conforms(g, b.body, t, x.body) } }
+                false
+            },
+            _ => false,
+        },
+        .DurationType => v is .DurationValue(_),
+        .DatetimeType => if v is .DatetimeValue(d) { d.nanoseconds < 1000000000 } else { false },
+        .EnumType(names) => if v is .EnumValue(c) { c.to_u64() < names.len() } else { false },
+        .OptionType(of) => match v {
+            .OptionValue(o) => match o { .Some(x) => conforms(g, of, t, x), .None => true },
+            _ => false,
+        },
+        .ResultType(of) => match v {
+            .ResultValue(r) => match r {
+                .OkValue(x) => part_conforms(g, of.ok, t, x),
+                .ErrValue(x) => part_conforms(g, of.err, t, x),
+            },
+            _ => false,
+        },
+        .ListType(of) => match v {
+            .ListValue(items) => {
+                for i in items { if !conforms(g, of, t, i) { return false } }
+                true
+            },
+            _ => false,
+        },
+        .MapType(of) => match v {
+            .MapValue(entries) => {
+                for e in entries {
+                    if !conforms(g, of.key, t, e.key) || !conforms(g, of.value, t, e.value) { return false }
+                }
+                true
+            },
+            _ => false,
+        },
+        .TupleType(of) => match v {
+            .TupleValue(items) => {
+                if items.len() != of.len() { return false }
+                for i in 0..of.len() { if !conforms(g, of[i], t, items[i]) { return false } }
+                true
+            },
+            _ => false,
+        },
+        .RecordType(of) => match v {
+            .RecordValue(items) => {
+                if items.len() != of.len() { return false }
+                for i in 0..of.len() { if !conforms(g, of[i].body, t, items[i]) { return false } }
+                true
+            },
+            _ => false,
+        },
+        .VariantType(cases) => match v {
+            .VariantValue(x) => x.case.to_u64() < cases.len() && part_conforms(
+                g,
+                cases[x.case.to_u64()].payload,
+                t,
+                x.payload,
+            ),
+            _ => false,
+        },
+        // Handles and streams have no values without a host.
+        _ => false,
+    }
+}

@@ -1,0 +1,51 @@
+namespace checks;
+
+/// Runs random cases on Golem. `check.sh` compares the answers with a model.
+@derive(golem.Agent)
+pub service Checks {
+    fn new(name: str) -> u32
+
+    /// Does random operations on the files of the agent, and tells what happened.
+    fn files(mut state: u32, seed: u64, steps: u32) -> Vec<str>
+
+    // These compare with a map right away and return the differences.
+
+    fn bucket(mut state: u32, seed: u64, steps: u32) -> Vec<str>
+    fn container(mut cx: golem.Cx<u32>, seed: u64, steps: u32) -> Vec<str> fails { golem.Cancelled }
+    fn cache(mut cx: golem.Cx<u32>, seed: u64, steps: u32) -> Vec<str> fails { golem.Cancelled }
+}
+
+pub layer Checks.Live: Checks needs { golem.Api, std.sys.Fs } {
+    fn new(name: str) -> u32 { 0 }
+    fn files(mut state: u32, seed: u64, steps: u32) -> Vec<str> { try_files(seed, steps) }
+
+    fn bucket(mut state: u32, seed: u64, steps: u32) -> Vec<str> {
+        compare_bucket(seed, steps) catch { e => [e.reason.clone()].to_vec() }
+    }
+
+    fn container(mut cx: golem.Cx<u32>, seed: u64, steps: u32) -> Vec<str> fails { golem.Cancelled } {
+        compare_container(mut cx.io, seed, steps) catch {
+            golem.StorageError { reason } => [reason.clone()].to_vec(),
+            _ => ?,
+        }
+    }
+
+    fn cache(mut cx: golem.Cx<u32>, seed: u64, steps: u32) -> Vec<str> fails { golem.Cancelled } {
+        compare_cache(mut cx.io, seed, steps) catch {
+            golem.StorageError { reason } => [reason.clone()].to_vec(),
+            _ => ?,
+        }
+    }
+}
+
+/// Random numbers that depend only on the seed (SplitMix64).
+pub struct Dice { pub state: u64 }
+
+@overflow(wrap)
+pub fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = d.state + 0x9E3779B97F4A7C15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    (z ^ (z >> 31)) % sides
+}

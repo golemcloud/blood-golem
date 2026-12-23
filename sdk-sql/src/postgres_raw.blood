@@ -1,0 +1,386 @@
+/// Values of Postgres on their way to Golem and back.
+namespace golem.sql;
+
+fn pg_problem(e: golem.rdbms.postgres.Error) -> Problem {
+    match e {
+        .ConnectionFailure(s) => .NoConnection(s.clone()),
+        .QueryParameterFailure(s) => .BadParameter(s.clone()),
+        .QueryExecutionFailure(s) => refused(s),
+        .QueryResponseFailure(s) => .BadAnswer(s.clone()),
+        .ResourceLost(s) => .Lost(s.clone()),
+        .Other(s) => .Other(s.clone()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// To Golem
+// ---------------------------------------------------------------------------
+
+/// Finds what cannot be sent before anything is on its way: a range or a domain
+/// without its value, and an array without a type.
+fn check_pg(v: PgValue) fails { Problem } {
+    match v {
+        .Array(items) => {
+            // Golem would send NULL.
+            if items.is_empty() { fail Problem.BadParameter("an empty array has no type; write '{}' into the statement") }
+            for x in items { check_pg(x)? }
+        },
+        .Composite { fields, .. } => { for x in fields { check_pg(x)? } },
+        .Domain { value, .. } => {
+            if value.len() != 1 { fail Problem.BadParameter("a domain has exactly one value") }
+            check_pg(value[0])?
+        },
+        .Range { kind, from, to } => {
+            check_bound(kind, from)?
+            check_bound(kind, to)?
+        },
+        _ => (),
+    }
+}
+
+fn check_bound(kind: PgRange, b: PgBound) fails { Problem } {
+    let value = match b { .Open => return, .Including(v) | .Excluding(v) => v.clone() }
+    if value.len() != 1 { fail Problem.BadParameter("the end of a range has exactly one value") }
+
+    let fits = match kind {
+        .Int4 => value[0] is .Int4(_),
+        .Int8 => value[0] is .Int8(_),
+        .Num => value[0] is .Numeric(_),
+        .Ts => value[0] is .Timestamp(_),
+        .TsTz => value[0] is .TimestampTz { .. },
+        .Date => value[0] is .Date(_),
+        .Custom(_) => true,
+    }
+    if !fits { fail Problem.BadParameter("the ends of the range have another type than the range") }
+    check_pg(value[0])?
+}
+
+fn to_pg_all(values: [PgValue]) -> Vec<golem.rdbms.postgres.DbValue> needs { golem.Api } fails { Problem } {
+    for v in values { check_pg(v)? }
+    let out = Vec.new_linear<golem.rdbms.postgres.DbValue>()
+    for v in values { out.push_linear(to_pg(v)) }
+    move out
+}
+
+/// `check_pg` has seen the value.
+fn to_pg(v: PgValue) -> golem.rdbms.postgres.DbValue needs { golem.Api } {
+    match v {
+        .Null => .Null,
+        .Bool(x) => .Boolean(x),
+        .Char(x) => .Character(x),
+        .Int2(x) => .Int2(x),
+        .Int4(x) => .Int4(x),
+        .Int8(x) => .Int8(x),
+        .Float4(x) => .Float4(x),
+        .Float8(x) => .Float8(x),
+        .Numeric(s) => .Numeric(s.clone()),
+        .Money(x) => .Money(x),
+        .Oid(x) => .Oid(x),
+        .Text(s) => .Text(s.clone()),
+        .Varchar(s) => .Varchar(s.clone()),
+        .Bpchar(s) => .Bpchar(s.clone()),
+        .Json(s) => .Json(s.clone()),
+        .Jsonb(s) => .Jsonb(s.clone()),
+        .Jsonpath(s) => .Jsonpath(s.clone()),
+        .Xml(s) => .Xml(s.clone()),
+        .Enum { kind, value } => .Enumeration(golem.rdbms.postgres.Enumeration { name: kind.clone(), value: value.clone() }),
+        .Bytea(b) => .Bytea(b.clone()),
+        .Bit(b) => .Bit(b.clone()),
+        .Varbit(b) => .Varbit(b.clone()),
+        .Uuid(u) => .Uuid(golem.rdbms.types.Uuid { high_bits: u.hi, low_bits: u.lo }),
+        .Inet(ip) => .Inet(to_ip(ip)),
+        .Cidr(ip) => .Cidr(to_ip(ip)),
+        .Macaddr(m) => .Macaddr(golem.rdbms.types.MacAddress { octets: (m[0], m[1], m[2], m[3], m[4], m[5]) }),
+        .Date(d) => .Date(to_date(d)),
+        .Time(t) => .Time(to_time(t)),
+        // Golem counts this one to the west, as Postgres does inside, and the
+        // offset of a `timestamptz` to the east.
+        .TimeTz { time, offset } => .Timetz(golem.rdbms.types.Timetz { time: to_time(time), offset: 0 - offset }),
+        .Timestamp(t) => .Timestamp(to_timestamp(t)),
+        .TimestampTz { time, offset } => .Timestamptz(to_zoned(time, offset)),
+        .Interval { months, days, microseconds } =>
+            .Interval(golem.rdbms.postgres.Interval { months, days, microseconds }),
+        .Array(items) => .Array(to_lazy_all(items)),
+        .Composite { kind, fields } =>
+            .Composite(golem.rdbms.postgres.Composite { name: kind.clone(), values: to_lazy_all(fields) }),
+        .Domain { kind, value } =>
+            .Domain(golem.rdbms.postgres.Domain { name: kind.clone(), value: to_lazy(value[0]) }),
+        .Range { kind, from, to } => to_range(kind, from, to),
+        .Vector(xs) => .Vector(xs.clone()),
+        .Halfvec(xs) => .Halfvec(xs.clone()),
+        .Sparsevec { size, places, values } => .Sparsevec(golem.rdbms.postgres.SparseVec {
+            dim: size,
+            indices: places.clone(),
+            values: values.clone(),
+        }),
+    }
+}
+
+fn to_lazy(v: PgValue) -> golem.rdbms.postgres.LazyDbValue needs { golem.Api } {
+    golem.rdbms.postgres.LazyDbValue.new(to_pg(v))
+}
+
+fn to_lazy_all(items: Vec<PgValue>) -> Vec<golem.rdbms.postgres.LazyDbValue> needs { golem.Api } {
+    let out = Vec.new_linear<golem.rdbms.postgres.LazyDbValue>()
+    for x in items { out.push_linear(to_lazy(x)) }
+    move out
+}
+
+fn to_range(kind: PgRange, from: PgBound, to: PgBound) -> golem.rdbms.postgres.DbValue needs { golem.Api } {
+    match kind {
+        .Int4 => .Int4range(golem.rdbms.postgres.Int4range { start: int4_bound(from), end: int4_bound(to) }),
+        .Int8 => .Int8range(golem.rdbms.postgres.Int8range { start: int8_bound(from), end: int8_bound(to) }),
+        .Num => .Numrange(golem.rdbms.postgres.Numrange { start: num_bound(from), end: num_bound(to) }),
+        .Ts => .Tsrange(golem.rdbms.postgres.Tsrange { start: ts_bound(from), end: ts_bound(to) }),
+        .TsTz => .Tstzrange(golem.rdbms.postgres.Tstzrange { start: tstz_bound(from), end: tstz_bound(to) }),
+        .Date => .Daterange(golem.rdbms.postgres.Daterange { start: date_bound(from), end: date_bound(to) }),
+        .Custom(name) => .Range(golem.rdbms.postgres.Range {
+            name: name.clone(),
+            value: golem.rdbms.postgres.ValuesRange { start: value_bound(from), end: value_bound(to) },
+        }),
+    }
+}
+
+/// The number at the end of a range, or 0 for a value of another type, which
+/// `check_bound` does not let through.
+fn int_in(v: Vec<PgValue>) -> i64 {
+    match v[0] { .Int4(n) => n.to_i64(), .Int8(n) => n, _ => 0 }
+}
+
+fn int4_bound(b: PgBound) -> golem.rdbms.postgres.Int4bound {
+    match b {
+        .Including(v) => .Included(int_in(v).to_i32()),
+        .Excluding(v) => .Excluded(int_in(v).to_i32()),
+        .Open => .Unbounded,
+    }
+}
+
+fn int8_bound(b: PgBound) -> golem.rdbms.postgres.Int8bound {
+    match b {
+        .Including(v) => .Included(int_in(v)),
+        .Excluding(v) => .Excluded(int_in(v)),
+        .Open => .Unbounded,
+    }
+}
+
+fn num_bound(b: PgBound) -> golem.rdbms.postgres.Numbound {
+    match b {
+        .Including(v) => .Included(pg_text(v[0])),
+        .Excluding(v) => .Excluded(pg_text(v[0])),
+        .Open => .Unbounded,
+    }
+}
+
+const EPOCH: Timestamp = Timestamp { date: Date { year: 1970, month: 1, day: 1 }, time: Time { hour: 0, minute: 0, second: 0 } }
+
+fn time_in(v: Vec<PgValue>) -> golem.rdbms.types.Timestamp {
+    to_timestamp(match v[0] { .Timestamp(t) => t, _ => EPOCH })
+}
+
+fn zoned_in(v: Vec<PgValue>) -> golem.rdbms.types.Timestamptz {
+    match v[0] { .TimestampTz { time, offset } => to_zoned(time, offset), _ => to_zoned(EPOCH, 0) }
+}
+
+fn date_in(v: Vec<PgValue>) -> golem.rdbms.types.Date { to_date(match v[0] { .Date(d) => d, _ => EPOCH.date }) }
+
+fn ts_bound(b: PgBound) -> golem.rdbms.postgres.Tsbound {
+    match b { .Including(v) => .Included(time_in(v)), .Excluding(v) => .Excluded(time_in(v)), .Open => .Unbounded }
+}
+
+fn tstz_bound(b: PgBound) -> golem.rdbms.postgres.Tstzbound {
+    match b { .Including(v) => .Included(zoned_in(v)), .Excluding(v) => .Excluded(zoned_in(v)), .Open => .Unbounded }
+}
+
+fn date_bound(b: PgBound) -> golem.rdbms.postgres.Datebound {
+    match b { .Including(v) => .Included(date_in(v)), .Excluding(v) => .Excluded(date_in(v)), .Open => .Unbounded }
+}
+
+fn value_bound(b: PgBound) -> golem.rdbms.postgres.ValueBound needs { golem.Api } {
+    match b {
+        .Including(v) => .Included(to_lazy(v[0])),
+        .Excluding(v) => .Excluded(to_lazy(v[0])),
+        .Open => .Unbounded,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// From Golem
+// ---------------------------------------------------------------------------
+
+fn of_pg(move v: golem.rdbms.postgres.DbValue) -> PgValue needs { golem.Api } {
+    match move v {
+        .Null => .Null,
+        .Boolean(x) => .Bool(x),
+        .Character(x) => .Char(x),
+        .Int2(x) => .Int2(x),
+        .Int4(x) => .Int4(x),
+        .Int8(x) => .Int8(x),
+        .Float4(x) => .Float4(x),
+        .Float8(x) => .Float8(x),
+        .Numeric(s) => .Numeric(bare_number(s)),
+        .Money(x) => .Money(x),
+        .Oid(x) => .Oid(x),
+        .Text(s) => .Text(s),
+        .Varchar(s) => .Varchar(s),
+        .Bpchar(s) => .Bpchar(s),
+        .Json(s) => .Json(s),
+        .Jsonb(s) => .Jsonb(s),
+        .Jsonpath(s) => .Jsonpath(s),
+        .Xml(s) => .Xml(s),
+        .Enumeration(e) => .Enum { kind: e.name.clone(), value: e.value.clone() },
+        .Bytea(b) => .Bytea(b),
+        .Bit(b) => .Bit(b),
+        .Varbit(b) => .Varbit(b),
+        .Uuid(u) => .Uuid(std.Uuid { hi: u.high_bits, lo: u.low_bits }),
+        .Inet(ip) => .Inet(of_ip(ip)),
+        .Cidr(ip) => .Cidr(of_ip(ip)),
+        .Macaddr(m) => {
+            let (a, b, c, d, e, f) = m.octets
+            .Macaddr([a, b, c, d, e, f])
+        },
+        .Date(d) => .Date(of_date(d)),
+        .Time(t) => .Time(of_time(t)),
+        .Timetz(t) => .TimeTz { time: of_time(t.time), offset: 0 - t.offset },
+        .Timestamp(t) => .Timestamp(of_timestamp(t)),
+        .Timestamptz(t) => .TimestampTz { time: of_timestamp(t.timestamp), offset: t.offset },
+        .Interval(i) => .Interval { months: i.months, days: i.days, microseconds: i.microseconds },
+        .Array(items) => .Array(of_lazy_all(move items)),
+        .Composite(c) => {
+            let golem.rdbms.postgres.Composite { name, values } = move c
+            .Composite { kind: name, fields: of_lazy_all(move values) }
+        },
+        .Domain(d) => {
+            let golem.rdbms.postgres.Domain { name, value } = move d
+            .Domain { kind: name, value: [of_lazy(move value)] }
+        },
+        .Int4range(r) => .Range { kind: .Int4, from: of_int4(r.start), to: of_int4(r.end) },
+        .Int8range(r) => .Range { kind: .Int8, from: of_int8(r.start), to: of_int8(r.end) },
+        .Numrange(r) => .Range { kind: .Num, from: of_num(r.start), to: of_num(r.end) },
+        .Tsrange(r) => .Range { kind: .Ts, from: of_ts(r.start), to: of_ts(r.end) },
+        .Tstzrange(r) => .Range { kind: .TsTz, from: of_tstz(r.start), to: of_tstz(r.end) },
+        .Daterange(r) => .Range { kind: .Date, from: of_day(r.start), to: of_day(r.end) },
+        .Range(r) => {
+            let golem.rdbms.postgres.Range { name, value } = move r
+            let golem.rdbms.postgres.ValuesRange { start, end } = move value
+            .Range { kind: .Custom(name), from: of_bound(move start), to: of_bound(move end) }
+        },
+        .Vector(xs) => .Vector(xs),
+        .Halfvec(xs) => .Halfvec(xs),
+        .Sparsevec(s) => .Sparsevec { size: s.dim, places: s.indices.clone(), values: s.values.clone() },
+    }
+}
+
+fn of_lazy(move v: golem.rdbms.postgres.LazyDbValue) -> PgValue needs { golem.Api } {
+    let inner = v.get()
+    golem.rdbms.postgres.LazyDbValue.close(move v)
+    of_pg(move inner)
+}
+
+fn of_lazy_all(move items: Vec<golem.rdbms.postgres.LazyDbValue>) -> Vec<PgValue> needs { golem.Api } {
+    let out: Vec<PgValue> = []
+    Vec.drain_with(move items) { move x => out.push(of_lazy(move x)) }
+    out
+}
+
+fn of_bound(move b: golem.rdbms.postgres.ValueBound) -> PgBound needs { golem.Api } {
+    match move b {
+        .Included(v) => .Including([of_lazy(move v)]),
+        .Excluded(v) => .Excluding([of_lazy(move v)]),
+        .Unbounded => .Open,
+    }
+}
+
+fn of_int4(b: golem.rdbms.postgres.Int4bound) -> PgBound {
+    match b { .Included(n) => .Including([.Int4(n)]), .Excluded(n) => .Excluding([.Int4(n)]), .Unbounded => .Open }
+}
+
+fn of_int8(b: golem.rdbms.postgres.Int8bound) -> PgBound {
+    match b { .Included(n) => .Including([.Int8(n)]), .Excluded(n) => .Excluding([.Int8(n)]), .Unbounded => .Open }
+}
+
+fn of_num(b: golem.rdbms.postgres.Numbound) -> PgBound {
+    match b {
+        .Included(s) => .Including([.Numeric(bare_number(s).clone())]),
+        .Excluded(s) => .Excluding([.Numeric(bare_number(s).clone())]),
+        .Unbounded => .Open,
+    }
+}
+
+fn of_ts(b: golem.rdbms.postgres.Tsbound) -> PgBound {
+    match b {
+        .Included(t) => .Including([.Timestamp(of_timestamp(t))]),
+        .Excluded(t) => .Excluding([.Timestamp(of_timestamp(t))]),
+        .Unbounded => .Open,
+    }
+}
+
+fn of_tstz(b: golem.rdbms.postgres.Tstzbound) -> PgBound {
+    match b {
+        .Included(t) => .Including([.TimestampTz { time: of_timestamp(t.timestamp), offset: t.offset }]),
+        .Excluded(t) => .Excluding([.TimestampTz { time: of_timestamp(t.timestamp), offset: t.offset }]),
+        .Unbounded => .Open,
+    }
+}
+
+fn of_day(b: golem.rdbms.postgres.Datebound) -> PgBound {
+    match b {
+        .Included(d) => .Including([.Date(of_date(d))]),
+        .Excluded(d) => .Excluding([.Date(of_date(d))]),
+        .Unbounded => .Open,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dates, times and addresses, which MySQL shares
+// ---------------------------------------------------------------------------
+
+fn to_date(d: Date) -> golem.rdbms.types.Date { golem.rdbms.types.Date { year: d.year, month: d.month, day: d.day } }
+fn of_date(d: golem.rdbms.types.Date) -> Date { Date { year: d.year, month: d.month, day: d.day } }
+
+fn to_time(t: Time) -> golem.rdbms.types.Time {
+    golem.rdbms.types.Time { hour: t.hour, minute: t.minute, second: t.second, nanosecond: t.nano }
+}
+
+fn of_time(t: golem.rdbms.types.Time) -> Time {
+    Time { hour: t.hour, minute: t.minute, second: t.second, nano: t.nanosecond }
+}
+
+fn to_timestamp(t: Timestamp) -> golem.rdbms.types.Timestamp {
+    golem.rdbms.types.Timestamp { date: to_date(t.date), time: to_time(t.time) }
+}
+
+fn of_timestamp(t: golem.rdbms.types.Timestamp) -> Timestamp {
+    Timestamp { date: of_date(t.date), time: of_time(t.time) }
+}
+
+fn to_zoned(t: Timestamp, offset: i32) -> golem.rdbms.types.Timestamptz {
+    golem.rdbms.types.Timestamptz { timestamp: to_timestamp(t), offset }
+}
+
+fn pair(b: [u8], i: u64) -> u16 { (b[i].to_u16() << 8) | b[i + 1].to_u16() }
+
+fn to_ip(ip: std.sys.IpAddr) -> golem.rdbms.types.IpAddress {
+    match ip {
+        .V4(a) => { let b = a.octets(); .Ipv4((b[0], b[1], b[2], b[3])) },
+        .V6(a) => {
+            let b = a.octets()
+            .Ipv6((pair(b, 0), pair(b, 2), pair(b, 4), pair(b, 6), pair(b, 8), pair(b, 10), pair(b, 12), pair(b, 14)))
+        },
+    }
+}
+
+fn of_ip(ip: golem.rdbms.types.IpAddress) -> std.sys.IpAddr {
+    match ip {
+        .Ipv4((a, b, c, d)) => .V4(std.sys.Ipv4Addr.from_octets([a, b, c, d])),
+        .Ipv6((a, b, c, d, e, f, g, h)) => {
+            let out: [u8; 16] = [0u8; 16]
+            let i = 0u64
+            for part in [a, b, c, d, e, f, g, h] {
+                out[i] = (part >> 8).to_u8()
+                out[i + 1] = (part & 255).to_u8()
+                i = i + 2
+            }
+            .V6(std.sys.Ipv6Addr.from_octets(out))
+        },
+    }
+}

@@ -1,0 +1,250 @@
+/// Talking to servers: HTTP requests and WebSockets.
+namespace features;
+
+/// Calls other services.
+@derive(golem.Agent)
+pub service Courier {
+    fn new(name: str) -> str
+
+    // --- HTTP ---
+
+    /// The status, the type and the size of a page.
+    fn visit(mut cx: golem.Cx<str>, url: str) -> (u16, Option<str>, u64) fails { golem.Cancelled, Broken }
+
+    /// Gets an item in JSON.
+    fn fetch_item(mut cx: golem.Cx<str>, url: str) -> Item fails { golem.Cancelled, Broken }
+
+    /// Sends an item, and returns what the server says.
+    fn send_item(mut cx: golem.Cx<str>, url: str, item: Item) -> str fails { golem.Cancelled, Broken }
+
+    /// Sends a body bit by bit: `parts` times `size` bytes.
+    fn upload(
+        mut cx: golem.Cx<str>,
+        url: str,
+        parts: u32,
+        size: u32,
+    ) -> str fails { golem.Cancelled, Broken }
+
+    /// Begins to send a body, waits for the server to answer, and gives up.
+    fn abandon(mut cx: golem.Cx<str>, url: str) fails { golem.Cancelled, Broken }
+
+    /// Reads a page to its end, and then twice more.
+    fn reread(mut cx: golem.Cx<str>, url: str) -> Vec<str> fails { golem.Cancelled, Broken }
+
+    /// Reads a page bit by bit. Returns its size, and how many parts arrived.
+    fn download(mut cx: golem.Cx<str>, url: str) -> (u64, u32) fails { golem.Cancelled, Broken }
+
+    /// Gives up when the server does not answer in time.
+    fn hurry(mut cx: golem.Cx<str>, url: str, time: std.time.Duration) -> u16 fails { golem.Cancelled, Broken }
+
+    // --- WebSocket ---
+
+    /// Sends these messages, and returns all answers.
+    fn chat(mut cx: golem.Cx<str>, url: str, messages: Vec<str>) -> Vec<str> fails { golem.Cancelled }
+
+    /// Waits for a promise and for messages at once. The first message that
+    /// comes back completes the promise.
+    fn race(mut cx: golem.Cx<str>, url: str) -> Vec<str> fails { golem.Cancelled, Broken }
+}
+
+fn http_broken(e: golem.HttpError) -> Broken {
+    match e {
+        .BadUrl(url) => Broken { why: "no good address: ${url}" },
+        .BadRequest(why) => Broken { why: "bad request: ${why}" },
+        .TimedOut(phase) => Broken { why: "too slow: ${phase}" },
+        .Untrusted(why) => Broken { why: "not trusted: ${why}" },
+        .NoConnection(why) => Broken { why: "no connection: ${why}" },
+        .BadResponse(why) => Broken { why: "bad answer: ${why}" },
+        .Denied => Broken { why: "not allowed" },
+        .Failed(why) => Broken { why: "Golem failed: ${why}" },
+    }
+}
+
+/// Sends a request and turns every failure into `Broken`.
+fn ask(
+    mut io: golem.Io,
+    request: golem.HttpRequest,
+) -> golem.HttpResponse needs { golem.Api } fails { golem.Cancelled, Broken } {
+    request.send(mut io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail http_broken(e),
+    }
+}
+
+fn read_answer(
+    mut io: golem.Io,
+    mut answer: golem.HttpResponse,
+) -> Vec<u8> needs { golem.Api } fails { golem.Cancelled, Broken } {
+    answer.read(mut io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail http_broken(e),
+    }
+}
+
+fn send_and_read(
+    mut io: golem.Io,
+    request: golem.HttpRequest,
+) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
+    let answer = ask(mut io, request)?
+    defer golem.HttpResponse.close(move answer)
+    std.text.from_utf8_lossy(read_answer(mut io, mut answer)?)
+}
+
+fn send_parts(
+    mut io: golem.Io,
+    url: str,
+    parts: u32,
+    size: u32,
+) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
+    let upload = golem.HttpRequest.post(url).upload() catch { e => fail http_broken(e) }
+    let more = true
+    try {
+        for i in 0..parts {
+            // The server may answer before it has read everything.
+            if more { more = upload.write(mut io, Vec.filled(size.to_u64(), i.to_u8()))? }
+        }
+    } catch {
+        golem.Cancelled {} => {
+            golem.HttpUpload.close(move upload)
+            fail golem.Cancelled {}
+        },
+    }
+
+    let answer = golem.HttpUpload.finish(move upload, mut io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail http_broken(e),
+    }
+    defer golem.HttpResponse.close(move answer)
+    std.text.from_utf8_lossy(read_answer(mut io, mut answer)?)
+}
+
+pub layer Courier.Live: Courier needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn visit(mut cx: golem.Cx<str>, url: str) -> (u16, Option<str>, u64) fails { golem.Cancelled, Broken } {
+        let answer = ask(mut cx.io, golem.HttpRequest.get(url))?
+        defer golem.HttpResponse.close(move answer)
+        let kind = answer.header("content-type")
+        (answer.status, kind, read_answer(mut cx.io, mut answer)?.len())
+    }
+
+    fn fetch_item(mut cx: golem.Cx<str>, url: str) -> Item fails { golem.Cancelled, Broken } {
+        let answer = ask(mut cx.io, golem.HttpRequest.get(url).header("Accept", "application/json"))?
+        defer golem.HttpResponse.close(move answer)
+        if !answer.is_ok() { fail Broken { why: "status ${answer.status}" } }
+        let body = read_answer(mut cx.io, mut answer)?
+        golem.read_json<Item>(body) catch { e => fail Broken { why: e.reason.clone() } }
+    }
+
+    fn send_item(mut cx: golem.Cx<str>, url: str, item: Item) -> str fails { golem.Cancelled, Broken } {
+        send_and_read(mut cx.io, golem.HttpRequest.put(url).header("X-Shop", "depot").json(item))?
+    }
+
+    fn upload(
+        mut cx: golem.Cx<str>,
+        url: str,
+        parts: u32,
+        size: u32,
+    ) -> str fails { golem.Cancelled, Broken } {
+        send_parts(mut cx.io, url, parts, size)?
+    }
+
+    fn abandon(mut cx: golem.Cx<str>, url: str) fails { golem.Cancelled, Broken } {
+        let upload = golem.HttpRequest.post(url).upload() catch { e => fail http_broken(e) }
+        defer golem.HttpUpload.close(move upload)
+
+        let _ = upload.write(mut cx.io, Vec.filled(1000, 7u8))?
+        golem.sleep(mut cx.io, std.time.Duration { ns: 500000000 })?
+    }
+
+    fn reread(mut cx: golem.Cx<str>, url: str) -> Vec<str> fails { golem.Cancelled, Broken } {
+        let answer = ask(mut cx.io, golem.HttpRequest.get(url))?
+        defer golem.HttpResponse.close(move answer)
+
+        let out: Vec<str> = []
+        for _ in 0..3 {
+            out.push(try { "${answer.read(mut cx.io)?.len()} bytes" } catch {
+                golem.Cancelled {} => fail golem.Cancelled {},
+                e => http_broken(e).why.clone(),
+            })
+        }
+        out
+    }
+
+    fn download(mut cx: golem.Cx<str>, url: str) -> (u64, u32) fails { golem.Cancelled, Broken } {
+        let answer = ask(mut cx.io, golem.HttpRequest.get(url))?
+        defer golem.HttpResponse.close(move answer)
+
+        let size = 0u64
+        let parts = 0u32
+        try {
+            while answer.next(mut cx.io)? is .Some(part) {
+                size = size + part.len()
+                parts = parts + 1
+            }
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail http_broken(e),
+        }
+        (size, parts)
+    }
+
+    fn hurry(mut cx: golem.Cx<str>, url: str, time: std.time.Duration) -> u16 fails { golem.Cancelled, Broken } {
+        let answer = ask(mut cx.io, golem.HttpRequest.get(url).within(time))?
+        defer golem.HttpResponse.close(move answer)
+        answer.status
+    }
+
+    fn chat(mut cx: golem.Cx<str>, url: str, messages: Vec<str>) -> Vec<str> fails { golem.Cancelled } {
+        let out: Vec<str> = []
+        try {
+            let socket = golem.Socket.connect(url, [("X-Name", "blood")])?
+            defer golem.Socket.close(move socket)
+
+            for m in messages { socket.send_text(m)? }
+            loop {
+                // The server is silent for half a second: that was all.
+                match socket.receive_within(mut cx.io, std.time.Duration { ns: 500000000 })? {
+                    .Some(.Text(text)) => out.push(text.clone()),
+                    .Some(.Binary(bytes)) => out.push("${bytes.len()} bytes"),
+                    .None => break,
+                }
+            }
+            socket.goodbye(1000, "done")?
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.SocketError.Closed { code, reason } => out.push("closed: ${code} ${reason}"),
+            golem.SocketError.SessionLost => out.push("the connection is lost"),
+            golem.SocketError.Failed(why) => out.push(why.clone()),
+        }
+        out
+    }
+
+    fn race(mut cx: golem.Cx<str>, url: str) -> Vec<str> fails { golem.Cancelled, Broken } {
+        let promise = golem.Promise.new()
+        defer golem.Promise.close(move promise)
+        let promised = promise.start()
+        defer golem.PromiseWait.close(move promised)
+
+        let socket = golem.Socket.connect(url, [("X-Name", "blood")]) catch { _ => fail Broken { why: "no socket" } }
+        defer golem.Socket.close(move socket)
+
+        let out: Vec<str> = []
+        loop {
+            let message = socket.start_receive()
+            defer golem.SocketWait.close(move message)
+
+            // When both are ready, the message is first. It would be lost otherwise.
+            if cx.io.any([message.op(), promised.op()])? == 1 { break }
+
+            let text = message.wait(mut cx.io) catch {
+                golem.Cancelled {} => fail golem.Cancelled {},
+                _ => fail Broken { why: "the socket failed" },
+            }
+            out.push("message ${text}")
+            let _ = golem.complete(promise.id(), std.bytes.of_str("done"))
+        }
+        out.push("promise ${std.text.from_utf8_lossy(promised.wait(mut cx.io)?)}")
+        out
+    }
+}

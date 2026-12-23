@@ -1,0 +1,304 @@
+/// Dates and times as databases store them.
+///
+/// The types of `std.time` cannot be compared or printed, and `std.time.Timestamp`
+/// ends in the year 2262, so these stand next to them.
+namespace golem.sql;
+
+/// A day of the Gregorian calendar.
+@derive(Copy, Eq, Show)
+pub struct Date {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+}
+
+/// A time of day.
+@derive(Copy, Eq, Show)
+pub struct Time {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub nano: u32 = 0,
+}
+
+/// A day and a time, without a time zone.
+@derive(Copy, Eq, Show)
+pub struct Timestamp {
+    pub date: Date,
+    pub time: Time,
+}
+
+// ---------------------------------------------------------------------------
+// As text
+// ---------------------------------------------------------------------------
+
+/// `2026-12-23`. Years before 1 are written as Postgres does: `0044-03-15 BC`.
+pub fn Date.text(d: Date) -> str {
+    let out = ""
+    push_day(mut out, d)
+    push_era(mut out, d)
+    out
+}
+
+/// `10:30:00.25`, without zeros at the end.
+pub fn Time.text(t: Time) -> str {
+    let out = ""
+    push_number(mut out, t.hour.to_u64(), 2)
+    out.push(":")
+    push_number(mut out, t.minute.to_u64(), 2)
+    out.push(":")
+    push_number(mut out, t.second.to_u64(), 2)
+    if t.nano > 0 {
+        let digits = ""
+        push_number(mut digits, t.nano.to_u64(), 9)
+        out.push(".")
+        out.push(without_last_zeros(digits))
+    }
+    out
+}
+
+/// `2026-12-23 10:30:00.25`
+pub fn Timestamp.text(t: Timestamp) -> str {
+    let out = ""
+    push_day(mut out, t.date)
+    out.push(" ")
+    out.push(t.time.text())
+    push_era(mut out, t.date)
+    out
+}
+
+/// An offset in seconds to the east, as Postgres writes it: `+00`, `-03:30`.
+pub fn offset_text(seconds: i32) -> str {
+    let out = if seconds < 0 { "-" } else { "+" }
+    let all = if seconds < 0 { (0 - seconds.to_i64()).to_u64() } else { seconds.to_u64() }
+    push_number(mut out, all / 3600, 2)
+    if all % 3600 > 0 {
+        out.push(":")
+        push_number(mut out, all / 60 % 60, 2)
+    }
+    if all % 60 > 0 {
+        out.push(":")
+        push_number(mut out, all % 60, 2)
+    }
+    out
+}
+
+fn push_day(mut out: str, d: Date) {
+    // There is no year 0: the year before 1 is 1 BC.
+    let year = if d.year > 0 { d.year.to_i64() } else { 1 - d.year.to_i64() }
+    push_number(mut out, year.to_u64(), 4)
+    out.push("-")
+    push_number(mut out, d.month.to_u64(), 2)
+    out.push("-")
+    push_number(mut out, d.day.to_u64(), 2)
+}
+
+fn push_era(mut out: str, d: Date) { if d.year <= 0 { out.push(" BC") } }
+
+fn push_number(mut out: str, n: u64, width: u64) { std.text.push_u64_pad_start(mut out, n, width, std.text.Char(48)) }
+
+fn without_last_zeros(digits: str) -> str {
+    let end = digits.len()
+    while end > 0 && std.text.byte(digits, end - 1) == '0' { end = end - 1 }
+    digits[..end].clone()
+}
+
+/// A decimal number without an exponent. Golem writes `1.50E-7` for very small and
+/// `1E+20` for very large ones.
+fn plain_number(s: str) -> str {
+    let bytes: [u8] = s
+    let at = 0u64
+    while at < bytes.len() && bytes[at] | 32 != 'e' { at = at + 1 }
+    if at == bytes.len() { return s.clone() }
+
+    let up = at + 1
+    let minus = up < bytes.len() && bytes[up] == '-'
+    if up < bytes.len() && (minus || bytes[up] == '+') { up = up + 1 }
+    let exponent = std.num.parse_u64(s[up..]) catch { _ => return s.clone() }
+    // Postgres has no number that is longer.
+    if exponent > 200000 { return s.clone() }
+
+    // The digits, and how many of them stand before the point.
+    let digits = ""
+    let whole = 0u64
+    let point = false
+    for b in bytes[..at] {
+        if b == '.' { point = true }
+        if b < '0' || b > '9' { continue }
+        digits.push_byte(b)
+        if !point { whole = whole + 1 }
+    }
+    if digits.is_empty() { return s.clone() }
+
+    let out = if bytes[0] == '-' { "-" } else { "" }
+    if minus && exponent >= whole {
+        out.push("0.")
+        for _ in 0..exponent - whole { out.push("0") }
+        out.push(digits)
+        return out
+    }
+    whole = if minus { whole - exponent } else { whole + exponent }
+    for i in 0..whole { out.push(if i < digits.len() { digits[i..i + 1].clone() } else { "0" }) }
+    if whole < digits.len() {
+        out.push(".")
+        out.push(digits[whole..])
+    }
+    out
+}
+
+/// The same, without zeros at the end of a fraction. Golem fills it up until it has
+/// 4, 8 or 12 digits and so on.
+fn bare_number(s: str) -> str {
+    let plain = plain_number(s)
+    if !plain.contains(".") { return plain }
+    let out = without_last_zeros(plain)
+    if out.ends_with(".") { out[..out.len() - 1].clone() } else { out }
+}
+
+// ---------------------------------------------------------------------------
+// From text
+// ---------------------------------------------------------------------------
+
+/// Reads `2026-12-23`, for the years 0 to 9999.
+pub fn Date.parse(s: str) -> Date fails { std.Malformed } {
+    let d = std.time.parse_date(s)?
+    Date { year: d.year, month: d.month, day: d.day }
+}
+
+/// Reads `10:30:00` and `10:30:00.25`, with up to nine digits.
+pub fn Time.parse(s: str) -> Time fails { std.Malformed } {
+    let b: [u8] = s
+    if b.len < 8 || b[2] != ':' || b[5] != ':' { fail std.Malformed { at: 0 } }
+    let hour = number_at(s, 0, 2)?
+    let minute = number_at(s, 3, 2)?
+    let second = number_at(s, 6, 2)?
+    if hour > 23 { fail std.Malformed { at: 0 } }
+    if minute > 59 { fail std.Malformed { at: 3 } }
+    if second > 59 { fail std.Malformed { at: 6 } }
+
+    let nano = 0u64
+    if b.len > 8 {
+        let digits = b.len - 9
+        if b[8] != '.' || digits == 0 || digits > 9 { fail std.Malformed { at: 8 } }
+        nano = number_at(s, 9, digits)?
+        for _ in digits..9 { nano = nano * 10 }
+    }
+    Time { hour: hour.to_u8(), minute: minute.to_u8(), second: second.to_u8(), nano: nano.to_u32() }
+}
+
+/// Reads a date and a time with a space or a `T` between them.
+pub fn Timestamp.parse(s: str) -> Timestamp fails { std.Malformed } {
+    let b: [u8] = s
+    if b.len < 19 || (b[10] != ' ' && b[10] != 'T') { fail std.Malformed { at: 0 } }
+    Timestamp { date: Date.parse(s[..10])?, time: Time.parse(s[11..])? }
+}
+
+fn number_at(s: str, from: u64, digits: u64) -> u64 fails { std.Malformed } {
+    let out = 0u64
+    for i in from..from + digits {
+        let b = std.text.byte(s, i)
+        if b < '0' || b > '9' { fail std.Malformed { at: i } }
+        out = out * 10 + (b - '0').to_u64()
+    }
+    out
+}
+
+/// Reads an offset at the end of `s`: `Z`, `+01`, `-03:30`. Returns what is
+/// left of it, and the seconds to the east.
+pub fn split_offset(s: str) -> (str, i32) fails { std.Malformed } {
+    let b: [u8] = s
+    let n = b.len
+    if n > 0 && b[n - 1] == 'Z' { return (s[..n - 1].clone(), 0) }
+
+    // The sign is 3, 6 or 9 bytes before the end.
+    for length in [3u64, 6, 9] {
+        if n < length { break }
+        let at = n - length
+        if b[at] != '+' && b[at] != '-' { continue }
+
+        let seconds = number_at(s, at + 1, 2)?.to_i32() * 3600
+        if length > 3 { seconds = seconds + number_at(s, at + 4, 2)?.to_i32() * 60 }
+        if length > 6 { seconds = seconds + number_at(s, at + 7, 2)?.to_i32() }
+        return (s[..at].clone(), if b[at] == '-' { 0 - seconds } else { seconds })
+    }
+    fail std.Malformed { at: n }
+}
+
+// ---------------------------------------------------------------------------
+// From and to std
+// ---------------------------------------------------------------------------
+
+/// The time in UTC.
+pub fn Timestamp.of(t: std.time.Timestamp) -> Timestamp {
+    let u = std.time.utc(t)
+    Timestamp {
+        date: Date { year: u.date.year, month: u.date.month, day: u.date.day },
+        time: Time { hour: u.time.hour, minute: u.time.minute, second: u.time.second, nano: u.time.nano },
+    }
+}
+
+/// Milliseconds since 1970, which is how Ignite counts days and times.
+pub fn Timestamp.of_millis(ms: i64, nanos: u32) -> Timestamp {
+    let days = floor_div(ms, 86400000)
+    let rest = (ms - days * 86400000).to_u64()
+    let d = std.time.civil_from_days(days)
+    Timestamp {
+        date: Date { year: d.year, month: d.month, day: d.day },
+        time: Time.of_nanos(rest * 1000000 + nanos.to_u64()),
+    }
+}
+
+/// The time so many nanoseconds after midnight. A whole day starts again.
+pub fn Time.of_nanos(ns: u64) -> Time {
+    let seconds = ns / 1000000000
+    Time {
+        hour: (seconds / 3600 % 24).to_u8(),
+        minute: (seconds / 60 % 60).to_u8(),
+        second: (seconds % 60).to_u8(),
+        nano: (ns % 1000000000).to_u32(),
+    }
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+// ---------------------------------------------------------------------------
+// In rows and queries of Blood's sql package
+// ---------------------------------------------------------------------------
+
+// Postgres needs to know the type of a parameter: `${day}::date`. MySQL and
+// Ignite find it out on their own.
+
+impl sql.FromVal for Date {
+    fn from_val(v: sql.Val) -> Date fails { sql.Error } {
+        let .Text(s) = v else { fail sql.Error.Decode }
+        Date.parse(s) catch { _ => fail sql.Error.Decode }
+    }
+}
+
+impl sql.FromVal for Time {
+    fn from_val(v: sql.Val) -> Time fails { sql.Error } {
+        let .Text(s) = v else { fail sql.Error.Decode }
+        Time.parse(s) catch { _ => fail sql.Error.Decode }
+    }
+}
+
+/// For a column with a time zone this is the time in UTC.
+impl sql.FromVal for Timestamp {
+    fn from_val(v: sql.Val) -> Timestamp fails { sql.Error } {
+        let .Text(s) = v else { fail sql.Error.Decode }
+        // Golem gives the times with a time zone in UTC.
+        let bare = if s.ends_with("+00") { s[..s.len() - 3].clone() } else { s.clone() }
+        Timestamp.parse(bare) catch { _ => fail sql.Error.Decode }
+    }
+}
+
+impl sql.ToVal for Date { fn to_val(v: Date) -> sql.Val fails { sql.Error } { .Text(v.text()) } }
+impl sql.ToVal for Time { fn to_val(v: Time) -> sql.Val fails { sql.Error } { .Text(v.text()) } }
+impl sql.ToVal for Timestamp { fn to_val(v: Timestamp) -> sql.Val fails { sql.Error } { .Text(v.text()) } }
+
+impl sql.Param for Date { fn write_sql(x: Date, mut b: sql.QueryBuilder) { b.push_to_val(x) } }
+impl sql.Param for Time { fn write_sql(x: Time, mut b: sql.QueryBuilder) { b.push_to_val(x) } }
+impl sql.Param for Timestamp { fn write_sql(x: Timestamp, mut b: sql.QueryBuilder) { b.push_to_val(x) } }

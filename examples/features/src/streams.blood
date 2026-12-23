@@ -1,0 +1,381 @@
+/// Streams as parameters and results of methods.
+namespace features;
+
+/// A list of numbers that is still being made.
+@derive(golem.Schema)
+pub linear struct Batch { pub label: str, pub numbers: golem.Stream<u32> }
+
+/// Works with streams. The state counts the items that it has sent.
+@derive(golem.Agent)
+pub service Streamer {
+    fn new(name: str) -> u64
+
+    /// Reads a whole stream.
+    fn sum(mut cx: golem.Cx<u64>, move numbers: golem.Stream<u32>) -> u64 fails { golem.Cancelled, Broken }
+
+    /// Sends the numbers from 1 on, with `pause` milliseconds between them.
+    fn count(
+        mut cx: golem.Cx<u64>,
+        to: u32,
+        pause: u32,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled }
+
+    /// Reads one stream and sends another at the same time.
+    fn doubled(
+        mut cx: golem.Cx<u64>,
+        move numbers: golem.Stream<u32>,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled, Broken }
+
+    /// Hands a stream back without looking at it.
+    fn mirror(state: u64, move words: golem.Stream<str>) -> golem.Stream<str>
+
+    /// Leaves out the first `n` numbers.
+    fn skip(
+        mut cx: golem.Cx<u64>,
+        move numbers: golem.Stream<u32>,
+        n: u32,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled, Broken }
+
+    /// Two streams at once. The items of the second one hold streams again.
+    fn batches(
+        mut cx: golem.Cx<u64>,
+        count: u32,
+        mut answer: golem.Answer<(golem.Stream<str>, golem.Stream<Batch>)>,
+    ) fails { golem.Cancelled }
+
+    /// Items that can be failures. 0 fails before there is a stream.
+    fn checked(
+        mut cx: golem.Cx<u64>,
+        limit: u32,
+        mut answer: golem.Answer<golem.Stream<Result<u32, str>>>,
+    ) fails { golem.Cancelled, Broken }
+
+    /// Forgets to answer.
+    fn silent(mut cx: golem.Cx<u64>, mut answer: golem.Answer<golem.Stream<u32>>) fails { golem.Cancelled }
+
+    /// How many items were sent so far.
+    fn sent(state: u64) -> u64
+}
+
+pub layer Streamer.Live: Streamer needs { golem.Api } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn sum(mut cx: golem.Cx<u64>, move numbers: golem.Stream<u32>) -> u64 fails { golem.Cancelled, Broken } {
+        let input = golem.Stream.open(move numbers, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        let sum = 0u64
+        loop {
+            match hear_one(mut cx.io, mut input)? { .Some(n) => sum = sum + n.to_u64(), .None => return sum }
+        }
+    }
+
+    fn count(
+        mut cx: golem.Cx<u64>,
+        to: u32,
+        pause: u32,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled } {
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+
+        for n in 1u32..=to {
+            if pause > 0 { golem.sleep(mut cx.io, millis(pause))? }
+            if !out.write(mut cx.io, n)? { break }
+            cx.with_state { mut sent => sent = sent + 1 }
+        }
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn doubled(
+        mut cx: golem.Cx<u64>,
+        move numbers: golem.Stream<u32>,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled, Broken } {
+        let input = golem.Stream.open(move numbers, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+
+        loop {
+            let .Some(n) = hear_one(mut cx.io, mut input)? else { break }
+            if !out.write(mut cx.io, n * 2)? { break }
+            cx.with_state { mut sent => sent = sent + 1 }
+        }
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn mirror(state: u64, move words: golem.Stream<str>) -> golem.Stream<str> { words }
+
+    fn skip(
+        mut cx: golem.Cx<u64>,
+        move numbers: golem.Stream<u32>,
+        n: u32,
+        mut answer: golem.Answer<golem.Stream<u32>>,
+    ) fails { golem.Cancelled, Broken } {
+        let input = golem.Stream.open(move numbers, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        for _ in 0u32..n {
+            if hear_one(mut cx.io, mut input)?.is_none() { break }
+        }
+
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+        let _ = input.forward(mut cx.io, mut out)?
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn batches(
+        mut cx: golem.Cx<u64>,
+        count: u32,
+        mut answer: golem.Answer<(golem.Stream<str>, golem.Stream<Batch>)>,
+    ) fails { golem.Cancelled } {
+        let (names, name_stream) = golem.stream<str>(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move names)
+        let (out, batch_stream) = {
+            errdefer golem.Stream.close(move name_stream)
+            golem.stream<Batch>(mut cx.io)?
+        }
+        errdefer golem.StreamWriter.abort(move out)
+        answer.send((move name_stream, move batch_stream))
+
+        for i in 0u32..count {
+            let _ = names.write(mut cx.io, "batch ${i}")?
+            let some: Vec<u32> = [i, i * 10, i * 100]
+            let numbers = golem.Stream.of(mut cx.io, move some)?
+            if !out.write(mut cx.io, Batch { label: "batch ${i}", numbers: move numbers })? { break }
+        }
+        golem.StreamWriter.finish(move names)
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn checked(
+        mut cx: golem.Cx<u64>,
+        limit: u32,
+        mut answer: golem.Answer<golem.Stream<Result<u32, str>>>,
+    ) fails { golem.Cancelled, Broken } {
+        if limit == 0 { fail Broken { why: "no limit" } }
+
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+
+        for n in 0u32..=limit {
+            let item: Result<u32, str> = if n < limit { .Ok(n) } else { .Err("${n} is the limit") }
+            if !out.write(mut cx.io, item)? { break }
+        }
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn silent(mut cx: golem.Cx<u64>, mut answer: golem.Answer<golem.Stream<u32>>) fails { golem.Cancelled } {}
+
+    fn sent(state: u64) -> u64 { state }
+}
+
+/// Calls a `Streamer`, and tells what came of it.
+@derive(golem.Agent)
+pub service Listener {
+    fn new(name: str) -> str
+
+    fn total(mut cx: golem.Cx<str>, numbers: Vec<u32>) -> u64 fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    /// Listens to a slow count, and stops after `take` numbers.
+    fn hear(mut cx: golem.Cx<str>, to: u32, pause: u32, take: u32) -> Vec<u32>
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    /// Sends numbers one by one, each after the answer to the one before.
+    fn talk(mut cx: golem.Cx<str>, numbers: Vec<u32>) -> Vec<u32>
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    fn echo(mut cx: golem.Cx<str>, words: Vec<str>) -> Vec<str>
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    fn skipped(mut cx: golem.Cx<str>, numbers: Vec<u32>, n: u32) -> Vec<u32>
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    fn nested(mut cx: golem.Cx<str>, count: u32) -> Vec<(str, str, Vec<u32>)>
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    fn check(mut cx: golem.Cx<str>, limit: u32) -> Vec<Result<u32, str>>
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    /// What a caller sees when the method does not answer.
+    fn silence(mut cx: golem.Cx<str>) -> str fails { golem.Cancelled }
+}
+
+/// Reads one item, with a failure that a method can declare.
+fn hear_one<T: golem.Schema + ?Discard>(
+    mut io: golem.Io,
+    mut r: golem.Reader<T>,
+) -> Option<T> needs { golem.Api } fails { golem.Cancelled, Broken } {
+    r.next(mut io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        golem.BadValue { reason } => fail Broken { why: reason.clone() },
+    }
+}
+
+/// Reads at most `limit` items and gives up on the others.
+fn hear_all<T: golem.Schema>(
+    mut io: golem.Io,
+    move s: golem.Stream<T>,
+    limit: u64,
+) -> Vec<T> needs { golem.Api } fails { golem.Cancelled, Broken } {
+    let r = golem.Stream.open(move s, mut io)?
+    defer golem.Reader.close(move r)
+
+    let out: Vec<T> = []
+    while out.len() < limit {
+        match hear_one(mut io, mut r)? { .Some(v) => out.push(v), .None => break }
+    }
+    out
+}
+
+const NO_LIMIT: u64 = 1000000
+
+fn silence_text(mut cx: golem.Cx<str>) -> str needs { golem.Api } fails { golem.Cancelled } {
+    let name = cx.with_state { mut s => s.clone() }
+    let out = try {
+        let to = Streamer.Client.new(name)?
+        defer Streamer.Client.close(move to)
+        golem.Stream.close(to.silent(mut cx.io)?)
+        "it answered"
+    } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => std.text.show(e),
+    }
+    out
+}
+
+pub layer Listener.Live: Listener needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn total(
+        mut cx: golem.Cx<str>,
+        numbers: Vec<u32>,
+    ) -> u64 fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let to = Streamer.Client.new(name)?
+        defer Streamer.Client.close(move to)
+        let items = golem.Stream.of(mut cx.io, numbers.clone())?
+        to.sum(mut cx.io, move items)?
+    }
+
+    fn hear(
+        mut cx: golem.Cx<str>,
+        to: u32,
+        pause: u32,
+        take: u32,
+    ) -> Vec<u32> fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let streamer = Streamer.Client.new(name)?
+        defer Streamer.Client.close(move streamer)
+        let items = streamer.count(mut cx.io, to, pause)?
+        hear_all(mut cx.io, move items, take.to_u64())?
+    }
+
+    fn talk(
+        mut cx: golem.Cx<str>,
+        numbers: Vec<u32>,
+    ) -> Vec<u32> fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let to = Streamer.Client.new(name)?
+        defer Streamer.Client.close(move to)
+
+        let (out, items) = golem.stream<u32>(mut cx.io)?
+        let answers = {
+            errdefer golem.StreamWriter.abort(move out)
+            let back = to.doubled(mut cx.io, move items)?
+            golem.Stream.open(move back, mut cx.io)?
+        }
+        defer golem.Reader.close(move answers)
+
+        // `out` is given up only if something fails before it is finished.
+        let heard: Vec<u32> = []
+        {
+            errdefer golem.StreamWriter.abort(move out)
+            for n in numbers {
+                if !out.write(mut cx.io, n)? { break }
+                if hear_one(mut cx.io, mut answers)? is .Some(d) { heard.push(d) }
+            }
+        }
+        golem.StreamWriter.finish(move out)
+
+        // Nothing may come after the end.
+        while hear_one(mut cx.io, mut answers)? is .Some(d) { heard.push(d) }
+        heard
+    }
+
+    fn echo(
+        mut cx: golem.Cx<str>,
+        words: Vec<str>,
+    ) -> Vec<str> fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let to = Streamer.Client.new(name)?
+        defer Streamer.Client.close(move to)
+        let items = golem.Stream.of(mut cx.io, words.clone())?
+        let back = to.mirror(mut cx.io, move items)?
+        hear_all(mut cx.io, move back, NO_LIMIT)?
+    }
+
+    fn skipped(
+        mut cx: golem.Cx<str>,
+        numbers: Vec<u32>,
+        n: u32,
+    ) -> Vec<u32> fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let to = Streamer.Client.new(name)?
+        defer Streamer.Client.close(move to)
+        let items = golem.Stream.of(mut cx.io, numbers.clone())?
+        let rest = to.skip(mut cx.io, move items, n)?
+        hear_all(mut cx.io, move rest, NO_LIMIT)?
+    }
+
+    fn nested(
+        mut cx: golem.Cx<str>,
+        count: u32,
+    ) -> Vec<(str, str, Vec<u32>)> fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let to = Streamer.Client.new(name)?
+        defer Streamer.Client.close(move to)
+
+        let (names, batches) = to.batches(mut cx.io, count)?
+        let names = {
+            errdefer golem.Stream.close(move batches)
+            golem.Stream.open(move names, mut cx.io)?
+        }
+        defer golem.Reader.close(move names)
+        let batches = golem.Stream.open(move batches, mut cx.io)?
+        defer golem.Reader.close(move batches)
+
+        let out: Vec<(str, str, Vec<u32>)> = []
+        while hear_one(mut cx.io, mut names)? is .Some(announced) {
+            match move hear_one(mut cx.io, mut batches)? {
+                .Some(b) => {
+                    let Batch { label, numbers } = move b
+                    out.push((announced.clone(), label.clone(), hear_all(mut cx.io, move numbers, NO_LIMIT)?))
+                },
+                .None => break,
+            }
+        }
+        out
+    }
+
+    fn check(
+        mut cx: golem.Cx<str>,
+        limit: u32,
+    ) -> Vec<Result<u32, str>> fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let to = Streamer.Client.new(name)?
+        defer Streamer.Client.close(move to)
+        let items = to.checked(mut cx.io, limit)?
+        hear_all(mut cx.io, move items, NO_LIMIT)?
+    }
+
+    fn silence(mut cx: golem.Cx<str>) -> str fails { golem.Cancelled } {
+        silence_text(mut cx)?
+    }
+}

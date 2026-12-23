@@ -1,0 +1,82 @@
+/// `@derive(golem.Middleware)`: descriptions, and what does not fit the tool below.
+namespace golem.tests;
+
+@derive(golem.Schema)
+pub struct Bounds { pub most: u32 }
+
+/// Keeps searches small.
+/// Really.
+@golem.Middleware(version: "1.0.0", aliases: "tiny")
+@derive(golem.Middleware)
+service SmallFind {
+    fn list_all(
+        mut io: golem.Io,
+        next: FindText.Client,
+        installed: golem.Installed<Bounds>,
+        tag: Vec<str>,
+    ) -> u32 fails { golem.Cancelled, golem.ConstraintViolation, golem.RemoteError }
+
+    /// It needs only some of the parameters, and makes one of the failures.
+    fn run(mut io: golem.Io, next: FindText.Client, max_count: u32, mut stdin: golem.Input) -> Vec<str>
+        fails { golem.Cancelled, golem.RemoteError, NoMatch }
+}
+
+/// Everything that can be wrong.
+@golem.Middleware(version: " 1")
+@derive(golem.Middleware)
+service WrongFind {
+    fn list_all(next: FindText.Client, tag: str, more: u32) -> str
+    fn run(next: FindText.Client) -> Vec<str> fails { BadPattern, golem.InputFailed }
+    fn gone(next: FindText.Client)
+    @golem.command(path: "ix a")
+    fn add(next: FindText.Client)
+}
+
+@golem.Middleware(version: "1.0.0", name: "any-tool")
+@derive(golem.Middleware)
+service AnyTool {
+    fn handle(mut io: golem.Io, mut call: golem.WrappedCall, installed: golem.Installed<Bounds>)
+        fails { golem.Cancelled, golem.ConstraintViolation }
+}
+
+@golem.Middleware(version: "1.0.0", presents: "find-lines", presents_version: "2.0.0")
+@derive(golem.Middleware)
+service FindLines {
+    @golem.arg.default(most: "ten")
+    fn lines(mut io: golem.Io, next: FindText.Client, most: u32) -> u32 fails { golem.Cancelled }
+}
+
+test "a middleware that fits its tool has no problems" {
+    assert SmallFind.describe().problems() == []
+    assert SmallFind.describe().name() == "small-find"
+    assert AnyTool.describe().problems() == []
+    assert AnyTool.describe().name() == "any-tool"
+}
+
+test "a middleware only names the commands that it handles" {
+    let own = SmallFind.describe().handled()
+    assert own.real_path(["list-all"]) == .Some("list-all")
+    assert own.real_path([]) == .Some("")
+    assert own.real_path(["index", "add"]) == .None
+    // The layer below, the settings and the streams are no arguments.
+    assert input_fields(own, "list-all") == ["tag:list"]
+    assert input_fields(own, "") == ["max-count:count"]
+}
+
+test "differences from the tool are found" {
+    let found = WrongFind.describe().problems()
+    let all = std.text.join(found, "\n")
+    assert all.contains("`find-text list-all` has another type for `tag`")
+    assert all.contains("`find-text list-all` has no `more`")
+    assert all.contains("`find-text list-all` returns another type")
+    assert all.contains("`find-text` does not fail with this `input-failed`")
+    assert all.contains("there is no command `find-text gone`")
+    assert all.contains("write `find-text ix a` as `index add`")
+    assert found.len() == 6
+}
+
+test "an adapter describes its own tool" {
+    let found = FindLines.describe().problems()
+    assert found.len() == 1 && found[0].contains("`most` has a wrong default")
+    assert FindLines.describe().handled().name() == "find-lines"
+}

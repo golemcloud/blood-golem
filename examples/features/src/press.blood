@@ -1,0 +1,73 @@
+/// Bodies that are no JSON: a text or bytes, just as the client sent them.
+namespace features;
+
+/// What a page looks like from the outside.
+@derive(golem.Schema, Show)
+pub struct WordCount { pub words: u32, pub language: Option<str> }
+
+/// Prints texts and pictures.
+@derive(golem.Agent)
+@golem.Agent(mount: "/press/{name}")
+pub service Press {
+    fn new(name: str) -> str
+
+    /// The whole body is the text. `Content-Language` names its language.
+    @golem.post(path: "/pages")
+    @golem.param.languages(page: "en, de")
+    fn count(name: str, page: golem.Text) -> WordCount
+
+    /// The whole body is a picture, which comes back turned around.
+    @golem.post(path: "/pictures/{title}")
+    @golem.param.mime_types(picture: "image/png")
+    @golem.param.max_length(picture: 1000)
+    fn mirror(name: str, title: str, picture: golem.Binary) -> golem.Binary
+
+    /// A text as the answer, under two addresses.
+    @golem.get(path: "/proof/{title}?in={language}, /{language}/proofs/{title}")
+    fn proof(name: str, title: str, language: str) -> golem.Text
+
+    /// How much ink is left. The type of the answer has a limit.
+    @golem.get(path: "/ink")
+    fn ink(name: str) -> Ink
+}
+
+/// A part of a hundred, with a schema of its own so that it can be a result.
+pub type Ink = u8 where self <= 100;
+
+impl golem.Schema for Ink {
+    fn type_id() -> str { "features.Ink" }
+
+    fn describe(mut g: golem.TypeGraph) -> i32 {
+        golem.describe_with<u8>(mut g, "self <= 100", golem.SchemaOptions { unit: "%" })
+    }
+
+    fn encode(v: Ink, mut t: golem.core.types.SchemaValueTree) -> i32 { golem.Schema.encode<u8>(v, mut t) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Ink fails { golem.BadValue } {
+        let n = golem.Schema.decode<u8>(t, at)?
+        if n <= 100 { Ink(n) } else { fail golem.expected("a percentage") }
+    }
+
+    fn forget(move v: Ink) {}
+}
+
+pub layer Press.Live: Press {
+    fn new(name: str) -> str { name.clone() }
+
+    fn count(name: str, page: golem.Text) -> WordCount {
+        let words = [w.clone() for w in page.text.split(" ") if !w.trim().is_empty()]
+        WordCount { words: words.len().to_u32(), language: page.language.clone() }
+    }
+
+    fn mirror(name: str, title: str, picture: golem.Binary) -> golem.Binary {
+        let out: Vec<u8> = []
+        for i in 0..picture.bytes.len() { out.push(picture.bytes[picture.bytes.len() - 1 - i]) }
+        golem.Binary { bytes: out, mime_type: picture.mime_type.clone() }
+    }
+
+    fn proof(name: str, title: str, language: str) -> golem.Text {
+        golem.Text { text: "${title} by ${name}", language: .Some(language.clone()) }
+    }
+
+    fn ink(name: str) -> Ink { Ink(80) }
+}

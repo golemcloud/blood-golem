@@ -1,0 +1,388 @@
+/// Builds the description of an agent type.
+namespace golem;
+
+pub struct AgentInfo {
+    priv g: TypeGraph,
+    priv t: golem.agent.common.AgentType,
+    priv params: Vec<golem.agent.common.NamedField> = [],
+    priv failures: Vec<golem.core.types.VariantCaseType> = [],
+}
+
+/// `every` is 0 for no snapshots, -1 for the server's default, a positive
+/// number of invocations, or below -1 a negated number of nanoseconds.
+pub fn AgentInfo.new(name: str, doc: str, ephemeral: bool, every: i64) -> AgentInfo {
+    AgentInfo {
+        g: TypeGraph.new(),
+        t: golem.agent.common.AgentType {
+            type_name: name.clone(), kind: .Regular, description: doc.clone(), source_language: "blood",
+            schema: golem.core.types.SchemaGraph { type_nodes: [], defs: [], root: 0 },
+            constructor: golem.agent.common.AgentConstructor {
+                name: .None,
+                description: "",
+                prompt_hint: .None,
+                input_schema: .Parameters([]),
+            },
+            methods: [],
+            dependencies: [],
+            mode: if ephemeral { .Ephemeral } else { .Durable },
+            http_mount: .None,
+            snapshotting: if every == 0 {
+                .Disabled
+            } else if every == -1 {
+                .Enabled(.Default)
+            } else if every > 0 {
+                .Enabled(.EveryNInvocation(every.to_u16()))
+            } else {
+                .Enabled(.Periodic((0 - every).to_u64()))
+            },
+            config: [],
+        },
+    }
+}
+
+pub fn AgentInfo.finish(move d: AgentInfo) -> golem.agent.common.AgentType {
+    let AgentInfo { g, t, .. } = move d
+    // The root is a placeholder, but it has to exist.
+    if g.nodes.is_empty() { let _ = g.add(.RecordType([])) }
+    t.schema = g.finish(0)
+    t
+}
+
+fn hint(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+
+/// Adds a parameter to the constructor or method that is described next. `rule`
+/// is the one of its refined type, or empty.
+pub fn AgentInfo.param<T: Schema + ?Discard>(mut d: AgentInfo, name: str, rule: str, o: SchemaOptions) {
+    let schema = describe_with<T>(mut d.g, rule, o)
+    d.params.push(
+        golem.agent.common.NamedField {
+            name: name.clone(),
+            source: .UserSupplied,
+            schema,
+            metadata: metadata_with("", o),
+        },
+    )
+}
+
+/// A parameter that Golem fills with the caller's identity.
+pub fn AgentInfo.principal(mut d: AgentInfo, name: str) {
+    let schema = d.g.add(.RecordType([]))
+    d.params.push(
+        golem.agent.common.NamedField {
+            name: name.clone(),
+            source: .AutoInjected(.Principal),
+            schema,
+            metadata: metadata(""),
+        },
+    )
+}
+
+pub fn AgentInfo.constructor(mut d: AgentInfo, doc: str, prompt: str) {
+    let params = std.mem.take(mut d.params)
+    d.t.constructor = golem.agent.common.AgentConstructor {
+        name: .None,
+        description: doc.clone(),
+        prompt_hint: hint(prompt),
+        input_schema: .Parameters(move params),
+    }
+}
+
+pub fn AgentInfo.method(mut d: AgentInfo, name: str, doc: str, prompt: str) {
+    let params = std.mem.take(mut d.params)
+    d.t.methods.push(
+        golem.agent.common.AgentMethod {
+            name: name.clone(),
+            description: doc.clone(),
+            http_endpoint: [],
+            prompt_hint: hint(prompt),
+            input_schema: .Parameters(move params),
+            output_schema: .Unit,
+            read_only: .None,
+        },
+    )
+}
+
+fn AgentInfo.last(d: AgentInfo) -> u64 { d.t.methods.len() - 1 }
+
+/// The result of the last method.
+pub fn AgentInfo.returns<T: Schema + ?Discard>(mut d: AgentInfo) {
+    let at = Schema.describe<T>(mut d.g)
+    if drop_unit_type(d.g, at) is .Some(at) { let i = d.last(); d.t.methods[i].output_schema = .Single(at) }
+}
+
+pub fn AgentInfo.failure<E: Schema>(mut d: AgentInfo, name: str) {
+    let payload = Schema.describe<E>(mut d.g)
+    d.failures.push(
+        golem.core.types.VariantCaseType {
+            name: name.clone(),
+            payload: .Some(payload),
+            metadata: metadata(""),
+        },
+    )
+}
+
+/// The result of the last method, which can fail in the ways added by
+/// `failure`. A single one is the error itself, several are a variant.
+pub fn AgentInfo.returns_or_fails<T: Schema + ?Discard>(mut d: AgentInfo) {
+    let at = Schema.describe<T>(mut d.g)
+    let ok = drop_unit_type(d.g, at)
+    let failures = std.mem.take(mut d.failures)
+    let err = if failures.len() == 1 {
+        failures[0].payload
+    } else {
+        Option<i32>.Some(d.g.add(.VariantType(move failures)))
+    }
+    let i = d.last()
+    d.t.methods[i].output_schema = .Single(d.g.add(.ResultType(golem.core.types.ResultSpec { ok, err })))
+}
+
+/// `policy`: 0 no cache, 1 until the next write, 2 for `ttl` nanoseconds.
+pub fn AgentInfo.read_only(mut d: AgentInfo, policy: u32, ttl: u64, uses_principal: bool) {
+    let i = d.last()
+    d.t.methods[i].read_only = .Some(
+        golem.agent.common.ReadOnlyConfig {
+            cache_policy: match policy { 0 => .NoCache, 1 => .UntilWrite, _ => .Ttl(ttl) },
+            uses_principal,
+        },
+    )
+}
+
+// ---- HTTP
+
+fn words(list: str) -> Vec<str> { [w.trim() for w in list.split(",") if !w.trim().is_empty()] }
+
+/// The segments of a path that the deriver has checked.
+pub fn path_segments(path: str) -> Vec<golem.agent.common.PathSegment> {
+    let out: Vec<golem.agent.common.PathSegment> = []
+    for s in path.split("/") {
+        if s.is_empty() { continue }
+        if !s.starts_with("{") { out.push(.Literal(s.clone())); continue }
+        let name: view str = s[1..s.len() - 1]
+        if name == "agent-type" { out.push(.SystemVariable(.AgentType)) }
+        else if name == "agent-version" { out.push(.SystemVariable(.AgentVersion)) }
+        else if name.starts_with("*") {
+            let rest: view str = s[2..s.len() - 1]
+            out.push(
+                .RemainingPathVariable(golem.agent.common.PathVariable { variable_name: rest.to_owned() }),
+            )
+        }
+        else { out.push(.PathVariable(golem.agent.common.PathVariable { variable_name: name.to_owned() })) }
+    }
+    out
+}
+
+/// `path?key={param}&..` split into the path and its query parameters. The
+/// parameter is empty where a part is not written like that.
+pub fn split_query(path: str) -> (str, Vec<(str, str)>) {
+    let parts = path.split("?")
+    let out: Vec<(str, str)> = []
+    if parts.len() > 1 {
+        for pair in parts[1].split("&") {
+            let kv = pair.split("=")
+            if kv.len() == 2 && kv[1].len() > 2 && kv[1].starts_with("{") && kv[1].ends_with("}") {
+                let v: view str = kv[1][1..kv[1].len() - 1]
+                out.push((kv[0].clone(), v.to_owned()))
+            }
+            else { out.push((pair.clone(), "")) }
+        }
+    }
+    (parts[0].clone(), out)
+}
+
+/// `auth`: 0 not required, 1 required, 2 as the mount says.
+fn auth_details(auth: u32) -> Option<golem.agent.common.AuthDetails> {
+    if auth > 1 { .None } else { .Some(golem.agent.common.AuthDetails { required: auth == 1 }) }
+}
+
+pub fn AgentInfo.mount(mut d: AgentInfo, path: str, auth: bool, cors: str, phantom: bool, webhook: str) {
+    d.t.http_mount = .Some(golem.agent.common.HttpMountDetails {
+        path_prefix: path_segments(path),
+        auth_details: auth_details(if auth { 1 } else { 0 }),
+        phantom_agent: phantom,
+        phantom_id_binding: .None,
+        cors_options: golem.agent.common.CorsOptions { allowed_patterns: words(cors) },
+        webhook_suffix: path_segments(webhook),
+        static_bindings: [],
+        filesystem_bindings: [],
+        file_response_headers: [],
+        openapi_provider_method: .None,
+    })
+}
+
+fn file_mapping(public: str, file: str) -> golem.agent.common.FileMapping {
+    let parts = [p.clone() for p in public.split("/") if !p.is_empty()]
+    if !parts.is_empty() && parts[parts.len() - 1] == "*" {
+        let _ = parts.pop() ?? ""
+        return .Subtree(
+            golem.agent.common.SubtreeFileMapping {
+                public_prefix: move parts,
+                filesystem_root: file.clone(),
+            },
+        )
+    }
+    .Exact(golem.agent.common.ExactFileMapping { public_path: move parts, file_path: file.clone() })
+}
+
+/// Serves a file of the agent, or with a public path that ends in `/*` a
+/// directory. A router serves the files that its component came with.
+pub fn AgentInfo.files(mut d: AgentInfo, public: str, file: str) {
+    if d.t.http_mount is .Some(m) {
+        let next = m.clone()
+        let mapping = file_mapping(public, file)
+        if d.t.kind is .HttpRouter {
+            next.static_bindings.push(move mapping)
+        } else {
+            next.filesystem_bindings.push(move mapping)
+        }
+        d.t.http_mount = .Some(move next)
+    }
+}
+
+/// Makes this an HTTP router.
+pub fn AgentInfo.router(mut d: AgentInfo) { d.t.kind = .HttpRouter }
+
+/// The last method gets the requests of the router.
+pub fn AgentInfo.handler(mut d: AgentInfo) {
+    let i = d.last()
+    d.t.methods[i].http_endpoint.push(golem.agent.common.HttpEndpointDetails {
+        http_method: .Any,
+        path_suffix: [],
+        header_vars: [],
+        query_vars: [],
+        // Both of these belong to the mount.
+        auth_details: .None,
+        cors_options: golem.agent.common.CorsOptions { allowed_patterns: [] },
+        durable_streams: .None,
+    })
+}
+
+/// The last method returns the OpenAPI document of the router.
+pub fn AgentInfo.openapi(mut d: AgentInfo) {
+    let name = d.t.methods[d.last()].name.clone()
+    if d.t.http_mount is .Some(m) {
+        let next = m.clone()
+        next.openapi_provider_method = .Some(name)
+        d.t.http_mount = .Some(move next)
+    }
+}
+
+/// Adds a header to the files that are served.
+pub fn AgentInfo.file_header(mut d: AgentInfo, name: str, value: str) {
+    if d.t.http_mount is .Some(m) {
+        let next = m.clone()
+        next.file_response_headers.push(
+            golem.agent.common.FileResponseHeader { name: name.clone(), value: value.clone() },
+        )
+        d.t.http_mount = .Some(move next)
+    }
+}
+
+/// Lets requests choose a phantom, by a part of the path or a query parameter.
+pub fn AgentInfo.phantom_id(mut d: AgentInfo, name: str, in_path: bool, optional: bool) {
+    if d.t.http_mount is .Some(m) {
+        let next = m.clone()
+        let details = golem.agent.common.PhantomIdBindingDetails { name: name.clone(), optional }
+        next.phantom_id_binding = .Some(if in_path { .Path(details) } else { .Query(details) })
+        d.t.http_mount = .Some(move next)
+    }
+}
+
+/// Adds an endpoint to the last method. `headers` is `Name=param, ..`.
+pub fn AgentInfo.endpoint(mut d: AgentInfo, verb: str, path: str, headers: str, auth: u32, cors: str) {
+    let (route, query) = split_query(path)
+    let header_vars: Vec<golem.agent.common.HeaderVariable> = []
+    for h in words(headers) {
+        let kv = h.split("=")
+        header_vars.push(
+            golem.agent.common.HeaderVariable { header_name: kv[0].trim(), variable_name: kv[1].trim() },
+        )
+    }
+    let http_method: golem.agent.common.HttpMethod = match verb {
+        "get" => .Get,
+        "post" => .Post,
+        "put" => .Put,
+        "delete" => .Delete,
+        "patch" => .Patch,
+        "head" => .Head,
+        "options" => .Options,
+        _ => .Custom(verb.clone()),
+    }
+    let i = d.last()
+    d.t.methods[i].http_endpoint.push(golem.agent.common.HttpEndpointDetails {
+        http_method, path_suffix: path_segments(route), header_vars,
+        query_vars: [
+            golem.agent.common.QueryVariable {
+                query_param_name: q.0.clone(),
+                variable_name: q.1.clone(),
+            } for q in query
+        ],
+        auth_details: auth_details(auth),
+        cors_options: golem.agent.common.CorsOptions { allowed_patterns: words(cors) },
+        durable_streams: .None,
+    })
+}
+
+// ---- streams of endpoints
+
+/// What the endpoints of the last method say about its streams so far.
+fn AgentInfo.stream_options(d: AgentInfo) -> golem.agent.common.DurableStreamRouteOptions {
+    for e in d.t.methods[d.last()].http_endpoint {
+        if e.durable_streams is .Some(o) { return o.clone() }
+    }
+    golem.agent.common.DurableStreamRouteOptions {
+        slots: [],
+        allow_external_writes: .None,
+        allow_stream_delete: .None,
+        allow_invocation_delete: .None,
+        load: .None,
+    }
+}
+
+/// Sets them for all endpoints of the last method.
+fn AgentInfo.set_stream_options(mut d: AgentInfo, o: golem.agent.common.DurableStreamRouteOptions) {
+    let i = d.last()
+    for k in 0..d.t.methods[i].http_endpoint.len() {
+        d.t.methods[i].http_endpoint[k].durable_streams = .Some(o.clone())
+    }
+}
+
+/// A stream of the last method gets another name or media type. Empty texts leave
+/// them as they are.
+pub fn AgentInfo.stream_slot(mut d: AgentInfo, input: bool, name: str, alias: str, content_type: str) {
+    let o = d.stream_options()
+    o.slots.push(
+        golem.agent.common.DurableStreamSlotOptions {
+            source: if input { .Input(name.clone()) } else { .Output(name.clone()) },
+            name: hint(alias),
+            content_type: hint(content_type),
+        },
+    )
+    d.set_stream_options(o)
+}
+
+/// 0 is `false`, 1 is `true`, and anything else leaves it to Golem.
+fn maybe(flag: u32) -> Option<bool> { if flag > 1 { .None } else { .Some(flag == 1) } }
+
+/// What clients can do with the streams of the last method. A limit of 0 is none.
+pub fn AgentInfo.stream_rules(
+    mut d: AgentInfo,
+    write: u32,
+    delete: u32,
+    delete_call: u32,
+    readers: u32,
+    writes: u32,
+) {
+    let o = d.stream_options()
+    o.allow_external_writes = maybe(write)
+    o.allow_stream_delete = maybe(delete)
+    o.allow_invocation_delete = maybe(delete_call)
+    if readers > 0 || writes > 0 {
+        o.load = .Some(
+            golem.agent.common.DurableStreamRouteLoadOptions {
+                max_concurrent_readers_per_stream: if readers == 0 { .None } else { .Some(readers) },
+                max_append_requests_per_second_per_stream: if writes == 0 { .None } else { .Some(writes) },
+            },
+        )
+    }
+    d.set_stream_options(o)
+}

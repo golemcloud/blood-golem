@@ -1,0 +1,558 @@
+/// Calls to other agents. Derived clients are typed wrappers around `Remote`.
+namespace golem;
+
+/// Why a call to another agent did not deliver a result.
+@derive(golem.Schema, Eq, Show)
+pub enum RemoteError {
+    Protocol(str), Denied(str), NotFound(str), Internal(str),
+    /// The agent or tool does not know the method or command, or refused its
+    /// arguments.
+    Refused(str),
+    /// Only from tools: the arguments do not go together, or are not allowed here.
+    /// See `golem.rules` and `golem.ConstraintViolation`.
+    AgainstRules(str),
+    /// Only from tools: an input or output is larger than Golem allows.
+    TooLarge(str),
+    /// The agent could not start, because its `new` failed. The failure is
+    /// written out, as in `Broken { why: "no paper" }`. Golem 1.6 reports most of
+    /// these as `Internal`, with the failure in its text.
+    NotStarted(str),
+    /// The answer does not have the expected type.
+    Unexpected(str),
+}
+
+fn reason_of(e: golem.agent.host.RpcError) -> RemoteError {
+    match e {
+        .ProtocolError(s) => RemoteError.Protocol(s.clone()),
+        .Denied(s) => RemoteError.Denied(s.clone()),
+        .NotFound(s) => RemoteError.NotFound(s.clone()),
+        .RemoteInternalError(s) => RemoteError.Internal(s.clone()),
+        .RemoteAgentError(a) => match a {
+            .InvalidInput(s) | .InvalidMethod(s) | .InvalidType(s) | .InvalidAgentId(s) => .Refused(s.clone()),
+            .CustomError(e) => .NotStarted(show_value(e.graph, e.value)),
+        },
+    }
+}
+
+fn remote_error(move e: golem.agent.host.RpcError) -> RemoteError needs { golem.Api } {
+    let out = reason_of(e)
+    golem.agent.host.RpcError.close(move e)
+    out
+}
+
+/// The arguments of a call.
+pub linear struct Args { priv tree: golem.core.types.SchemaValueTree, priv items: Vec<i32> }
+pub fn Args.new() -> Args { Args { tree: new_tree(), items: [] } }
+pub fn Args.push<T: Schema>(mut a: Args, v: T) { a.items.push(Schema.encode(v, mut a.tree)) }
+
+/// Adds a `str` with limits, or a list of a fixed length.
+pub fn Args.push_rich<T: Schema>(mut a: Args, v: T) { a.items.push(encode_rich(v, mut a.tree)) }
+
+/// Adds a value that may hold handles. They go to the other agent.
+pub fn Args.give<T: Schema + ?Discard>(mut a: Args, move v: T) {
+    a.items.push(Schema.encode(v, mut a.tree))
+    Schema.forget(move v)
+}
+
+/// Does both.
+pub fn Args.give_rich<T: Schema + ?Discard>(mut a: Args, move v: T) {
+    a.items.push(encode_rich(v, mut a.tree))
+    Schema.forget(move v)
+}
+
+pub fn Args.finish(move a: Args) -> golem.core.types.SchemaValueTree {
+    let Args { tree, items } = move a
+    tree.root = put_record(mut tree, move items)
+    tree
+}
+
+/// Another agent.
+pub linear struct Remote { priv rpc: golem.agent.host.WasmRpc }
+
+/// How to open another agent:
+/// `golem.NewOptions.new().phantom(id).set("db.host", "localhost")`.
+pub linear struct NewOptions {
+    priv phantom_id: Option<std.Uuid>,
+    priv config: Vec<golem.agent.common.TypedAgentConfigValue>,
+}
+
+pub fn NewOptions.new() -> NewOptions {
+    NewOptions { phantom_id: .None, config: Vec.new_linear<golem.agent.common.TypedAgentConfigValue>() }
+}
+
+/// Opens one of several agents with the same parameters. `golem.new_uuid()`
+/// makes a new one.
+pub fn NewOptions.phantom(move o: NewOptions, id: std.Uuid) -> NewOptions {
+    let NewOptions { config, .. } = move o
+    NewOptions { phantom_id: .Some(id), config: move config }
+}
+
+/// Replaces a setting for an agent that does not exist yet. Dots lead into
+/// nested settings.
+pub fn NewOptions.set<T: Schema>(move o: NewOptions, setting: str, value: T) -> NewOptions {
+    let NewOptions { phantom_id, config } = move o
+    config.push_linear(
+        golem.agent.common.TypedAgentConfigValue { path: setting.split("."), value: typed_value(value) },
+    )
+    NewOptions { phantom_id, config: move config }
+}
+
+/// Adds a setting whose type is only known by its description.
+fn NewOptions.set_typed(
+    move o: NewOptions,
+    setting: str,
+    move value: golem.core.types.TypedSchemaValue,
+) -> NewOptions {
+    let NewOptions { phantom_id, config } = move o
+    config.push_linear(golem.agent.common.TypedAgentConfigValue { path: setting.split("."), value: move value })
+    NewOptions { phantom_id, config: move config }
+}
+
+/// Only for options that are not used after all.
+pub fn NewOptions.close(move o: NewOptions) needs { golem.Api } {
+    let NewOptions { config, .. } = move o
+    Vec.drain_with(move config) { move c => golem.agent.common.TypedAgentConfigValue.close(move c) }
+}
+
+/// Opens the agent of the type `agent` that has these parameters.
+pub fn Remote.open(
+    agent: str,
+    move args: Args,
+    move options: NewOptions,
+) -> Remote needs { golem.Api } fails { RemoteError } {
+    Remote.open_tree(agent, args.finish(), move options)?
+}
+
+/// `open` for parameters that are a tree already, such as those for an agent type
+/// that is only known by its description. `Invocation.of_tree` and
+/// `Pending.wait_tree` go on from here. Trees can hold streams and other handles,
+/// which JSON cannot.
+pub fn Remote.open_tree(
+    agent: str,
+    move args: golem.core.types.SchemaValueTree,
+    move options: NewOptions,
+) -> Remote needs { golem.Api } fails { RemoteError } {
+    let NewOptions { phantom_id, config } = move options
+    let id: Option<golem.core.types.Uuid> = match phantom_id { .Some(u) => .Some(to_uuid(u)), .None => .None }
+    match golem.agent.host.WasmRpc.create(agent, move args, id, move config) {
+        .Ok(rpc) => Remote { rpc },
+        .Err(e) => { let why = remote_error(move e); fail why },
+    }
+}
+
+/// Opens the agent with an id such as `Counter("main")`. It has to be of the type
+/// `agent`. An empty name stands for any type.
+pub fn Remote.bind(agent: str, id: str) -> Remote needs { golem.Api } fails { RemoteError } {
+    Remote.bind_with(agent, id, NewOptions.new())?
+}
+
+/// The same with settings, for an agent that may not exist yet. The id says which
+/// phantom it is, whatever `options` say.
+pub fn Remote.bind_with(
+    agent: str,
+    id: str,
+    move options: NewOptions,
+) -> Remote needs { golem.Api } fails { RemoteError } {
+    match golem.agent.host.parse_agent_id(id) {
+        .Ok(parts) => {
+            let (found, params, phantom) = move parts
+            let golem.core.types.TypedSchemaValue { value, .. } = move params
+            if !agent.is_empty() && agent != found {
+                golem.core.types.SchemaValueTree.close(move value)
+                NewOptions.close(move options)
+                fail RemoteError.Refused("`${id}` is no `${agent}`")
+            }
+            let NewOptions { config, .. } = move options
+            let phantom_id: Option<std.Uuid> = match phantom { .Some(u) => .Some(from_uuid(u)), .None => .None }
+            Remote.open_tree(found, move value, NewOptions { phantom_id, config: move config })?
+        },
+        .Err(e) => {
+            NewOptions.close(move options)
+            let why = agent_error(move e)
+            fail RemoteError.Refused(why)
+        },
+    }
+}
+
+pub fn Remote.close(move r: Remote) needs { golem.Api } {
+    let Remote { rpc } = move r
+    golem.agent.host.WasmRpc.close(move rpc)
+}
+
+fn Remote.start<T: ?Discard>(
+    r: Remote,
+    method: str,
+    move args: golem.core.types.SchemaValueTree,
+    lent: Option<view golem.core.types.PermissionCard>,
+) -> Pending<T> needs { golem.Api } {
+    let golem.agent.host.AsyncInvocationWithMetadata { future, metadata } = r.rpc.async_invoke_and_await(
+        method,
+        move args,
+        lent,
+    )
+    let get = future.get_start()
+    Pending<T> { future, get, about: about_call(metadata) }
+}
+
+/// Which call this was. Golem's API and its logs know the call by these.
+@derive(golem.Schema, Eq, Show)
+pub struct CallInfo {
+    /// The agent that was called, such as `Counter("a")`.
+    pub agent: str,
+    /// A call with the same key happens only once.
+    pub key: str,
+}
+
+fn about_call(m: golem.agent.host.InvocationMetadata) -> CallInfo {
+    CallInfo { agent: m.agent_id.clone(), key: m.idempotency_key.clone() }
+}
+
+/// Prepares a call.
+pub fn Remote.prepare<T: ?Discard>(r: Remote, method: str, move args: Args) -> Invocation<T> {
+    Invocation.of_tree<T>(r, method, args.finish())
+}
+
+/// Prepares a call whose arguments are a tree already: a record with a field for
+/// each parameter.
+pub fn Invocation.of_tree<T: ?Discard>(
+    r: Remote,
+    method: str,
+    move args: golem.core.types.SchemaValueTree,
+) -> Invocation<T> {
+    Invocation<T> { remote: r, method: method.clone(), args }
+}
+
+/// A call that has not been made yet. Exactly one of `start`, `trigger` and
+/// `at` makes it.
+pub linear struct Invocation<T> {
+    priv remote: view Remote,
+    priv method: str,
+    priv args: golem.core.types.SchemaValueTree,
+}
+
+/// Starts the call. Several can run at the same time.
+pub fn Invocation.start<T: ?Discard>(move i: Invocation<T>) -> Pending<T> needs { golem.Api } {
+    let Invocation { remote, method, args } = move i
+    remote.start<T>(method, move args, .None)
+}
+
+/// Starts the call and lends it a card: until the call ends, the other agent
+/// may also do what the card allows.
+pub fn Invocation.start_with<T: ?Discard>(
+    move i: Invocation<T>,
+    card: Card<Scope>,
+) -> Pending<T> needs { golem.Api } {
+    let Invocation { remote, method, args } = move i
+    remote.start<T>(method, move args, .Some(card.raw))
+}
+
+/// Makes the call without waiting for its result.
+pub fn Invocation.trigger<T: ?Discard>(move i: Invocation<T>) -> CallInfo needs { golem.Api } fails { RemoteError } {
+    let Invocation { remote, method, args } = move i
+    match remote.rpc.invoke(method, move args, .None) {
+        .Ok(receipt) => about_call(receipt),
+        .Err(e) => { let why = remote_error(move e); fail why },
+    }
+}
+
+/// Whether the arguments hold a stream. Golem ends the instance over one in a call
+/// that nobody waits for.
+fn has_stream(args: golem.core.types.SchemaValueTree) -> bool {
+    for n in args.value_nodes { if n is .StreamValue(_) { return true } }
+    false
+}
+
+/// Makes the call at a later time. A call with a stream is `Refused`, because the
+/// stream would not wait for it.
+pub fn Invocation.at<T: ?Discard>(
+    move i: Invocation<T>,
+    time: std.time.Timestamp,
+) -> Scheduled needs { golem.Api } fails { RemoteError } {
+    let Invocation { remote, method, args } = move i
+    if has_stream(args) {
+        golem.core.types.SchemaValueTree.close(move args)
+        fail RemoteError.Refused("`${method}` takes a stream, so it cannot be called later")
+    }
+    let at = to_datetime(time)
+    match remote.rpc.schedule_cancelable_invocation(
+        wasi.clocks.system_clock.v0_3_0.Instant { seconds: at.seconds, nanoseconds: at.nanoseconds },
+        method,
+        move args,
+        .None,
+    ) {
+        .Ok(x) => {
+            let golem.agent.host.CancelableScheduledInvocationReceipt { cancellation_token, metadata } = move x
+            Scheduled { token: move cancellation_token, about: about_call(metadata) }
+        },
+        .Err(e) => { let why = remote_error(move e); fail why },
+    }
+}
+
+/// A call that is running.
+pub linear struct Pending<T> {
+    priv future: golem.agent.host.FutureInvokeResult,
+    priv get: golem.agent.host.FutureInvokeResultGet,
+    priv about: CallInfo,
+}
+
+pub fn Pending.info<T: ?Discard>(p: Pending<T>) -> CallInfo { p.about.clone() }
+
+/// Asks Golem to drop the call. A call that waits for its turn does not happen
+/// then, but one that already runs goes on.
+///
+/// `wait` fails after this in both cases, usually with
+/// `RemoteError.Protocol("Invocation cancelled")`, so it does not tell whether the
+/// call happened. If that matters, ask the other agent.
+pub fn Pending.cancel<T: ?Discard>(p: Pending<T>) needs { golem.Api } { p.future.cancel() }
+
+/// For `Io.any`.
+pub fn Pending.op<T: ?Discard>(p: Pending<T>) -> view golem.Op { p.get.op() }
+
+/// Waits for the result, which can be taken once.
+pub fn Pending.wait<T: Schema + ?Discard>(
+    mut p: Pending<T>,
+    mut io: golem.Io,
+) -> T needs { golem.Api } fails { Cancelled, RemoteError } {
+    match move p.wait_tree(mut io)? {
+        .Some(t) => {
+            let r = try_unpack<T>(move t)
+            take_answer(move r)?
+        },
+        .None => {
+            let t = new_tree()
+            let r = try_decode<T>(t, NO_VALUE)
+            golem.core.types.SchemaValueTree.close(move t)
+            take_answer(move r)?
+        },
+    }
+}
+
+/// The result as it came, or `.None` when the method returned nothing.
+pub fn Pending.wait_tree<T: ?Discard>(
+    mut p: Pending<T>,
+    mut io: golem.Io,
+) -> Option<golem.core.types.SchemaValueTree> needs { golem.Api } fails { Cancelled, RemoteError } {
+    match move p.get.wait(mut io)? {
+        .Ok(v) => v,
+        .Err(e) => { let why = remote_error(move e); fail why },
+    }
+}
+
+pub fn Pending.close<T: ?Discard>(move p: Pending<T>) needs { golem.Api } {
+    let Pending { future, get, .. } = move p
+    golem.agent.host.FutureInvokeResultGet.close(move get)
+    golem.agent.host.FutureInvokeResult.close(move future)
+}
+
+fn try_decode<T: Schema + ?Discard>(t: golem.core.types.SchemaValueTree, at: i32) -> Result<T, BadValue> {
+    try Schema.decode<T>(t, at)
+}
+
+fn try_unpack<T: Schema + ?Discard>(
+    move t: golem.core.types.SchemaValueTree,
+) -> Result<T, BadValue> needs { golem.Api } {
+    try unpack<T>(move t)
+}
+
+fn take_answer<T: ?Discard>(move r: Result<T, BadValue>) -> T fails { RemoteError } {
+    match move r { .Ok(v) => v, .Err(e) => fail RemoteError.Unexpected(e.reason.clone()) }
+}
+
+/// A call that will happen later. Closing it leaves the call in place.
+pub linear struct Scheduled { priv token: golem.agent.host.CancellationToken, priv about: CallInfo }
+
+pub fn Scheduled.info(s: Scheduled) -> CallInfo { s.about.clone() }
+
+pub fn Scheduled.cancel(move s: Scheduled) needs { golem.Api } {
+    let Scheduled { token, .. } = move s
+    token.cancel()
+    golem.agent.host.CancellationToken.close(move token)
+}
+
+pub fn Scheduled.close(move s: Scheduled) needs { golem.Api } {
+    let Scheduled { token, .. } = move s
+    golem.agent.host.CancellationToken.close(move token)
+}
+
+/// A call from start to result.
+pub fn fetch<T: Schema + ?Discard>(
+    r: Remote,
+    mut io: golem.Io,
+    method: str,
+    move args: Args,
+) -> T needs { golem.Api } fails { Cancelled, RemoteError } {
+    let p = r.start<T>(method, args.finish(), .None)
+    defer Pending.close<T>(move p)
+    p.wait<T>(mut io)?
+}
+
+// The failure of a method that declares several of them, in their order.
+pub enum OneOf2<A, B> { First(A), Second(B) }
+
+impl<A: Schema, B: Schema> Schema for OneOf2<A, B> {
+    fn type_id() -> str { "one-of<${Schema.type_id<A>()},${Schema.type_id<B>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let cases = no_cases()
+        let at0 = Schema.describe<A>(mut g)
+        add_case(mut cases, "first", "", at0)
+        let at1 = Schema.describe<B>(mut g)
+        add_case(mut cases, "second", "", at1)
+        g.add(.VariantType(move cases))
+    }
+
+    fn encode(v: OneOf2<A, B>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        match v {
+            .First(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 0, at) },
+            .Second(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 1, at) },
+        }
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> OneOf2<A, B> fails { BadValue } {
+        let case = take_case(t, at, "one of 2 failures", false)?
+        let of = take_payload(t, at)?
+        match case { 0 =>
+            .First(Schema.decode<A>(t, of)?),
+            1 => .Second(Schema.decode<B>(t, of)?),
+            _ => fail bad_case("one of 2 failures"),
+        }
+    }
+
+    fn forget(move v: OneOf2<A, B>) {}
+}
+
+pub enum OneOf3<A, B, C> { First(A), Second(B), Third(C) }
+
+impl<A: Schema, B: Schema, C: Schema> Schema for OneOf3<A, B, C> {
+    fn type_id() -> str { "one-of<${Schema.type_id<A>()},${Schema.type_id<B>()},${Schema.type_id<C>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let cases = no_cases()
+        let at0 = Schema.describe<A>(mut g)
+        add_case(mut cases, "first", "", at0)
+        let at1 = Schema.describe<B>(mut g)
+        add_case(mut cases, "second", "", at1)
+        let at2 = Schema.describe<C>(mut g)
+        add_case(mut cases, "third", "", at2)
+        g.add(.VariantType(move cases))
+    }
+
+    fn encode(v: OneOf3<A, B, C>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        match v {
+            .First(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 0, at) },
+            .Second(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 1, at) },
+            .Third(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 2, at) },
+        }
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> OneOf3<A, B, C> fails { BadValue } {
+        let case = take_case(t, at, "one of 3 failures", false)?
+        let of = take_payload(t, at)?
+        match case { 0 =>
+            .First(Schema.decode<A>(t, of)?),
+            1 => .Second(Schema.decode<B>(t, of)?),
+            2 => .Third(Schema.decode<C>(t, of)?),
+            _ => fail bad_case("one of 3 failures"),
+        }
+    }
+
+    fn forget(move v: OneOf3<A, B, C>) {}
+}
+
+pub enum OneOf4<A, B, C, D> { First(A), Second(B), Third(C), Fourth(D) }
+
+impl<A: Schema, B: Schema, C: Schema, D: Schema> Schema for OneOf4<A, B, C, D> {
+    fn type_id() -> str {
+        "one-of<${Schema.type_id<A>()},${Schema.type_id<B>()},${Schema.type_id<C>()},${Schema.type_id<D>()}>"
+    }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let cases = no_cases()
+        let at0 = Schema.describe<A>(mut g)
+        add_case(mut cases, "first", "", at0)
+        let at1 = Schema.describe<B>(mut g)
+        add_case(mut cases, "second", "", at1)
+        let at2 = Schema.describe<C>(mut g)
+        add_case(mut cases, "third", "", at2)
+        let at3 = Schema.describe<D>(mut g)
+        add_case(mut cases, "fourth", "", at3)
+        g.add(.VariantType(move cases))
+    }
+
+    fn encode(v: OneOf4<A, B, C, D>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        match v {
+            .First(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 0, at) },
+            .Second(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 1, at) },
+            .Third(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 2, at) },
+            .Fourth(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 3, at) },
+        }
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> OneOf4<A, B, C, D> fails { BadValue } {
+        let case = take_case(t, at, "one of 4 failures", false)?
+        let of = take_payload(t, at)?
+        match case { 0 =>
+            .First(Schema.decode<A>(t, of)?),
+            1 => .Second(Schema.decode<B>(t, of)?),
+            2 => .Third(Schema.decode<C>(t, of)?),
+            3 => .Fourth(Schema.decode<D>(t, of)?),
+            _ => fail bad_case("one of 4 failures"),
+        }
+    }
+
+    fn forget(move v: OneOf4<A, B, C, D>) {}
+}
+
+pub enum OneOf5<A, B, C, D, E> { First(A), Second(B), Third(C), Fourth(D), Fifth(E) }
+
+impl<A: Schema, B: Schema, C: Schema, D: Schema, E: Schema> Schema for OneOf5<A, B, C, D, E> {
+    fn type_id() -> str {
+        type_id_of("one-of", [
+            Schema.type_id<A>(),
+            Schema.type_id<B>(),
+            Schema.type_id<C>(),
+            Schema.type_id<D>(),
+            Schema.type_id<E>(),
+        ])
+    }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let cases = no_cases()
+        let at0 = Schema.describe<A>(mut g)
+        add_case(mut cases, "first", "", at0)
+        let at1 = Schema.describe<B>(mut g)
+        add_case(mut cases, "second", "", at1)
+        let at2 = Schema.describe<C>(mut g)
+        add_case(mut cases, "third", "", at2)
+        let at3 = Schema.describe<D>(mut g)
+        add_case(mut cases, "fourth", "", at3)
+        let at4 = Schema.describe<E>(mut g)
+        add_case(mut cases, "fifth", "", at4)
+        g.add(.VariantType(move cases))
+    }
+
+    fn encode(v: OneOf5<A, B, C, D, E>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        match v {
+            .First(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 0, at) },
+            .Second(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 1, at) },
+            .Third(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 2, at) },
+            .Fourth(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 3, at) },
+            .Fifth(x) => { let at = Schema.encode(x, mut t); put_case(mut t, 4, at) },
+        }
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> OneOf5<A, B, C, D, E> fails { BadValue } {
+        let case = take_case(t, at, "one of 5 failures", false)?
+        let of = take_payload(t, at)?
+        match case { 0 =>
+            .First(Schema.decode<A>(t, of)?),
+            1 => .Second(Schema.decode<B>(t, of)?),
+            2 => .Third(Schema.decode<C>(t, of)?),
+            3 => .Fourth(Schema.decode<D>(t, of)?),
+            4 => .Fifth(Schema.decode<E>(t, of)?),
+            _ => fail bad_case("one of 5 failures"),
+        }
+    }
+
+    fn forget(move v: OneOf5<A, B, C, D, E>) {}
+}

@@ -1,0 +1,401 @@
+/// Describes the JSON form of a type as a JSON Schema (draft 2020-12), for
+/// example to tell a language model how to call a method. `golem.from_json` reads
+/// what fits it.
+namespace golem;
+
+pub fn json_schema<T: Schema + ?Discard>() -> std.json.Value { json_schema_of(graph_of<T>()) }
+
+/// The same for a type that is only known by its description. The named types
+/// that it uses are in `$defs`.
+pub fn json_schema_of(g: golem.core.types.SchemaGraph) -> std.json.Value {
+    // Types find each other while they are written.
+    let used: Vec<i32> = []
+    let out = schema_at(g, g.root, mut used)
+
+    let defs = std.json.object()
+    let next = 0u64
+    while next < used.len() {
+        let def = g.defs[used[next].to_u64()].clone()
+        let body = schema_at(g, def.body, mut used)
+        if def.name is .Some(name) { add_missing(mut body, "title", json_text(name)) }
+        json_put(mut defs, def.id, move body)
+        next = next + 1
+    }
+
+    if !used.is_empty() { add_missing(mut out, "$$defs", defs.finish()) }
+    out
+}
+
+/// Adds a member unless there is one with this name.
+fn add_missing(mut to: std.json.Value, name: str, move value: std.json.Value) {
+    if to.get_view(name).is_some() { return }
+    if to is .Object { keys, values } {
+        let o = std.json.ObjectBuilder { keys: keys.clone(), values: values.clone() }
+        json_put(mut o, name, move value)
+        to = o.finish()
+    }
+}
+
+/// Sets a member, whether or not it is there.
+fn json_replace(mut to: std.json.Value, name: str, move value: std.json.Value) {
+    if to is .Object { keys, values } {
+        let o = std.json.object()
+        for i in 0..keys.len() { if keys[i] != name { json_put(mut o, keys[i], values[i].clone()) } }
+        json_put(mut o, name, move value)
+        to = o.finish()
+    }
+}
+
+/// An object with these members.
+fn json_object(move members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for m in members { json_put(mut o, m.0, m.1.clone()) }
+    o.finish()
+}
+
+fn json_true() -> std.json.Value { .Bool { value: true } }
+fn json_false() -> std.json.Value { .Bool { value: false } }
+fn json_count(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+fn json_texts(items: Vec<str>) -> std.json.Value { json_list([json_text(s) for s in items]) }
+
+/// `{"type": name}`.
+fn of_type(name: str) -> std.json.Value { json_case("type", json_text(name)) }
+
+/// Fits nothing.
+fn never(why: str) -> std.json.Value {
+    json_object([("not", std.json.object().finish()), ("description", json_text(why))])
+}
+
+/// An object with exactly these fields.
+fn of_object(move fields: std.json.ObjectBuilder, required: Vec<str>) -> std.json.Value {
+    json_object([
+        ("type", json_text("object")),
+        ("properties", fields.finish()),
+        ("required", json_texts(required)),
+        ("additionalProperties", json_false()),
+    ])
+}
+
+/// `{"name": value}`, for one case of several.
+fn of_case(name: str, move value: std.json.Value) -> std.json.Value {
+    let fields = std.json.object()
+    json_put(mut fields, name, move value)
+    of_object(move fields, [name.clone()])
+}
+
+fn schema_at(g: golem.core.types.SchemaGraph, at: i32, mut used: Vec<i32>) -> std.json.Value {
+    if at < 0 || at.to_u64() >= g.type_nodes.len() { return never("a type is missing") }
+    let node = g.type_nodes[at.to_u64()].clone()
+    let out = schema_body(g, node.body, mut used)
+    explain(mut out, node.metadata)
+    out
+}
+
+/// Adds the documentation, in front of what a type or limit has said already.
+fn explain(mut to: std.json.Value, m: golem.core.types.MetadataEnvelope) {
+    if m.doc is .Some(doc) {
+        let said: Option<str> = match to.get_view("description") { .Some(x) => x.as_str(), .None => .None }
+        json_replace(mut to, "description", json_text(match said { .Some(x) => "${doc} ${x}", .None => doc.clone() }))
+    }
+    if !m.examples.is_empty() { add_missing(mut to, "examples", json_texts(m.examples)) }
+    if m.deprecated is .Some(why) {
+        add_missing(mut to, "deprecated", json_true())
+        add_missing(mut to, "x-golem-deprecation-note", json_text(why))
+    }
+}
+
+fn schema_body(
+    g: golem.core.types.SchemaGraph,
+    body: golem.core.types.SchemaTypeBody,
+    mut used: Vec<i32>,
+) -> std.json.Value {
+    match body {
+        .RefType(d) => {
+            if d < 0 || d.to_u64() >= g.defs.len() { return never("a named type is missing") }
+            if !used.contains(d) { used.push(d) }
+            let id = std.text.join(g.defs[d.to_u64()].id.split("~"), "~0")
+            json_case("$$ref", json_text("#/$$defs/${std.text.join(id.split("/"), "~1")}"))
+        },
+        .BoolType => of_type("boolean"),
+        .S8Type(r) => whole_number(.Signed(-128), .Signed(127), r),
+        .S16Type(r) => whole_number(.Signed(-32768), .Signed(32767), r),
+        .S32Type(r) => whole_number(.Signed(-2147483648), .Signed(2147483647), r),
+        .S64Type(r) => signed_text(r),
+        .U8Type(r) => whole_number(.Unsigned(0), .Unsigned(255), r),
+        .U16Type(r) => whole_number(.Unsigned(0), .Unsigned(65535), r),
+        .U32Type(r) => whole_number(.Unsigned(0), .Unsigned(4294967295), r),
+        .U64Type(r) => unsigned_text(r),
+        .F32Type(r) | .F64Type(r) => {
+            let out = of_type("number")
+            if r is .Some(r) {
+                if r.min is .Some(x) { add_missing(mut out, "minimum", bound_json(x)) }
+                if r.max is .Some(x) { add_missing(mut out, "maximum", bound_json(x)) }
+            }
+            out
+        },
+        .CharType => json_object([
+            ("type", json_text("string")),
+            ("minLength", json_count(1)),
+            ("maxLength", json_count(1)),
+        ]),
+        .StringType => of_type("string"),
+
+        .RecordType(items) => {
+            let fields = std.json.object()
+            let required: Vec<str> = []
+            for f in items {
+                let field = schema_at(g, f.body, mut used)
+                explain(mut field, f.metadata)
+                json_put(mut fields, f.name, move field)
+                if !can_be_left_out(g, f.body) { required.push(f.name.clone()) }
+            }
+            of_object(move fields, required)
+        },
+        .VariantType(cases) => {
+            let out: Vec<std.json.Value> = []
+            for c in cases {
+                let case = match c.payload {
+                    .Some(of) => { let inner = schema_at(g, of, mut used); of_case(c.name, move inner) },
+                    .None => json_case("const", json_text(c.name)),
+                }
+                explain(mut case, c.metadata)
+                out.push(move case)
+            }
+            json_case("oneOf", json_list(move out))
+        },
+        .EnumType(names) => json_object([("type", json_text("string")), ("enum", json_texts(names))]),
+        .FlagsType(names) => json_object([
+            ("type", json_text("array")),
+            ("items", json_object([("type", json_text("string")), ("enum", json_texts(names))])),
+            ("uniqueItems", json_true()),
+        ]),
+        .UnionType(of) => {
+            let out: Vec<std.json.Value> = []
+            for b in of.branches {
+                let inner = schema_at(g, b.body, mut used)
+                explain(mut inner, b.metadata)
+                out.push(json_case("allOf", json_list([inner, rule_schema(b.discriminator)])))
+            }
+            json_case("oneOf", json_list(move out))
+        },
+
+        .TupleType(of) => {
+            let items: Vec<std.json.Value> = []
+            for i in of { items.push(schema_at(g, i, mut used)) }
+            of_items(move items)
+        },
+        .ListType(of) => {
+            let item = schema_at(g, of, mut used)
+            json_object([("type", json_text("array")), ("items", item)])
+        },
+        .FixedListType(of) => {
+            let item = schema_at(g, of.element, mut used)
+            json_object([
+                ("type", json_text("array")),
+                ("items", item),
+                ("minItems", json_count(of.length.to_u64())),
+                ("maxItems", json_count(of.length.to_u64())),
+            ])
+        },
+        .MapType(of) => {
+            let key = schema_at(g, of.key, mut used)
+            let value = schema_at(g, of.value, mut used)
+            json_object([("type", json_text("array")), ("items", of_items([key, value]))])
+        },
+        .OptionType(of) => {
+            let inner = schema_at(g, of, mut used)
+            json_case("oneOf", json_list([of_type("null"), inner]))
+        },
+        .ResultType(of) => {
+            let ok = match of.ok { .Some(at) => schema_at(g, at, mut used), .None => of_type("null") }
+            let err = match of.err { .Some(at) => schema_at(g, at, mut used), .None => of_type("null") }
+            json_case("oneOf", json_list([of_case("ok", move ok), of_case("err", move err)]))
+        },
+
+        .TextType(r) => text_schema(r),
+        .BinaryType(r) => binary_schema(r),
+        .PathType(r) => {
+            let out = json_object([("type", json_text("string")), ("format", json_text("file-path"))])
+            if r.allowed_extensions is .Some(x) {
+                add_missing(mut out, "description", json_text("Allowed extensions: ${std.text.join(x, ", ")}"))
+            }
+            out
+        },
+        .UrlType(r) => {
+            let out = json_object([("type", json_text("string")), ("format", json_text("uri"))])
+            let limits: Vec<str> = []
+            if r.allowed_schemes is .Some(x) { limits.push("Allowed schemes: ${std.text.join(x, ", ")}") }
+            if r.allowed_hosts is .Some(x) { limits.push("Allowed hosts: ${std.text.join(x, ", ")}") }
+            if !limits.is_empty() { add_missing(mut out, "description", json_text(std.text.join(limits, "; "))) }
+            out
+        },
+        .UuidType => json_object([("type", json_text("string")), ("format", json_text("uuid"))]),
+        .DatetimeType => json_object([("type", json_text("string")), ("format", json_text("date-time"))]),
+        .DurationType => of_case("nanoseconds", signed_text(.None)),
+        .QuantityType(r) => quantity_schema(r),
+
+        .SecretType(_) => never("a secret has no JSON form"),
+        .QuotaTokenType(_) => never("a quota has no JSON form"),
+        .PermissionCardType(_) => never("a permission card has no JSON form"),
+        .FutureType(_) => never("a future has no JSON form"),
+        .StreamType(_) => never("a stream has no JSON form"),
+    }
+}
+
+/// A list with one schema for each of its items.
+fn of_items(move items: Vec<std.json.Value>) -> std.json.Value {
+    let n = items.len()
+    let out = json_object([
+        ("type", json_text("array")),
+        ("minItems", json_count(n)),
+        ("maxItems", json_count(n)),
+    ])
+    // JSON Schema does not allow an empty `prefixItems`.
+    if n > 0 { add_missing(mut out, "prefixItems", json_list(move items)) }
+    out
+}
+
+// ---- numbers
+
+fn bound_json(b: golem.core.types.NumericBound) -> std.json.Value {
+    match b {
+        .Signed(x) => std.json.Value.from_i64(x),
+        .Unsigned(x) => std.json.Value.from_u64(x),
+        .FloatBits(x) => std.json.Value.from_f64(f64.from_bits(x)),
+    }
+}
+
+fn whole_number(
+    least: golem.core.types.NumericBound,
+    most: golem.core.types.NumericBound,
+    r: Option<golem.core.types.NumericRestrictions>,
+) -> std.json.Value {
+    let low = least.clone()
+    let high = most.clone()
+    if r is .Some(r) {
+        if r.min is .Some(x) { low = x.clone() }
+        if r.max is .Some(x) { high = x.clone() }
+    }
+    json_object([("type", json_text("integer")), ("minimum", bound_json(low)), ("maximum", bound_json(high))])
+}
+
+/// A number in a string. JSON Schema has no limits for those, so they are given
+/// under names of Golem.
+fn text_number(
+    format: str,
+    pattern: str,
+    least: str,
+    most: str,
+    r: Option<golem.core.types.NumericRestrictions>,
+) -> std.json.Value {
+    let low = least.clone()
+    let high = most.clone()
+    if r is .Some(r) {
+        if r.min is .Some(x) { low = show_bound(x) }
+        if r.max is .Some(x) { high = show_bound(x) }
+    }
+    json_object([
+        ("type", json_text("string")),
+        ("format", json_text(format)),
+        ("pattern", json_text(pattern)),
+        ("x-golem-minimum", json_text(low)),
+        ("x-golem-maximum", json_text(high)),
+    ])
+}
+
+fn signed_text(r: Option<golem.core.types.NumericRestrictions>) -> std.json.Value {
+    text_number("int64", "^(?:0|-?[1-9][0-9]*)$$", "-9223372036854775808", "9223372036854775807", r)
+}
+
+fn unsigned_text(r: Option<golem.core.types.NumericRestrictions>) -> std.json.Value {
+    text_number("uint64", "^(?:0|[1-9][0-9]*)$$", "0", "18446744073709551615", r)
+}
+
+// ---- texts, bytes and quantities
+
+fn text_schema(r: golem.core.types.TextRestrictions) -> std.json.Value {
+    let text = of_type("string")
+    if r.min_length is .Some(n) { add_missing(mut text, "minLength", json_count(n.to_u64())) }
+    if r.max_length is .Some(n) { add_missing(mut text, "maxLength", json_count(n.to_u64())) }
+    if r.regex is .Some(x) { add_missing(mut text, "pattern", json_text(x)) }
+
+    let language = of_type("string")
+    if r.languages is .Some(names) { add_missing(mut language, "enum", json_texts(names)) }
+
+    let fields = std.json.object()
+    json_put(mut fields, "text", move text)
+    json_put(mut fields, "language", move language)
+    of_object(move fields, ["text"])
+}
+
+/// How many characters `n` bytes have in base64 without padding.
+fn base64_length(n: u32) -> std.json.Value {
+    let n = n.to_u64()
+    json_count((n * 4 + 2) / 3)
+}
+
+fn binary_schema(r: golem.core.types.BinaryRestrictions) -> std.json.Value {
+    let bytes = json_object([
+        ("type", json_text("string")),
+        ("contentEncoding", json_text("base64url")),
+        ("pattern", json_text("^[A-Za-z0-9_-]*$$")),
+    ])
+    if r.min_bytes is .Some(n) { add_missing(mut bytes, "minLength", base64_length(n)) }
+    if r.max_bytes is .Some(n) { add_missing(mut bytes, "maxLength", base64_length(n)) }
+
+    let mime = of_type("string")
+    if r.mime_types is .Some(names) { add_missing(mut mime, "enum", json_texts(names)) }
+
+    let fields = std.json.object()
+    json_put(mut fields, "bytes", move bytes)
+    json_put(mut fields, "mimeType", move mime)
+    of_object(move fields, ["bytes"])
+}
+
+fn quantity_schema(r: golem.core.types.QuantitySpec) -> std.json.Value {
+    let units = if r.allowed_suffixes.is_empty() { [r.base_unit.clone()].to_vec() } else { r.allowed_suffixes.clone() }
+
+    let fields = std.json.object()
+    json_put(mut fields, "mantissa", signed_text(.None))
+    json_put(mut fields, "scale", of_type("integer"))
+    json_put(mut fields, "unit", json_object([("type", json_text("string")), ("enum", json_texts(units))]))
+    let out = of_object(move fields, ["mantissa", "scale", "unit"])
+
+    let about = ["The number is mantissa / 10^scale."].to_vec()
+    if r.min is .Some(q) { about.push("At least ${show_quantity(q)}.") }
+    if r.max is .Some(q) { about.push("At most ${show_quantity(q)}.") }
+    add_missing(mut out, "description", json_text(std.text.join(about, " ")))
+    out
+}
+
+// ---- unions
+
+/// `text` as a regular expression that means only itself.
+fn plain_pattern(text: str) -> str {
+    let out = ""
+    for c in std.text.chars(text) {
+        let one = ""
+        std.text.push_char(mut one, c)
+        if "\\^$$.|?*+()[]{}".contains(one) { out = "${out}\\" }
+        out = "${out}${one}"
+    }
+    out
+}
+
+/// What tells one case of a union from the others.
+fn rule_schema(rule: golem.core.types.DiscriminatorRule) -> std.json.Value {
+    match rule {
+        .Prefix(x) => json_case("pattern", json_text("^${plain_pattern(x)}")),
+        .Suffix(x) => json_case("pattern", json_text("${plain_pattern(x)}$$")),
+        .Contains(x) => json_case("pattern", json_text(plain_pattern(x))),
+        .Regex(x) => json_case("pattern", json_text(x)),
+        .FieldAbsent(name) => json_case("not", json_case("required", json_texts([name.clone()]))),
+        .FieldEquals(want) => {
+            let out = json_case("required", json_texts([want.field_name.clone()]))
+            if want.literal is .Some(x) {
+                add_missing(mut out, "properties", json_case(want.field_name, json_case("const", json_text(x))))
+            }
+            out
+        },
+    }
+}

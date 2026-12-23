@@ -1,0 +1,161 @@
+/// Small helpers over `std.meta` that the derivers share. Each one adds a piece
+/// of code to the builder and returns it; the comments show what it stands for.
+namespace golem.derive;
+
+/// Stops the deriver. The compiler shows `reason`, at `field` if it has one.
+pub fn refuse(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+// ---- values
+
+/// The variable `name`.
+pub fn local(mut b: std.meta.Builder, name: str) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Local { name: name.clone() })
+}
+
+/// `"s"`
+pub fn text(mut b: std.meta.Builder, s: str) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .Str { value: s.clone() } })
+}
+
+/// The number `n` as a `u64`.
+pub fn num64(mut b: std.meta.Builder, n: u64) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .U64 { value: n } })
+}
+
+/// The number `n` as a `u32`.
+pub fn num32(mut b: std.meta.Builder, n: u32) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .U32 { value: n } })
+}
+
+/// `true` or `false`
+pub fn flag(mut b: std.meta.Builder, v: bool) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Lit { lit: .Bool { value: v } })
+}
+
+// ---- types
+
+/// `def<args>`
+pub fn named(mut b: std.meta.Builder, def: std.meta.Def, move args: Vec<std.meta.Ty>) -> std.meta.Ty {
+    std.meta.push_ty(mut b, .Named { def, args: move args })
+}
+
+/// A built-in type such as `u32`.
+pub fn scalar(mut b: std.meta.Builder, kind: std.meta.Scalar) -> std.meta.Ty {
+    std.meta.push_ty(mut b, .Scalar { kind })
+}
+
+// ---- calls
+
+/// The argument `value`.
+pub fn read(value: std.meta.Expr) -> std.meta.CallArg { std.meta.CallArg { convention: .Read, value } }
+
+/// The argument `mut value`.
+pub fn inout(value: std.meta.Expr) -> std.meta.CallArg { std.meta.CallArg { convention: .Inout, value } }
+
+/// The argument `move value`.
+pub fn moved(value: std.meta.Expr) -> std.meta.CallArg { std.meta.CallArg { convention: .Move, value } }
+
+/// `callee<type_args>(args)`
+pub fn call(
+    mut b: std.meta.Builder,
+    callee: std.meta.Def,
+    move type_args: Vec<std.meta.Ty>,
+    move args: Vec<std.meta.CallArg>,
+) -> std.meta.Expr {
+    std.meta.push_expr(
+        mut b,
+        .Call { callee, type_args: move type_args, has_member: false, member: "", args: move args },
+    )
+}
+
+/// `owner.name<type_args>(args)`, for an operation of a service or a function of
+/// a trait.
+pub fn member(
+    mut b: std.meta.Builder,
+    owner: std.meta.Def,
+    name: str,
+    move type_args: Vec<std.meta.Ty>,
+    move args: Vec<std.meta.CallArg>,
+) -> std.meta.Expr {
+    std.meta.push_expr(
+        mut b,
+        .Call {
+            callee: owner,
+            type_args: move type_args,
+            has_member: true,
+            member: name.clone(),
+            args: move args,
+        },
+    )
+}
+
+/// `value?`
+pub fn ask(mut b: std.meta.Builder, value: std.meta.Expr) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Propagate { value })
+}
+
+/// `fail value`
+pub fn failing(mut b: std.meta.Builder, value: std.meta.Expr) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Fail { value })
+}
+
+// ---- structure
+
+/// `{ stmts; tail }`, or only `tail` when there are no statements.
+pub fn block(mut b: std.meta.Builder, move stmts: Vec<std.meta.Expr>, tail: std.meta.Expr) -> std.meta.Expr {
+    if stmts.is_empty() { return tail }
+    std.meta.push_expr(mut b, .Block { stmts: move stmts, has_tail: true, tail })
+}
+
+/// `let name: ty = value; body`
+pub fn bind(
+    mut b: std.meta.Builder,
+    name: str,
+    ty: std.meta.Ty,
+    value: std.meta.Expr,
+    body: std.meta.Expr,
+) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Let { ty, value, name: name.clone(), body })
+}
+
+/// `match scrutinee { arms }`
+pub fn choose(
+    mut b: std.meta.Builder,
+    scrutinee: std.meta.Expr,
+    move arms: Vec<std.meta.MatchArm>,
+) -> std.meta.Expr {
+    std.meta.push_expr(mut b, .Match { scrutinee, arms: move arms })
+}
+
+/// `pat => body`
+pub fn arm(mut b: std.meta.Builder, pat: std.meta.Pat, body: std.meta.Expr) -> std.meta.MatchArm {
+    let guard = std.meta.unit(mut b)
+    std.meta.MatchArm { pat, has_guard: false, guard, body }
+}
+
+/// `def { fields }`, or `def.variant { fields }` with a `variant`.
+pub fn build(
+    mut b: std.meta.Builder,
+    def: std.meta.Def,
+    move type_args: Vec<std.meta.Ty>,
+    variant: Option<str>,
+    move fields: Vec<std.meta.FieldInit>,
+) -> std.meta.Expr {
+    match variant {
+        // A tuple variant takes arguments, not named fields.
+        .Some(v) => if !fields.is_empty() && fields[0].name == "0" {
+            member(mut b, def, v, move type_args, [moved(f.value) for f in fields])
+        } else {
+            std.meta.push_expr(
+                mut b,
+                .EnumInit { ty: def, type_args: move type_args, variant: v.clone(), fields: move fields },
+            )
+        },
+        .None => std.meta.push_expr(
+            mut b,
+            .StructInit { ty: def, type_args: move type_args, fields: move fields },
+        ),
+    }
+}

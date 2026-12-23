@@ -1,0 +1,200 @@
+/// `@derive(golem.LogProcessor)`, driven the way Golem drives it. What a real log
+/// contains is tested on Golem, with `examples/watcher`.
+namespace golem.tests;
+
+@derive(std.Json, Eq, Show)
+struct Counted { batches: u64, entries: u64, places: Vec<str> }
+
+/// Counts entries. It refuses the plugin's setting `refuse`, after it has counted.
+@derive(golem.LogProcessor)
+service Counting {
+    fn new() -> Counted
+    fn process(mut cx: golem.Cx<Counted>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed }
+}
+
+layer Counting.Live: Counting needs { golem.Api } {
+    fn new() -> Counted { Counted { batches: 0, entries: 0, places: [] } }
+
+    fn process(mut cx: golem.Cx<Counted>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed } {
+        let place = "${batch.agent().agent_id}@${batch.first}"
+        let more = batch.len()
+        cx.with_state { mut s =>
+            s.batches = s.batches + 1
+            s.entries = s.entries + more
+            s.places.push(place.clone())
+        }
+        if batch.setting("refuse") is .Some(why) { fail golem.NotProcessed { reason: why } }
+    }
+}
+
+fn log_entries(n: u64) -> Vec<golem.api.oplog.OplogEntry> {
+    let out = Vec.new_linear<golem.api.oplog.OplogEntry>()
+    for i in 0..n {
+        let at = wasi.clocks.system_clock.v0_3_0.Instant { seconds: i.to_i64(), nanoseconds: 0 }
+        out.push_linear(.Suspend(golem.api.oplog.Timestamp { timestamp: at }))
+    }
+    out
+}
+
+fn no_id() -> golem.core.types.Uuid { golem.core.types.Uuid { high_bits: 0, low_bits: 0 } }
+
+fn log_batch(agent: str, first: u64, n: u64, settings: Vec<(str, str)>) -> golem.LogBatch {
+    let about = golem.api.host.AgentMetadata {
+        agent_id: golem.core.types.AgentId {
+            component_id: golem.core.types.ComponentId { uuid: no_id() }, agent_id: agent.clone(),
+        },
+        args: [], env: [], config: [],
+        status: .Idle,
+        component_revision: 0, retry_count: 0,
+        environment_id: golem.api.host.EnvironmentId { uuid: no_id() },
+    }
+    golem.LogBatch.new(golem.core.types.AccountId { uuid: no_id() }, settings, about, first, log_entries(n))
+}
+
+fn answer_log(move call: golem.Call) -> golem.Reply needs { golem.Api, Counting } {
+    let c = move call
+    Counting.serve(mut c) catch { golem.Cancelled {} => () }
+    let (reply, _) = golem.Call.finish(move c)
+    move reply
+}
+
+fn started_log() -> u64 needs { golem.Api, Counting } {
+    match answer_log(golem.Call.new(.Start, "", golem.new_tree(), .Anonymous, 0, [])) {
+        .Started(h) => h,
+        other => { golem.Reply.close(move other); 0 },
+    }
+}
+
+fn saved_log(state: u64) -> Vec<u8> needs { golem.Api, Counting } {
+    match answer_log(golem.Call.new(.Save, "", golem.new_tree(), .Anonymous, state, [])) {
+        .Saved { json: true, state } => state,
+        other => { golem.Reply.close(move other); [] },
+    }
+}
+
+fn state_of(state: u64) -> Counted needs { golem.Api, Counting } {
+    let bytes = saved_log(state)
+    std.json.decode<Counted>(std.text.from_utf8(bytes) catch { _ => "" }) catch { _ =>
+        Counted { batches: 0, entries: 0, places: ["unreadable"] }
+    }
+}
+
+test "a processor counts what it gets, also after a refusal and a restart" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Counting.Live } {
+            verify.property(seed: 120, trials: 100) { mut t =>
+                let state = started_log()
+                let expected = Counted { batches: 0, entries: 0, places: [] }
+                for _ in 0..t.pick(6) {
+                    let (first, n, refuse) = (t.pick(1000), t.pick(4), t.bool())
+                    let settings: Vec<(str, str)> = [("url", "x")]
+                    if refuse { settings.push(("refuse", "no")) }
+
+                    let right = match answer_log(golem.Call.of_log(state, log_batch("a", first, n, settings))) {
+                        .Value(.None) => !refuse,
+                        .NotProcessed(why) => refuse && why == "no",
+                        other => { golem.Reply.close(move other); false },
+                    }
+                    if !right { return false }
+                    expected.batches = expected.batches + 1
+                    expected.entries = expected.entries + n
+                    expected.places.push("a@${first}")
+
+                    // Golem stops the processor, and starts it from its snapshot.
+                    if t.bool() {
+                        let load = golem.Call.new(.Load { json: true }, "", golem.new_tree(), .Anonymous, 0, saved_log(state))
+                        match answer_log(move load) {
+                            .Started(h) => { state = h },
+                            other => { golem.Reply.close(move other); return false },
+                        }
+                    }
+                }
+                state_of(state) == expected
+            }
+        }
+    }
+}
+
+test "a broken snapshot is refused" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Counting.Live } {
+            let load = golem.Call.new(.Load { json: true }, "", golem.new_tree(), .Anonymous, 0, [123, 1])
+            match answer_log(move load) {
+                .BadSnapshot(why) => { assert !why.is_empty() },
+                other => { golem.Reply.close(move other); assert false },
+            }
+        }
+    }
+}
+
+test "a batch finds its settings" {
+    provide { golem.Rt, golem.raw.Raw } {
+        let b = log_batch("Shop(\"x\")", 7, 2, [("url", "a"), ("empty", "")])
+        defer golem.LogBatch.close(move b)
+        assert b.setting("url") == .Some("a") && b.setting("empty") == .Some("") && b.setting("Url") == .None
+        assert b.len() == 2 && b.first == 7 && b.agent().agent_id == "Shop(\"x\")"
+    }
+}
+
+test "the entries can be taken once" {
+    provide { golem.Rt, golem.raw.Raw } {
+        let b = log_batch("a", 7, 3, [])
+        defer golem.LogBatch.close(move b)
+        let raw = b.take_raw()?
+        assert raw.len() == 3 && b.len() == 0 && b.first == 7
+        Vec.drain_with(move raw) { move e => golem.api.oplog.OplogEntry.close(move e) }
+
+        // An empty answer would look like a batch without entries.
+        let calls = 0u32
+        let again = try { b.read() { _, _ => calls = calls + 1 }?; true } catch { golem.LogError.Failed(_) => false, _ => true }
+        assert !again && calls == 0
+    }
+}
+
+/// A second processor, whose state has another type.
+@derive(golem.LogProcessor)
+service Second {
+    fn new() -> str
+    fn process(mut cx: golem.Cx<str>, mut batch: golem.LogBatch) fails { golem.Cancelled }
+}
+
+layer Second.Live: Second needs { golem.Api } {
+    fn new() -> str { "x" }
+    fn process(mut cx: golem.Cx<str>, mut batch: golem.LogBatch) fails { golem.Cancelled } { () }
+}
+
+layer BothProcessors: golem.Component needs { golem.Api, Counting, Second } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        Counting.serve(mut call)?
+        Second.serve(mut call)?
+    }
+}
+
+layer ProcessorAndAgent: golem.Component needs { golem.Api, Counting } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        Counting.serve(mut call)?
+        if call.step("")? == 0 { call.describe(about_agent("Till")) }
+    }
+}
+
+layer OneProcessor: golem.Component needs { golem.Api, Counting } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { Counting.serve(mut call)? }
+}
+
+test "a component has one processor and nothing else" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Counting.Live, Second.Live, BothProcessors } {
+            assert mentions(golem.problems(), "Counting and Second are log processors")
+            // They must not get at each other's state.
+            let call = golem.Call.new(.Start, "", golem.new_tree(), .Anonymous, 0, [])
+            golem.Component.serve(mut call) catch { golem.Cancelled {} => () }
+            let (reply, _) = golem.Call.finish(move call)
+            assert reply is .NotProcessed(_)
+            golem.Reply.close(move reply)
+        }
+        provide { Counting.Live, ProcessorAndAgent } {
+            assert mentions(golem.problems(), "needs a component of its own")
+        }
+        provide { Counting.Live, OneProcessor } { assert golem.problems() == [] }
+    }
+}

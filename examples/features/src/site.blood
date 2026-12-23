@@ -1,0 +1,149 @@
+/// HTTP routers: they get whole requests, and answer with whole responses.
+namespace features;
+
+@derive(golem.Config)
+pub struct SiteConfig { pub greeting: str }
+
+/// A web site. Files come first, and `handle` gets what is left. The state is the
+/// greeting.
+@derive(golem.Router)
+@golem.Router(
+    mount: "/site",
+    cors: "https://friends.test",
+    files: "/=/site/index.html, /assets/*=/site/new, /assets/*=/site/old",
+    file_headers: "X-Frame-Options: DENY",
+)
+pub service Site {
+    fn new(config: golem.Settings<SiteConfig>) -> str
+
+    fn handle(
+        mut cx: golem.Cx<str>,
+        move request: golem.WebRequest,
+        mut answer: golem.Answer<golem.WebResponse>,
+    ) fails { golem.Cancelled }
+
+    fn openapi(greeting: str) -> str
+}
+
+pub layer Site.Live: Site needs { golem.Api } {
+    fn new(config: golem.Settings<SiteConfig>) -> str {
+        let found = config.get() catch { _ => return "no greeting" }
+        found.greeting
+    }
+
+    fn handle(
+        mut cx: golem.Cx<str>,
+        move request: golem.WebRequest,
+        mut answer: golem.Answer<golem.WebResponse>,
+    ) fails { golem.Cancelled } {
+        let greeting = cx.with_state { mut s => s.clone() }
+        let (head, body) = golem.WebRequest.split(move request)
+
+        // These two read the body. The others do not want it.
+        if head.path == "/site/shout" { shout(mut cx.io, mut answer, move body)?; return }
+        if head.path == "/site/size" { answer.send(size_page(mut cx.io, move body)?); return }
+        golem.Stream.close(move body)
+
+        answer.send(match head.path {
+            "/site/hello" => golem.WebResponse.text(mut cx.io, 200, "${greeting}, ${head.header("X-Name") ?? "stranger"}")?,
+            "/site/count" => count_page(mut cx.io, head.query ?? "")?,
+            "/site/cookies" => cookie_page(mut cx.io)?,
+            _ => {
+                let query = match head.query { .Some(q) => "?${q}", .None => "no query" }
+                golem.WebResponse.json(mut cx.io, 404, [head.method.clone(), head.path.clone(), query].to_vec())?
+            },
+        })
+    }
+
+    fn openapi(greeting: str) -> str {
+        "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Site\",\"version\":\"1\"},\"paths\":{\"/hello\":{\"get\":{\"responses\":{\"200\":{\"description\":\"A greeting\"}}}}}}"
+    }
+}
+
+/// Sends each part back in capitals, as soon as it is there.
+fn shout(
+    mut io: golem.Io,
+    mut answer: golem.Answer<golem.WebResponse>,
+    move body: golem.Stream<Vec<u8>>,
+) needs { golem.Api } fails { golem.Cancelled } {
+    let input = golem.Stream.open(move body, mut io)?
+    defer golem.Reader.close(move input)
+
+    let out = answer.respond(mut io, 200, [golem.WebHeader.new("content-type", "text/plain")].to_vec())?
+    errdefer golem.StreamWriter.abort(move out)
+
+    loop {
+        // Golem only sends lists of bytes.
+        let part = input.next(mut io) catch { golem.Cancelled {} => fail golem.Cancelled {}, _ => break }
+        let .Some(bytes) = part else { break }
+        let loud = [if b >= 'a' && b <= 'z' { b - 32 } else { b } for b in bytes]
+        if !out.write(mut io, move loud)? { break }
+    }
+    golem.StreamWriter.finish(move out)
+}
+
+/// The size of a body of at most ten bytes.
+fn size_page(
+    mut io: golem.Io,
+    move body: golem.Stream<Vec<u8>>,
+) -> golem.WebResponse needs { golem.Api } fails { golem.Cancelled } {
+    let (status, text) = try {
+        let all = golem.read_body(move body, mut io, 10)?
+        (200u16, "${all.len()} bytes")
+    } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        golem.BodyTooLarge { limit } => (413u16, "more than ${limit} bytes"),
+        golem.BadValue { reason } => (400u16, reason),
+    }
+    golem.WebResponse.text(mut io, status, text)?
+}
+
+/// Lets an ordinary agent count.
+fn count_page(mut io: golem.Io, name: str) -> golem.WebResponse needs { golem.Api } fails { golem.Cancelled } {
+    let (status, text) = try {
+        let tally = Tally.Client.new(name)?
+        defer Tally.Client.close(move tally)
+        (200u16, "${tally.count(mut io)?}")
+    } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        _ => (502u16, "the tally does not answer"),
+    }
+    golem.WebResponse.text(mut io, status, text)?
+}
+
+/// Two headers with the same name, and one that is no text.
+fn cookie_page(mut io: golem.Io) -> golem.WebResponse needs { golem.Api } fails { golem.Cancelled } {
+    let headers = [
+        golem.WebHeader.new("Set-Cookie", "a=1"),
+        golem.WebHeader.new("Set-Cookie", "b=2"),
+        golem.WebHeader { name: "x-bytes", value: [97u8, 200, 255].to_vec() },
+    ].to_vec()
+    golem.WebResponse.new(mut io, 200, headers, [])?
+}
+
+/// Sends requests back to those who have signed in, without looking at the body.
+@derive(golem.Router)
+@golem.Router(mount: "/mirror", auth: true)
+pub service Looking {
+    fn new() -> u32
+
+    fn glass(state: u32, who: golem.agent.common.Principal, move request: golem.WebRequest) -> golem.WebResponse
+}
+
+pub layer Looking.Live: Looking {
+    fn new() -> u32 { 0 }
+
+    fn glass(state: u32, who: golem.agent.common.Principal, move request: golem.WebRequest) -> golem.WebResponse {
+        let name = match who { .Oidc(v) => v.name ?? v.sub, _ => "nobody" }
+        let (head, body) = golem.WebRequest.split(move request)
+        let headers = [golem.WebHeader.new("x-for", name), golem.WebHeader.new("x-method", head.method)].to_vec()
+        golem.WebResponse.streaming(201, headers, move body)
+    }
+}
+
+/// Nothing but files.
+@derive(golem.Router)
+@golem.Router(mount: "/leaflet", files: "/*=/site")
+pub service Leaflet { fn new() -> u32 }
+
+pub layer Leaflet.Live: Leaflet { fn new() -> u32 { 0 } }

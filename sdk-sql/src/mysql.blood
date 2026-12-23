@@ -1,0 +1,321 @@
+/// MySQL, for Blood's `sql` package. See `PostgresDb` for how to provide it.
+namespace golem.sql;
+
+/// `address` has the form `mysql://user:secret@host:3306/shop`.
+///
+/// Golem keeps a table `golem_transactions` in the database, and MySQL differs
+/// from a direct connection in a few ways:
+/// - `TxMode.Exclusive` and `TxMode.ReadOnly` fail with `sql.Error.Usage`, and
+///   so do savepoints: MySQL refuses them in the form in which Golem sends them.
+/// - A deadlock or a lock that takes too long ends the whole transaction. What follows
+///   in it fails with `sql.Error.Transaction`, also when you have ignored the error.
+/// - As everywhere in MySQL, `create table` and the like commit the transaction that
+///   they stand in. This layer does not notice that.
+/// - `exec_script` does not undo the first statements when a later one fails.
+/// - When a crash of Golem interrupts a commit before MySQL has seen it, Golem asks
+///   for its outcome again and again, and the agent does not go on.
+pub layer MysqlDb(address: str): sql.Db, Mysql needs { golem.Api } {
+    let c: Keeper = new_connection()
+    defer mysql_close(c)
+
+    fn dialect() -> sql.Dialect { .Mysql }
+
+    fn run(
+        scope: sql.TxScope,
+        kind: sql.BatchKind,
+        text: str,
+        params: [sql.Val],
+        _id: u64,
+    ) -> sql.BatchOut fails { sql.Error } {
+        mysql_run(c, address, scope, kind, text, params) catch { e => fail mysql_failed(c, scope, e).kind() }
+    }
+
+    fn exec_script(text: str) fails { sql.Error } { mysql_script(c, address, text)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { mysql_begin(c, address, mode)? }
+    fn commit(id: u64) fails { sql.Error } { mysql_commit(c, id) catch { e => fail note(c, e).kind() } }
+    fn rollback(id: u64) fails { sql.Error } { mysql_rollback(c, id) catch { e => fail note(c, e).kind() } }
+
+    /// Neither Golem nor the database offers savepoints here.
+    fn run_savepoint(_id: u64, _op: sql.SavepointOp, _seq: u64) fails { sql.Error } { fail sql.Error.Usage }
+
+    fn query(scope: sql.TxScope, text: str, params: [MysqlValue]) -> Table<MysqlValue> fails { Problem } {
+        mysql_query(c, address, scope, text, params) catch { e => fail mysql_failed(c, scope, e) }
+    }
+
+    fn execute(scope: sql.TxScope, text: str, params: [MysqlValue]) -> u64 fails { Problem } {
+        mysql_execute(c, address, scope, text, params) catch { e => fail mysql_failed(c, scope, e) }
+    }
+
+    fn stream(scope: sql.TxScope, text: str, params: [MysqlValue]) -> MysqlStream fails { Problem } {
+        mysql_stream(c, address, scope, text, params) catch { e => fail mysql_failed(c, scope, e) }
+    }
+
+    fn last_problem() -> Option<Problem> { last_of(c) }
+}
+
+/// What Blood's `sql` package leaves out. See `Postgres` for how to use it. The
+/// places for parameters are `?`.
+pub service Mysql {
+    /// Returns all rows of the answer.
+    fn query(scope: sql.TxScope, text: str, params: [MysqlValue]) -> Table<MysqlValue> fails { Problem }
+
+    /// Returns how many rows the statement changed.
+    fn execute(scope: sql.TxScope, text: str, params: [MysqlValue]) -> u64 fails { Problem }
+
+    /// Reads a long answer in parts.
+    fn stream(scope: sql.TxScope, text: str, params: [MysqlValue]) -> MysqlStream fails { Problem }
+
+    /// The last problem of this layer, also of a statement of `sql.Db`.
+    fn last_problem() -> Option<Problem>
+}
+
+// ---------------------------------------------------------------------------
+// Answers in parts
+// ---------------------------------------------------------------------------
+
+/// A long answer. See `PostgresStream`.
+pub linear struct MysqlStream { priv c: Keeper, priv id: u64, priv columns: Vec<Column> }
+
+/// The columns of the answer.
+pub fn MysqlStream.columns(s: MysqlStream) -> Vec<Column> { s.columns.clone() }
+
+/// The next rows, or nothing at the end.
+pub fn MysqlStream.next(s: MysqlStream) -> Option<Table<MysqlValue>> needs { golem.Api } fails { Problem } {
+    let handle = stream_of(s.c, s.id)?
+    match (mysql_next(handle) catch { e => fail mysql_failed(s.c, scope_of(s.c, s.id), e) }) {
+        .Some(rows) => .Some(Table<MysqlValue> { columns: s.columns.clone(), rows }),
+        .None => .None,
+    }
+}
+
+fn mysql_next(handle: u32) -> Option<Vec<Vec<MysqlValue>>> needs { golem.Api } fails { Problem } {
+    let raw = golem.rdbms.mysql.DbResultStream.from_raw(handle)
+    defer mysql_keep_stream(move raw)
+    match (raw.get_next() catch { e => fail of_stream(mysql_problem(e)) }) {
+        .Some(rows) => .Some(mysql_rows(rows)),
+        .None => .None,
+    }
+}
+
+pub fn MysqlStream.close(move s: MysqlStream) needs { golem.Api } {
+    let MysqlStream { c, id, .. } = move s
+    if leave_stream(c, id) is .Some(handle) { mysql_close_stream(handle) }
+}
+
+fn mysql_close_stream(handle: u32) needs { golem.Api } {
+    golem.rdbms.mysql.DbResultStream.close(golem.rdbms.mysql.DbResultStream.from_raw(handle))
+}
+
+// ---------------------------------------------------------------------------
+// Handles
+// ---------------------------------------------------------------------------
+
+/// Where to run the statement `text`. This opens the connection when there is none.
+fn mysql_target(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    text: str,
+) -> Target needs { golem.Api } fails { Problem } {
+    check_statement(text, scope, .Mysql)?
+    if target_of(c, scope)? is .Some(t) { return t }
+
+    let raw = golem.rdbms.mysql.DbConnection.open(address) catch { e => fail mysql_problem(e) }
+    let handle = golem.rdbms.mysql.DbConnection.into_raw(move raw)
+    set_connection(c, handle)
+    .Connection(handle)
+}
+
+fn mysql_keep_connection(move raw: golem.rdbms.mysql.DbConnection) { let _ = golem.rdbms.mysql.DbConnection.into_raw(move raw) }
+fn mysql_keep_transaction(move raw: golem.rdbms.mysql.DbTransaction) { let _ = golem.rdbms.mysql.DbTransaction.into_raw(move raw) }
+fn mysql_keep_stream(move raw: golem.rdbms.mysql.DbResultStream) { let _ = golem.rdbms.mysql.DbResultStream.into_raw(move raw) }
+
+fn mysql_close(c: Keeper) needs { golem.Api } {
+    let (streams, transactions, connection) = take_all(c)
+    for handle in streams { mysql_close_stream(handle) }
+    for handle in transactions {
+        let raw = golem.rdbms.mysql.DbTransaction.from_raw(handle)
+        // Nobody is left to hear about a problem, and the database forgets the
+        // transaction in any case.
+        let _ = try raw.rollback()
+        golem.rdbms.mysql.DbTransaction.close(move raw)
+    }
+    if connection is .Some(handle) {
+        golem.rdbms.mysql.DbConnection.close(golem.rdbms.mysql.DbConnection.from_raw(handle))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Statements
+// ---------------------------------------------------------------------------
+
+fn mysql_rows(rows: Vec<golem.rdbms.mysql.DbRow>) -> Vec<Vec<MysqlValue>> { [[of_mysql(v) for v in row.values] for row in rows] }
+
+fn mysql_columns(columns: Vec<golem.rdbms.mysql.DbColumn>) -> Vec<Column> {
+    [Column { name: x.name.clone(), kind: x.db_type_name.clone() } for x in columns]
+}
+
+fn mysql_query(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    text: str,
+    params: [MysqlValue],
+) -> Table<MysqlValue> needs { golem.Api } fails { Problem } {
+    let values = [to_mysql(v) for v in params]
+    let answer = match mysql_target(c, address, scope, text)? {
+        .Connection(h) => {
+            let raw = golem.rdbms.mysql.DbConnection.from_raw(h)
+            defer mysql_keep_connection(move raw)
+            raw.query(text, values) catch { e => fail mysql_problem(e) }
+        },
+        .Transaction(h) => {
+            let raw = golem.rdbms.mysql.DbTransaction.from_raw(h)
+            defer mysql_keep_transaction(move raw)
+            raw.query(text, values) catch { e => fail mysql_problem(e) }
+        },
+    }
+    Table<MysqlValue> { columns: mysql_columns(answer.columns), rows: mysql_rows(answer.rows) }
+}
+
+fn mysql_execute(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    text: str,
+    params: [MysqlValue],
+) -> u64 needs { golem.Api } fails { Problem } {
+    let values = [to_mysql(v) for v in params]
+    let changed = match mysql_target(c, address, scope, text)? {
+        .Connection(h) => {
+            let raw = golem.rdbms.mysql.DbConnection.from_raw(h)
+            defer mysql_keep_connection(move raw)
+            raw.execute(text, values) catch { e => fail mysql_problem(e) }
+        },
+        .Transaction(h) => {
+            let raw = golem.rdbms.mysql.DbTransaction.from_raw(h)
+            defer mysql_keep_transaction(move raw)
+            raw.execute(text, values) catch { e => fail mysql_problem(e) }
+        },
+    }
+    changed
+}
+
+fn mysql_stream(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    text: str,
+    params: [MysqlValue],
+) -> MysqlStream needs { golem.Api } fails { Problem } {
+    let values = [to_mysql(v) for v in params]
+    let raw = match mysql_target(c, address, scope, text)? {
+        .Connection(h) => {
+            let raw = golem.rdbms.mysql.DbConnection.from_raw(h)
+            defer mysql_keep_connection(move raw)
+            raw.query_stream(text, values) catch { e => fail mysql_problem(e) }
+        },
+        .Transaction(h) => {
+            let raw = golem.rdbms.mysql.DbTransaction.from_raw(h)
+            defer mysql_keep_transaction(move raw)
+            raw.query_stream(text, values) catch { e => fail mysql_problem(e) }
+        },
+    }
+    errdefer golem.rdbms.mysql.DbResultStream.close(move raw)
+    let columns = mysql_columns(raw.get_columns() catch { e => fail of_stream(mysql_problem(e)) })
+    MysqlStream { c, id: add_stream(c, scope, golem.rdbms.mysql.DbResultStream.into_raw(move raw)), columns }
+}
+
+/// One statement of Blood's `sql` package.
+fn mysql_run(
+    c: Keeper,
+    address: str,
+    scope: sql.TxScope,
+    kind: sql.BatchKind,
+    text: str,
+    params: [sql.Val],
+) -> sql.BatchOut needs { golem.Api } fails { Problem } {
+    let values: Vec<MysqlValue> = []
+    for v in params { values.push(MysqlValue.of(v)?) }
+
+    match kind {
+        .Exec => .Exec { changes: count(mysql_execute(c, address, scope, text, values)?) },
+        .Query | .Returning => .Rows { rows: mysql_query(c, address, scope, text, values)?.to_rows<MysqlValue>()? },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transactions and scripts
+// ---------------------------------------------------------------------------
+
+/// Golem always begins the same kind of transaction.
+fn mysql_begin(
+    c: Keeper,
+    address: str,
+    mode: sql.TxMode,
+) -> u64 needs { golem.Api } fails { sql.Error } {
+    if mode is .Exclusive || mode is .ReadOnly { fail sql.Error.Usage }
+    mysql_open_transaction(c, address) catch { e => fail note(c, e).kind() }
+}
+
+fn mysql_open_transaction(c: Keeper, address: str) -> u64 needs { golem.Api } fails { Problem } {
+    let handle = match mysql_target(c, address, .Auto, "")? { .Connection(h) | .Transaction(h) => h }
+    let connection = golem.rdbms.mysql.DbConnection.from_raw(handle)
+    defer mysql_keep_connection(move connection)
+    let raw = connection.begin_transaction() catch { e => fail mysql_problem(e) }
+    add_transaction(c, golem.rdbms.mysql.DbTransaction.into_raw(move raw))
+}
+
+/// The transaction has ended afterwards. When this fails, nothing of it stays, and
+/// the `rollback` that follows has nothing left to do.
+fn mysql_commit(c: Keeper, id: u64) needs { golem.Api } fails { Problem } {
+    let handle = transaction_of(c, id)?
+    check_idle(c, id)?
+    let raw = golem.rdbms.mysql.DbTransaction.from_raw(handle)
+    defer golem.rdbms.mysql.DbTransaction.close(move raw)
+    remove_transaction(c, id)
+    raw.commit() catch { e => {
+        add_undone(c, id)
+        fail mysql_problem(e)
+    } }
+}
+
+/// The transaction has ended afterwards, whether or not this fails.
+fn mysql_rollback(c: Keeper, id: u64) needs { golem.Api } fails { Problem } {
+    if take_undone(c, id) { return }
+    let handle = transaction_of(c, id)?
+    for stream in take_streams(c, id) { mysql_close_stream(stream) }
+
+    let raw = golem.rdbms.mysql.DbTransaction.from_raw(handle)
+    defer golem.rdbms.mysql.DbTransaction.close(move raw)
+    remove_transaction(c, id)
+    raw.rollback() catch { e => fail mysql_problem(e) }
+}
+
+/// Keeps the problem of a statement, and gives it back.
+///
+/// Where MySQL has undone the whole transaction, it would run what follows on its own,
+/// and Golem would still report a successful commit. So the transaction ends here, too:
+/// everything else in it fails with `Problem.NoTransaction`, only its rollback does not.
+fn mysql_failed(c: Keeper, scope: sql.TxScope, p: Problem) -> Problem needs { golem.Api } {
+    if undoes_transaction(p) {
+        match scope {
+            .In(id) => {
+                let _ = try mysql_rollback(c, id)
+                add_undone(c, id)
+            },
+            .Auto => (),
+        }
+    }
+    note(c, p)
+}
+
+/// One statement after the other. The first problem ends the script, and what
+/// ran before it stays.
+fn mysql_script(c: Keeper, address: str, text: str) needs { golem.Api } fails { sql.Error } {
+    let list = statements(text, .Mysql)?
+    for s in list { if controls_transaction(s, .Mysql)? { fail sql.Error.Usage } }
+    for s in list {
+        let _ = mysql_execute(c, address, .Auto, s, []) catch { e => fail note(c, e).kind() }
+    }
+}

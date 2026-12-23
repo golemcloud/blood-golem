@@ -1,0 +1,48 @@
+/// Tests that run on this machine, without Golem: `blood test examples/counter`.
+///
+/// `golem.Rt` and `golem.raw.Raw` stand for the host. They let code that needs
+/// `golem.Api` compile, but a call that would reach Golem stops the test. So test the
+/// logic and the types here, and the rest on a server.
+namespace counter;
+
+test "a counter adds, and refuses large steps" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Counter.Live } {
+            let state = Counter.new("a")
+            assert Counter.add(mut state, 3)? == 3
+            assert Counter.add(mut state, 1000)? == 1003
+
+            let limit = try { Counter.add(mut state, 1001)?; 0 } catch { TooBig { limit } => limit }
+            assert limit == 1000
+            assert state.total == 1003
+        }
+    }
+}
+
+test "the log shows the last steps" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Counter.Live } {
+            verify.property(seed: 1, trials: 200) { mut t =>
+                let state = Counter.new("a")
+                let steps = [t.pick(1000) for _ in 0..t.pick(9)]
+                for by in steps { let _ = Counter.add(mut state, by) catch { _ => return false } }
+
+                let last = t.pick(12).to_u32()
+                let all = ["+${by}" for by in steps]
+                let from = if last.to_u64() > all.len() { 0 } else { all.len() - last.to_u64() }
+                Counter.log(state, last) == all.slice(from, all.len())
+            }
+        }
+    }
+}
+
+test "an entry keeps its value on the way to another agent" {
+    let entry = Entry { note: "tea", by: 2, tags: ["a", "b"] }
+
+    let sent = golem.pack(entry.clone())
+    defer golem.forget_tree(move sent)
+    assert golem.from_tree<Entry>(sent)? == entry
+
+    // The same as JSON, which is what the command line and HTTP use.
+    assert golem.from_json<Entry>(golem.to_json(entry)?)? == entry
+}

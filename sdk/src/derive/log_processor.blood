@@ -1,0 +1,202 @@
+/// `@derive(golem.LogProcessor)`: turns a service into a plugin that reads the logs of
+/// other agents.
+namespace golem;
+
+/// Turns a service into a log processor: a plugin that Golem feeds with everything
+/// that other agents write into their logs.
+///
+/// ```
+/// @derive(golem.LogProcessor)
+/// service Watcher {
+///     fn new() -> Seen
+///     fn process(mut cx: golem.Cx<Seen>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed }
+/// }
+///
+/// layer App: golem.Component needs { golem.Api, Watcher } {
+///     fn serve(mut call: golem.Call) fails { golem.Cancelled } { Watcher.serve(mut call)? }
+/// }
+/// ```
+///
+/// `new` returns the state, which has to be `std.Json`: Golem can save it, so that
+/// the processor recovers faster. `process` handles a part of the log of one agent.
+/// It may use several processors at the same time, also for the same agent, so the
+/// state is only good for what may be incomplete.
+///
+/// Golem hands over each batch once, and does not come back to it:
+/// - A crash of Golem in the middle of `process` goes on where it was, but a request
+///   that was under way can arrive twice. `batch.agent()` and `batch.first` tell the
+///   receiver that it knows a report already, and so does the header
+///   `idempotency-key` that Golem adds to HTTP requests.
+/// - After `golem.NotProcessed`, this batch is lost.
+/// - After a trap, such as a failed `assert` or an index out of range, Golem 1.6 does not
+///   use the processor again, but still sends it logs, which are lost. Check what you
+///   read, and prefer `golem.NotProcessed`.
+///
+/// The numbers of two batches of an agent can have a gap, where Golem has written
+/// entries only for itself.
+///
+/// Golem saves the state after every ten batches. When JSON cannot hold it, because of a
+/// NaN or an infinity, Golem restarts the processor each time instead.
+///
+/// A component has one log processor and no agents. Build it with
+/// `build-component.sh DIR OUT.wasm log-processor`, deploy it, and register it with
+/// `golem plugin register`. `golem.yaml` of an application then lists it below
+/// `plugins`.
+@deriver(golem.derive_log_processor, outputs: ["fn {T}.serve"], uses: [
+    golem.Rt, golem.raw.Raw, golem.Io, golem.Cx, golem.Cx.new, golem.Cx.end, golem.Cancelled,
+    golem.Call, golem.LogBatch, golem.LogBatch.close, golem.NotProcessed, golem.BadValue,
+    golem.Call.log_step, golem.Call.state, golem.Call.started, golem.Call.take_batch,
+    golem.Call.processed, golem.Call.not_processed, golem.Call.bad_input,
+    golem.Call.saved_json, golem.Call.load_json, golem.take_state, golem.put_state,
+])
+pub trait LogProcessor {}
+
+const PROCESS: str = "fn process(mut cx: golem.Cx<S>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed }"
+
+/// Refuses a `process` that `serve` could not call.
+fn AgentPlan.check_process(p: AgentPlan, sig: std.meta.FnSig) fails { std.meta.Refused } {
+    let fits = sig.params.len() == 2 && std.meta.ty_node(p.s, sig.return_type) is .Unit
+    if fits {
+        let state = argument_of(p.s, sig.params[0].ty, "golem.Cx")
+        fits = state is .Some(ty) && ty.id == p.state.id
+            && is_named(p.s, sig.params[1].ty, "golem.LogBatch")
+            && std.meta.is_inout(sig.params[0].convention)
+            && std.meta.is_inout(sig.params[1].convention)
+    }
+    let cancels = false
+    for f in sig.fails {
+        match std.meta.def_info(p.s, f).path {
+            "golem.Cancelled" => { cancels = true },
+            "golem.NotProcessed" => (),
+            other => fail golem.derive.refuse("process", "it cannot fail with `${other}`; use `golem.NotProcessed`"),
+        }
+    }
+    if !fits || !cancels { fail golem.derive.refuse("process", "write it as `${PROCESS}`, where `new` returns the `S`") }
+}
+
+/// Handles one batch:
+///
+///     try {
+///         let at_ = call.state()
+///         let cx_ = Cx.new<S>(at_)
+///         defer Cx.end(move cx_)
+///         let batch_ = call.take_batch()
+///         defer LogBatch.close(move batch_)
+///         Watcher.process(mut cx_, mut batch_)?
+///         call.processed()
+///     } catch { NotProcessed { reason: why_ } => call.not_processed(why_) }
+fn AgentPlan.serve_process(
+    mut p: AgentPlan,
+    sig: std.meta.FnSig,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let args = [
+        golem.derive.inout(golem.derive.local(mut p.b, "cx_")),
+        golem.derive.inout(golem.derive.local(mut p.b, "batch_")),
+    ]
+    let run = golem.derive.member(mut p.b, p.s.target, "process", [], args.to_vec())
+    let run = golem.derive.ask(mut p.b, run)
+    let here = p.here()
+    let done = p.call("Call.processed", [], [here])?
+    let body = golem.derive.block(mut p.b, [run], done)
+
+    let shut = p.call("LogBatch.close", [], [golem.derive.moved(golem.derive.local(mut p.b, "batch_"))])?
+    let held = std.meta.push_expr(mut p.b, .Defer { action: shut, body })
+    let here = p.here()
+    let take = p.call("Call.take_batch", [], [here])?
+    body = golem.derive.bind(mut p.b, "batch_", p.ty("golem.LogBatch", [])?, take, held)
+
+    let shut = p.call("Cx.end", [p.state], [golem.derive.moved(golem.derive.local(mut p.b, "cx_"))])?
+    let held = std.meta.push_expr(mut p.b, .Defer { action: shut, body })
+    let open = p.call("Cx.new", [p.state], [golem.derive.read(golem.derive.local(mut p.b, "at_"))])?
+    body = golem.derive.bind(mut p.b, "cx_", p.ty("golem.Cx", [p.state])?, open, held)
+
+    let asked = p.asked()
+    let handle = p.call("Call.state", [], [asked])?
+    body = golem.derive.bind(mut p.b, "at_", p.u64_ty, handle, body)
+
+    let can_fail = false
+    for f in sig.fails { if std.meta.def_info(p.s, f).path == "golem.NotProcessed" { can_fail = true } }
+    if !can_fail { return body }
+
+    let here = p.here()
+    let why = golem.derive.read(golem.derive.local(mut p.b, "why_"))
+    let reply = p.call("Call.not_processed", [], [here, why])?
+    let bind = std.meta.push_pat(mut p.b, .Bind { name: "why_" })
+    let pat = std.meta.push_pat(
+        mut p.b,
+        .Struct { ty: p.def("golem.NotProcessed")?, fields: [std.meta.PatField { name: "reason", pat: bind }] },
+    )
+    let arm = golem.derive.arm(mut p.b, pat, reply)
+    std.meta.push_expr(mut p.b, .Try { body, arms: [arm], pass_on: true })
+}
+
+/// The attributes of agents and tools would do nothing here.
+fn no_options(s: std.meta.Schema, attrs: Vec<std.meta.Attr>, field: str) fails { std.meta.Refused } {
+    for a in attrs {
+        let path = path_of(s, a.by)
+        if path.starts_with("golem.") { fail golem.derive.refuse(field, "a log processor has no use for `@${path}`") }
+    }
+}
+
+fn plan_log_processor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Service { ops, attrs, .. } = info.shape else {
+        fail golem.derive.refuse("", "golem.LogProcessor can be derived for a service")
+    }
+    no_options(s, attrs, "")?
+    for op in ops { no_options(s, op.attrs, op.sig.name)? }
+    let new: Option<std.meta.FnSig> = .None
+    let process: Option<std.meta.FnSig> = .None
+    for op in ops {
+        match op.sig.name {
+            "new" => { new = .Some(op.sig.clone()) },
+            "process" => { process = .Some(op.sig.clone()) },
+            other => fail golem.derive.refuse(other, "a log processor only has `new` and `process`"),
+        }
+    }
+    let .Some(new) = new else { fail golem.derive.refuse("", "a log processor needs `fn new() -> S`, which returns its state") }
+    let .Some(process) = process else { fail golem.derive.refuse("", "a log processor needs `${PROCESS}`") }
+    if !new.params.is_empty() || !new.fails.is_empty() {
+        fail golem.derive.refuse("new", "write it as `fn new() -> S`: nobody could give it anything, or hear of a failure")
+    }
+
+    let p = new_plan(s, info, [], .Some(new.return_type), false)?
+    p.check_process(process)?
+
+    let made = golem.derive.member(mut p.b, p.s.target, "new", [], [])
+    let bodies = [p.load_started(made)?, p.serve_process(process)?, p.save_state(false)?, p.load_state(false)?]
+    let arms: Vec<std.meta.MatchArm> = []
+    for i in 0..bodies.len() {
+        let pat = std.meta.push_pat(mut p.b, .Lit { lit: .U32 { value: i.to_u32() + 1 } })
+        arms.push(golem.derive.arm(mut p.b, pat, bodies[i]))
+    }
+    let nothing = std.meta.unit(mut p.b)
+    let any = std.meta.push_pat(mut p.b, .Wildcard)
+    arms.push(golem.derive.arm(mut p.b, any, nothing))
+
+    let asked = p.here()
+    let word = p.str(p.info.name)
+    let step = p.call("Call.log_step", [], [asked, word])?
+    let step = golem.derive.ask(mut p.b, step)
+    let choice = golem.derive.choose(mut p.b, golem.derive.local(mut p.b, "step_"), move arms)
+    let call = p.ty("golem.Call", [])?
+    let needs = p.needs.clone()
+    needs.push(golem.derive.named(mut p.b, p.s.target, []))
+    std.meta.items(p.b, [.Fn {
+        name: "${p.info.name}.serve",
+        params: [param_sig("call", call, .Inout)],
+        return_type: p.unit,
+        needs,
+        overflow: .Default,
+        body: golem.derive.bind(mut p.b, "step_", p.u32_ty, step, choice),
+    }])
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_log_processor(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        plan_log_processor(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}

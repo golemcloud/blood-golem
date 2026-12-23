@@ -1,0 +1,8 @@
+Package {
+    name: "golem"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["blood_*", "rt_*", "wit_*"]
+        common: Link { c_sources: ["bindings/c/rt.c", "bindings/c/shims.c"], include_dirs: ["bindings/c", "bindings/c/libc"] }
+    }
+}

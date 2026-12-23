@@ -1,0 +1,150 @@
+/// The entry point of the component. Only `App` and the list of layers change
+/// from one project to the next.
+namespace features.main;
+
+/// Everything this component offers. Each agent and each tool takes the calls that are meant
+/// for it and leaves the others alone.
+layer App: golem.Component needs {
+    golem.Api,
+    features.Laboratory,
+    features.Vault,
+    features.Echo,
+    features.Picky,
+    features.Station,
+    features.Depot,
+    features.Courier,
+    features.Meter,
+    features.Tally,
+    features.Historian,
+    features.Visitor,
+    features.Guard,
+    features.Parcels,
+    features.Clerk,
+    features.Gallery,
+    features.Curator,
+    features.Print,
+    features.Scan,
+    features.Borrower,
+    features.Lender,
+    features.Press,
+    features.Stubborn,
+    features.Streamer,
+    features.Listener,
+    features.Relay,
+    features.Explorer,
+    features.Site,
+    features.Looking,
+    features.Leaflet,
+    features.Pipe,
+    features.Plumber,
+    features.Grep,
+    features.Shell,
+    features.Toolbox,
+    features.Say,
+    features.Manners,
+    features.Audit,
+    features.Scale,
+    features.NewScale,
+    features.Twin,
+    features.Moment,
+} {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        features.Laboratory.serve(mut call)?
+        features.Vault.serve(mut call)?
+        features.Echo.serve(mut call)?
+        features.Picky.serve(mut call)?
+        features.Station.serve(mut call)?
+        features.Depot.serve(mut call)?
+        features.Courier.serve(mut call)?
+        features.Meter.serve(mut call)?
+        features.Tally.serve(mut call)?
+        features.Historian.serve(mut call)?
+        features.Visitor.serve(mut call)?
+        features.Guard.serve(mut call)?
+        features.Parcels.serve(mut call)?
+        features.Clerk.serve(mut call)?
+        features.Gallery.serve(mut call)?
+        features.Curator.serve(mut call)?
+        features.Print.serve(mut call)?
+        features.Scan.serve(mut call)?
+        features.Borrower.serve(mut call)?
+        features.Lender.serve(mut call)?
+        features.Press.serve(mut call)?
+        features.Stubborn.serve(mut call)?
+        features.Streamer.serve(mut call)?
+        features.Listener.serve(mut call)?
+        features.Relay.serve(mut call)?
+        features.Explorer.serve(mut call)?
+        features.Site.serve(mut call)?
+        features.Looking.serve(mut call)?
+        features.Leaflet.serve(mut call)?
+        features.Pipe.serve(mut call)?
+        features.Plumber.serve(mut call)?
+        features.Grep.serve(mut call)?
+        features.Shell.serve(mut call)?
+        features.Toolbox.serve(mut call)?
+        features.Say.serve(mut call)?
+        features.Manners.serve(mut call)?
+        features.Audit.serve(mut call)?
+        features.Scale.serve(mut call)?
+        features.NewScale.serve(mut call)?
+        features.Twin.serve(mut call)?
+        features.Moment.serve(mut call)?
+    }
+}
+
+/// How everything works.
+bundle Everything = {
+    golem.Machine,
+    features.Laboratory.Live,
+    features.Vault.Live,
+    features.Echo.Live,
+    features.Picky.Live,
+    features.Station.Live,
+    features.Depot.Live,
+    features.Courier.Live,
+    features.Meter.Live,
+    features.Tally.Live,
+    features.Historian.Live,
+    features.Visitor.Live,
+    features.Guard.Live,
+    features.Parcels.Live,
+    features.Clerk.Live,
+    features.Gallery.Live,
+    features.Curator.Live,
+    features.Print.Live,
+    features.Scan.Live,
+    features.Borrower.Live,
+    features.Lender.Live,
+    features.Press.Live,
+    features.Stubborn.Live,
+    features.Streamer.Live,
+    features.Listener.Live,
+    features.Relay.Live,
+    features.Explorer.Live,
+    features.Site.Live,
+    features.Looking.Live,
+    features.Leaflet.Live,
+    features.Pipe.Live,
+    features.Plumber.Live,
+    features.Grep.Live,
+    features.Shell.Live,
+    features.Toolbox.Live,
+    features.Say.Live,
+    features.Manners.Live,
+    features.Audit.Live,
+    features.Scale.Live,
+    features.NewScale.Live,
+    features.Twin.Live,
+    features.Moment.Live,
+    App,
+}
+
+/// Golem enters the component here. A `provide` may only use what the ones around it
+/// provide, so the SDK's runtime comes first and the agents last.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Everything } { golem.entry.dispatch(export, state, args) }
+    }
+}

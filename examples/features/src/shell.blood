@@ -1,0 +1,163 @@
+/// An agent that uses the tool `grep`. `golem.yaml` has to allow it.
+namespace features;
+
+/// The state counts the finished calls.
+@derive(golem.Agent)
+pub service Shell {
+    fn new(name: str) -> u32
+
+    /// A call for only its result. `.None` stands for a default.
+    fn count(mut cx: golem.Cx<u32>, pattern: str, lines: Vec<str>) -> u32
+        fails { golem.Cancelled, golem.RemoteError }
+
+    /// A call that can fail in the ways that the tool declares.
+    fn search(mut cx: golem.Cx<u32>, text: str, pattern: str) -> Vec<Hit>
+        fails { golem.Cancelled, golem.RemoteError, BadPattern, NoMatch, golem.InputFailed }
+
+    /// Everything that the tool prints: `out`, `err`, and whether it found something.
+    fn printed(mut cx: golem.Cx<u32>, text: str, pattern: str) -> (str, str, bool)
+        fails { golem.Cancelled, golem.RemoteError }
+
+    /// Two parameters that do not go together.
+    fn against_the_rules(mut cx: golem.Cx<u32>) -> u32
+        fails { golem.Cancelled, golem.RemoteError, BadPattern, NoMatch, golem.InputFailed }
+
+    /// Sends the input piece by piece, and reads the output meanwhile.
+    fn talk(mut cx: golem.Cx<u32>, pieces: Vec<str>, pattern: str) -> str
+        fails { golem.Cancelled, golem.RemoteError, golem.InputFailed }
+
+    /// Sends and receives `lines` lines, more than any buffer holds.
+    fn flood(mut cx: golem.Cx<u32>, lines: u32) -> (u64, u32) fails { golem.Cancelled, golem.RemoteError }
+
+    /// Several calls at the same time.
+    fn many(mut cx: golem.Cx<u32>, calls: u32) -> Vec<str> fails { golem.Cancelled, golem.RemoteError }
+
+    /// Starts a call that has no input to go on with, and stops it.
+    fn give_up(mut cx: golem.Cx<u32>) -> str fails { golem.Cancelled, golem.RemoteError }
+
+    fn trigger(state: u32) fails { golem.RemoteError }
+
+    /// A tool that does not exist, or is not allowed.
+    fn call_other(mut cx: golem.Cx<u32>, name: str) -> str fails { golem.Cancelled, golem.RemoteError }
+
+    fn finished(state: u32) -> u32
+}
+
+fn done(mut cx: golem.Cx<u32>) needs { golem.Api } { cx.with_state { mut n => n = n + 1 } }
+
+fn text_of(bytes: Vec<u8>) -> str { std.text.from_utf8_slice(bytes) catch { _ => "no text" } }
+
+layer Shell.Live: Shell needs { golem.Api } {
+    fn new(name: str) -> u32 { 0 }
+
+    fn count(mut cx: golem.Cx<u32>, pattern: str, lines: Vec<str>) -> u32
+        fails { golem.Cancelled, golem.RemoteError }
+    {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+        let n = grep.count(mut cx.io, pattern, lines, .None, Map.new<str, u32>(), .None)?
+        done(mut cx)
+        n
+    }
+
+    fn search(mut cx: golem.Cx<u32>, text: str, pattern: str) -> Vec<Hit>
+        fails { golem.Cancelled, golem.RemoteError, BadPattern, NoMatch, golem.InputFailed }
+    {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+        let hits = grep.run(mut cx.io, std.bytes.of_str(text), pattern, true, false, .None, .None)?
+        done(mut cx)
+        hits
+    }
+
+    fn printed(mut cx: golem.Cx<u32>, text: str, pattern: str) -> (str, str, bool)
+        fails { golem.Cancelled, golem.RemoteError }
+    {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+        let found = grep.run_call(pattern, false, false, .Some(2), .Some(.Always))
+            .run_with(mut cx.io, std.bytes.of_str(text))?
+        done(mut cx)
+        (text_of(found.stdout), text_of(found.stderr), found.result is .Ok(_))
+    }
+
+    fn against_the_rules(mut cx: golem.Cx<u32>) -> u32
+        fails { golem.Cancelled, golem.RemoteError, BadPattern, NoMatch, golem.InputFailed }
+    {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+        grep.run(mut cx.io, std.bytes.of_str("x"), "x", true, true, .None, .None)?.len().to_u32()
+    }
+
+    fn talk(mut cx: golem.Cx<u32>, pieces: Vec<str>, pattern: str) -> str
+        fails { golem.Cancelled, golem.RemoteError, golem.InputFailed }
+    {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+        let run = grep.run_call(pattern, false, false, .None, .None).start_open()?
+        defer golem.ToolRun.close(move run)
+
+        for piece in pieces { if !run.write(mut cx.io, std.bytes.of_str(piece))? { break } }
+        run.end_stdin(mut cx.io)?
+
+        let out: Vec<u8> = []
+        loop {
+            let .Some(bytes) = run.next_stdout(mut cx.io)? else { break }
+            for b in bytes { out.push(b) }
+        }
+        let _ = run.wait(mut cx.io)?
+        done(mut cx)
+        text_of(out)
+    }
+
+    fn flood(mut cx: golem.Cx<u32>, lines: u32) -> (u64, u32) fails { golem.Cancelled, golem.RemoteError } {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+        let text = std.text.join(["line number ${i} of a long text" for i in 0u32..lines], "\n")
+        let found = grep.run_call("number", false, false, .Some(lines), .None).run_with(mut cx.io, std.bytes.of_str(text))?
+        done(mut cx)
+        (found.stdout.len(), match found.result { .Ok(hits) => hits.len().to_u32(), .Err(_) => 0 })
+    }
+
+    fn many(mut cx: golem.Cx<u32>, calls: u32) -> Vec<str> fails { golem.Cancelled, golem.RemoteError } {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+
+        let runs = Vec.new_linear<golem.ToolRun<str>>()
+        defer Vec.drain_with(move runs) { move r => golem.ToolRun.close(move r) }
+        for i in 0u32..calls { runs.push_linear(grep.shout_call("call ${i}").start()?) }
+
+        let out: Vec<str> = []
+        for i in 0..runs.len() { out.push(runs[i].wait(mut cx.io)?) }
+        done(mut cx)
+        out
+    }
+
+    fn give_up(mut cx: golem.Cx<u32>) -> str fails { golem.Cancelled, golem.RemoteError } {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+        let run = grep.run_call("x", false, false, .None, .None).start_open()?
+        defer golem.ToolRun.close(move run)
+        run.cancel()
+        let why = try { let _ = run.wait(mut cx.io)?; "it finished" } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => "${e}",
+        }
+        done(mut cx)
+        why
+    }
+
+    fn trigger(state: u32) fails { golem.RemoteError } {
+        let grep = Grep.Client.new()?
+        defer Grep.Client.close(move grep)
+        grep.shout_call("nobody listens").trigger()?
+    }
+
+    fn call_other(mut cx: golem.Cx<u32>, name: str) -> str fails { golem.Cancelled, golem.RemoteError } {
+        let grep = Grep.Client.named(name)?
+        defer Grep.Client.close(move grep)
+        grep.shout(mut cx.io, "hello")?
+    }
+
+    fn finished(state: u32) -> u32 { state }
+}

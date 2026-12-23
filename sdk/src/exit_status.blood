@@ -1,0 +1,11 @@
+/// The exit status of a tool that stands for a program.
+namespace golem.tool;
+
+/// As the result of a command, this is the status that a shell sees, as in the
+/// built-in tool `bash`. Any other result is printed there, with the status 0.
+///
+/// ```
+/// fn run(mut io: golem.Io, script: str) -> golem.tool.ProcessExitStatus fails { golem.Cancelled }
+/// ```
+@derive(golem.Schema, Eq, Show)
+pub struct ProcessExitStatus { pub exit_code: u8 }

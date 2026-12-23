@@ -1,0 +1,200 @@
+/// Permission cards: `golem.yaml` gives visitors a card that does not let them
+/// use the network. A guard changes that for a while.
+namespace features;
+
+/// Tries to reach a server.
+@derive(golem.Agent)
+pub service Visitor {
+    fn new(name: str) -> str
+
+    /// The status of the answer.
+    fn visit(mut cx: golem.Cx<str>, url: str) -> u16 fails { golem.Cancelled, Broken }
+
+    /// The kinds of the cards in the wallet.
+    fn wallet(state: str) -> Vec<str>
+}
+
+@derive(golem.Schema, Eq, Show)
+pub struct CardReport {
+    pub grants: u64,
+    /// Whether the first card is the parent of the second one.
+    pub related: bool,
+    pub expires: Option<std.time.Timestamp>,
+    pub revoked: u32,
+    /// What Golem said when the second card was used after that.
+    pub afterwards: str,
+}
+
+/// Hands out permissions.
+@derive(golem.Agent)
+pub service Guard {
+    fn new(name: str) -> str
+
+    /// Makes a card, a second one from it, and revokes both.
+    fn cards(state: str) -> CardReport fails { Broken }
+
+    /// Lets a visitor use the network for a single call.
+    fn lend(
+        mut cx: golem.Cx<str>,
+        visitor: str,
+        server: str,
+        path: str,
+    ) -> u16 fails { golem.Cancelled, Broken }
+
+    /// Gives a visitor a card for a server, calls it, revokes the card, and
+    /// calls it again. Returns what the calls said.
+    fn give(
+        mut cx: golem.Cx<str>,
+        visitor: str,
+        server: str,
+        path: str,
+    ) -> (str, str) fails { golem.Cancelled, Broken }
+
+    /// The classes of things that permissions are about.
+    fn classes(state: str) -> Vec<str>
+}
+
+pub layer Visitor.Live: Visitor needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn visit(mut cx: golem.Cx<str>, url: str) -> u16 fails { golem.Cancelled, Broken } {
+        let answer = golem.HttpRequest.get(url).send(mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.HttpError.Denied => fail Broken { why: "denied" },
+            _ => fail Broken { why: "no answer" },
+        }
+        defer golem.HttpResponse.close(move answer)
+        answer.status
+    }
+
+    fn wallet(state: str) -> Vec<str> { wallet_kinds() }
+}
+
+fn wallet_kinds() -> Vec<str> needs { golem.Api } {
+    let kinds: Vec<str> = []
+    Vec.drain_with(golem.wallet()) { move card =>
+        kinds.push(match move card {
+            .Concrete(c) => { golem.Card.close(move c); "concrete" },
+            .Template(c) => { golem.Card.close(move c); "template" },
+            .Scope(c) => { golem.Card.close(move c); "scope" },
+        })
+    }
+    kinds
+}
+
+fn card_broken(e: golem.permissions.types.PermissionError) -> Broken { Broken { why: card_problem(e) } }
+
+fn card_problem(e: golem.permissions.types.PermissionError) -> str {
+    match e {
+        .CardRevoked(_) => "revoked",
+        .CardExpired(_) => "expired",
+        .NotPermitted(why) => "not permitted: ${why}",
+        .LowerBoundTooBroad(why) | .UpperBoundTooBroad(why) => "too broad: ${why}",
+        .WalletMultiSourceRequired(why) | .InstallRecipientMismatch(why) | .UnknownResourceClass(why)
+        | .InvalidPattern(why) | .InvalidVerb(why) | .InvalidOwner(why) | .InvalidRecipient(why) => why.clone(),
+    }
+}
+
+/// A card that only says what its holder may do now.
+fn allowing(move grants: Vec<golem.Grant>) -> golem.CardBounds {
+    golem.CardBounds { lower: golem.Grants { allow: grants } }
+}
+
+fn network(server: str) -> golem.Grant { golem.Grant.new("network", "connect", server) }
+
+fn concrete(move card: golem.NewCard) -> golem.Card<golem.Concrete> needs { golem.Api } fails { Broken } {
+    match move card {
+        .Concrete(card) => card,
+        .Template(card) => { golem.Card.close(move card); fail Broken { why: "a template" } },
+    }
+}
+
+/// Calls a visitor and puts the result into words.
+fn visit_text(
+    mut io: golem.Io,
+    visitor: Visitor.Client,
+    url: str,
+) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
+    try { let status = visitor.visit(mut io, url)?; "status ${status}" } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        Broken { why } => why.clone(),
+        e => fail Broken { why: std.text.show(e) },
+    }
+}
+
+pub layer Guard.Live: Guard needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn cards(state: str) -> CardReport fails { Broken } {
+        let both = allowing([network("a.example.com:443"), network("b.example.com:443")])
+        let first = concrete(golem.new_card(both, .None) catch { e => fail card_broken(e) })?
+        let second = {
+            errdefer golem.Card.close(move first)
+            let hour = std.time.Duration { ns: 3600000000000 }
+            let only_a = allowing([network("a.example.com:443")])
+            concrete(first.derive(only_a, .Some(hour)) catch { e => fail card_broken(e) })?
+        }
+        defer golem.Card.close(move second)
+
+        let related = second.parents().contains(first.id())
+        let expires = second.expires_at()
+        let grants = try { second.inspect()?.lower.allow.len() } catch { _ => 0 }
+
+        let revoked = golem.Card.revoke(move first) catch { e => fail card_broken(e) }
+        let afterwards = try { let _ = second.inspect()?; "still valid" } catch { e => card_problem(e) }
+        CardReport { grants, related, expires, revoked, afterwards }
+    }
+
+    fn lend(
+        mut cx: golem.Cx<str>,
+        visitor: str,
+        server: str,
+        path: str,
+    ) -> u16 fails { golem.Cancelled, Broken } {
+        let parents = golem.wallet()
+        defer Vec.drain_with(move parents) { move c => golem.WalletCard.close(move c) }
+        let card = golem.scope_card(parents, allowing([network(server)])) catch { e => fail card_broken(e) }
+        defer golem.Card.close(move card)
+
+        let client = Visitor.Client.new(visitor) catch { e => fail Broken { why: std.text.show(e) } }
+        defer Visitor.Client.close(move client)
+
+        let call = client.visit_call("http://${server}${path}").start_with(card)
+        defer golem.Pending.close(move call)
+        let answer = call.wait(mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail Broken { why: std.text.show(e) },
+        }
+        match answer { .Ok(status) => status, .Err(e) => fail e.clone() }
+    }
+
+    fn give(
+        mut cx: golem.Cx<str>,
+        visitor: str,
+        server: str,
+        path: str,
+    ) -> (str, str) fails { golem.Cancelled, Broken } {
+        let id = match golem.agent_id("blood:features", "Visitor(${std.json.encode(visitor)})") {
+            .Some(id) => id.clone(),
+            .None => fail Broken { why: "no visitor" },
+        }
+        let client = Visitor.Client.new(visitor) catch { e => fail Broken { why: std.text.show(e) } }
+        defer Visitor.Client.close(move client)
+
+        let allowed = allowing([network(server)])
+        let parent = concrete(golem.new_card(allowed, .None) catch { e => fail card_broken(e) })?
+        let before = {
+            errdefer golem.Card.close(move parent)
+            let child = concrete(parent.derive(allowed, .None) catch { e => fail card_broken(e) })?
+            golem.Card.install(move child, id) catch { e => fail card_broken(e) }
+            visit_text(mut cx.io, client, "http://${server}${path}")?
+        }
+
+        // The child ends together with its parent.
+        let _ = golem.Card.revoke(move parent) catch { e => fail card_broken(e) }
+        let after = visit_text(mut cx.io, client, "http://${server}${path}")?
+        (before, after)
+    }
+
+    fn classes(state: str) -> Vec<str> { [name.clone() for (name, _) in golem.grant_classes()] }
+}

@@ -1,0 +1,322 @@
+/// Permission cards. A card is the right to do some things, for example to
+/// read a secret or to reach a server. Golem keeps the cards and checks them;
+/// an agent holds handles to them in its wallet.
+///
+/// A card can only be made from another one, and never allows more than that:
+///
+/// ```
+/// let orders = golem.Grant.new("network", "connect", "orders.example.com:443")
+/// let bounds = golem.CardBounds { lower: golem.Grants { allow: [orders] } }
+///
+/// match move golem.new_card(bounds, .Some(hour))? {
+///     .Concrete(card) => golem.Card.install(move card, colleague)?,
+///     .Template(card) => golem.Card.close(move card),
+/// }
+/// ```
+namespace golem;
+
+// ---------------------------------------------------------------------------
+// Grants
+// ---------------------------------------------------------------------------
+
+/// One thing that a card allows or forbids. `*` stands for anything.
+@derive(Eq, Show)
+pub struct Grant {
+    /// The kind of thing, such as `network`, `env`, `secret`, `agent` or `card`.
+    pub class: str,
+    /// Whose thing it is. Empty for things without an owner, such as servers.
+    pub owner: str = "",
+    /// Who may use the grant.
+    pub recipient: str = "*",
+    /// What may be done with it, such as `read` or `connect`.
+    pub verb: str,
+    /// Which one, such as the name of a variable.
+    pub resource: str,
+}
+
+/// A grant for a thing without an owner that anybody may use.
+pub fn Grant.new(class: str, verb: str, resource: str) -> Grant {
+    Grant { class: class.clone(), verb: verb.clone(), resource: resource.clone() }
+}
+
+/// The same grant for things of `owner`.
+pub fn Grant.of(g: Grant, owner: str) -> Grant {
+    let out = g.clone()
+    out.owner = owner.clone()
+    out
+}
+
+/// The same grant for the agents that match `recipient`.
+pub fn Grant.to(g: Grant, recipient: str) -> Grant {
+    let out = g.clone()
+    out.recipient = recipient.clone()
+    out
+}
+
+/// What is allowed, except for what is denied.
+@derive(Eq, Show)
+pub struct Grants { pub allow: Vec<Grant> = [], pub deny: Vec<Grant> = [] }
+
+/// Everything a card says.
+@derive(Eq, Show)
+pub struct CardBounds {
+    /// What the holder may do. One card in the wallet that allows it is enough.
+    pub lower: Grants = Grants {},
+    /// A limit for the whole wallet, including cards that arrive later. There
+    /// is no limit when it allows nothing in particular.
+    pub upper: Grants = Grants {},
+}
+
+fn raw_grant(g: Grant) -> golem.permissions.types.PatternGrant {
+    golem.permissions.types.PatternGrant {
+        class: g.class.clone(),
+        owner: g.owner.clone(),
+        recipient: g.recipient.clone(),
+        verb: g.verb.clone(),
+        resource_id: g.resource.clone(),
+    }
+}
+
+fn raw_grants(list: [Grant]) -> Vec<golem.permissions.types.PatternGrant> { [raw_grant(g) for g in list] }
+
+fn read_grants(list: [golem.permissions.types.PatternGrant]) -> Vec<Grant> {
+    [
+        Grant {
+            class: g.class.clone(),
+            owner: g.owner.clone(),
+            recipient: g.recipient.clone(),
+            verb: g.verb.clone(),
+            resource: g.resource_id.clone(),
+        } for g in list
+    ]
+}
+
+/// Checks that Golem understands a grant, without using it.
+pub fn Grant.check(g: Grant) needs { golem.Api } fails { golem.permissions.types.PermissionError } {
+    golem.permissions.kernel_introspection.validate_grant(raw_grant(g))?
+}
+
+/// Every class of things that grants can name, with its verbs.
+pub fn grant_classes() -> Vec<(str, Vec<str>)> needs { golem.Api } {
+    [
+        (m.class_name.clone(), m.verbs.clone()) for m in golem.permissions.kernel_introspection.list_modules()
+    ]
+}
+
+// ---------------------------------------------------------------------------
+// Cards
+// ---------------------------------------------------------------------------
+
+/// Kinds of cards, for `Card<Kind>`.
+///
+/// A `Concrete` card names its owners and resources.
+pub struct Concrete {}
+
+/// A `Template` has places such as `?agent` that every holder fills in. The
+/// card that `golem.yaml` gives to an agent is one.
+pub struct Template {}
+
+/// A `Scope` card can be lent to a call. It ends with the invocation that made
+/// it, so it can be neither installed nor revoked nor sent.
+pub struct Scope {}
+
+/// The kinds that last until they expire or somebody revokes them.
+pub trait Lasting {}
+impl Lasting for Concrete {}
+impl Lasting for Template {}
+
+/// A handle to a card. Closing it changes nothing about the card itself.
+pub linear struct Card<K> { priv raw: golem.core.types.PermissionCard }
+
+/// A new card. It is a template when one of its grants has a `?` place.
+pub enum NewCard { Concrete(Card<Concrete>), Template(Card<Template>) }
+
+/// A card in the wallet. `Scope` is the one that the caller of the current
+/// invocation lent, which shows up when the agent may inspect cards.
+pub enum WalletCard { Concrete(Card<Concrete>), Template(Card<Template>), Scope(Card<Scope>) }
+
+pub fn Card.close<K>(move c: Card<K>) needs { golem.Api } {
+    golem.core.types.PermissionCard.close(Card.into_raw<K>(move c))
+}
+
+pub fn NewCard.close(move c: NewCard) needs { golem.Api } {
+    match move c { .Concrete(c) => Card.close(move c), .Template(c) => Card.close(move c) }
+}
+
+pub fn WalletCard.close(move c: WalletCard) needs { golem.Api } {
+    match move c {
+        .Concrete(c) => Card.close(move c),
+        .Template(c) => Card.close(move c),
+        .Scope(c) => Card.close(move c),
+    }
+}
+
+fn Card.into_raw<K>(move c: Card<K>) -> golem.core.types.PermissionCard {
+    let Card { raw } = move c
+    raw
+}
+
+fn new_card_of(move c: golem.permissions.types.PersistentCard) -> NewCard {
+    match move c {
+        .Concrete(raw) => .Concrete(Card<Concrete> { raw }),
+        .Template(raw) => .Template(Card<Template> { raw }),
+    }
+}
+
+/// The cards of this agent.
+pub fn wallet() -> Vec<WalletCard> needs { golem.Api } {
+    let out = Vec.new_linear<WalletCard>()
+    Vec.drain_with(golem.permissions.wallet.self_wallet()) { move c =>
+        out.push_linear(match move c {
+            .Concrete(raw) => .Concrete(Card<Concrete> { raw }),
+            .Template(raw) => .Template(Card<Template> { raw }),
+            .Scope(raw) => .Scope(Card<Scope> { raw }),
+        })
+    }
+    out
+}
+
+/// A number that changes whenever the wallet does.
+pub fn wallet_version() -> u64 needs { golem.Api } { golem.permissions.wallet.self_version().generation }
+
+/// Identifies a card. It gives no right to use the card.
+pub fn Card.id<K>(c: Card<K>) -> std.Uuid needs { golem.Api } {
+    from_uuid(golem.permissions.types.id(c.raw).uuid)
+}
+
+/// The cards that this one was made from.
+pub fn Card.parents<K>(c: Card<K>) -> Vec<std.Uuid> needs { golem.Api } {
+    [from_uuid(p.uuid) for p in golem.permissions.types.parents(c.raw)]
+}
+
+/// When the card ends, if it does.
+pub fn Card.expires_at<K>(c: Card<K>) -> Option<std.time.Timestamp> needs { golem.Api } {
+    match golem.permissions.types.expires_at(c.raw) {
+        .Some(t) => .Some(golem.timestamp(t.seconds, t.nanoseconds)),
+        .None => .None,
+    }
+}
+
+/// What the card says.
+pub fn Card.inspect<K>(c: Card<K>) -> CardBounds
+    needs { golem.Api }
+    fails { golem.permissions.types.PermissionError }
+{
+    let view = golem.permissions.inspect.inspect_card(c.raw)?
+    CardBounds {
+        lower: Grants { allow: read_grants(view.lower_positive), deny: read_grants(view.lower_negative) },
+        upper: Grants { allow: read_grants(view.upper_positive), deny: read_grants(view.upper_negative) },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Making cards
+// ---------------------------------------------------------------------------
+
+/// A time as Golem wants it. Parts of a second do not count, so that a card
+/// never lasts longer than it should.
+pub fn lifespan_text(time: std.time.Duration) -> str { "PT${golem.nanoseconds(time) / 1000000000}S" }
+
+fn raw_lifespan(time: Option<std.time.Duration>) -> Option<golem.permissions.types.Duration> {
+    match time {
+        .Some(t) => .Some(golem.permissions.types.Duration { iso_8601: lifespan_text(t) }),
+        .None => .None,
+    }
+}
+
+/// Makes a card with exactly these grants, which the cards in the wallet have
+/// to cover.
+pub fn new_card(
+    bounds: CardBounds,
+    lifespan: Option<std.time.Duration>,
+) -> NewCard needs { golem.Api } fails { golem.permissions.types.PermissionError } {
+    new_card_of(
+        golem.permissions.derive.derive_from_wallet(
+            raw_grants(bounds.lower.allow),
+            raw_grants(bounds.lower.deny),
+            raw_grants(bounds.upper.allow),
+            raw_grants(bounds.upper.deny),
+            raw_lifespan(lifespan),
+        )?,
+    )
+}
+
+/// Makes a card that allows some of what this one does. What this card denies
+/// stays denied.
+pub fn Card.derive<K: Lasting>(
+    c: Card<K>,
+    bounds: CardBounds,
+    lifespan: Option<std.time.Duration>,
+) -> NewCard needs { golem.Api } fails { golem.permissions.types.PermissionError } {
+    new_card_of(
+        golem.permissions.derive.derive(
+            c.raw,
+            raw_grants(bounds.lower.allow),
+            raw_grants(bounds.lower.deny),
+            raw_grants(bounds.upper.allow),
+            raw_grants(bounds.upper.deny),
+            raw_lifespan(lifespan),
+        )?,
+    )
+}
+
+/// Makes a card for `Invocation.start_with` from one or more cards.
+pub fn scope_card(
+    parents: [WalletCard],
+    bounds: CardBounds,
+) -> Card<Scope> needs { golem.Api } fails { golem.permissions.types.PermissionError } {
+    scope_of([c.handle() for c in parents], bounds)?
+}
+
+/// Makes a card for `Invocation.start_with` from this one.
+pub fn Card.scope<K>(
+    c: Card<K>,
+    bounds: CardBounds,
+) -> Card<Scope> needs { golem.Api } fails { golem.permissions.types.PermissionError } {
+    scope_of([c.raw.raw()], bounds)?
+}
+
+fn WalletCard.handle(c: WalletCard) -> u32 {
+    match c { .Concrete(c) => c.raw.raw(), .Template(c) => c.raw.raw(), .Scope(c) => c.raw.raw() }
+}
+
+fn scope_of(
+    handles: Vec<u32>,
+    bounds: CardBounds,
+) -> Card<Scope> needs { golem.Api } fails { golem.permissions.types.PermissionError } {
+    // Second names for the caller's cards, only for this call. They must not be
+    // closed, because the cards still belong to the caller.
+    let parents = Vec.new_linear<golem.core.types.PermissionCard>()
+    for h in handles { parents.push_linear(golem.core.types.PermissionCard.from_raw(h)) }
+    defer Vec.drain_with(move parents) { move p => let _ = golem.core.types.PermissionCard.into_raw(move p) }
+
+    let raw = golem.permissions.derive.derive_scope(
+        parents,
+        raw_grants(bounds.lower.allow),
+        raw_grants(bounds.lower.deny),
+        raw_grants(bounds.upper.allow),
+        raw_grants(bounds.upper.deny),
+    )?
+    Card<Scope> { raw }
+}
+
+// ---------------------------------------------------------------------------
+// Giving cards away and taking them back
+// ---------------------------------------------------------------------------
+
+/// Puts the card into the wallet of `agent`. The handle is gone afterwards,
+/// also when Golem refuses.
+pub fn Card.install<K: Lasting>(
+    move c: Card<K>,
+    agent: golem.core.types.AgentId,
+) needs { golem.Api } fails { golem.permissions.types.PermissionError } {
+    golem.permissions.wallet.install_card(Card.into_raw<K>(move c), .Agent(agent.clone()))?
+}
+
+/// Ends the card and every card made from it, wherever they are. Returns how
+/// many cards that were.
+pub fn Card.revoke<K: Lasting>(
+    move c: Card<K>,
+) -> u32 needs { golem.Api } fails { golem.permissions.types.PermissionError } {
+    golem.permissions.revoke.revoke_card(Card.into_raw<K>(move c))?
+}

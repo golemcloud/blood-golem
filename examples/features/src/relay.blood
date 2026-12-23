@@ -1,0 +1,158 @@
+/// Waiting for a stream next to other things, and what that leaves in the log.
+namespace features;
+
+/// The state counts the finished calls, so asking for it after a restart shows
+/// that Golem could repeat them all.
+@derive(golem.Agent)
+pub service Relay {
+    fn new(name: str) -> u64
+
+    /// Reads slowly.
+    fn drain(mut cx: golem.Cx<u64>, move numbers: golem.Stream<u32>, pause: u32) -> u64
+        fails { golem.Cancelled, Broken }
+
+    /// Sends `many` numbers to a reader that pauses, while it receives `few` others.
+    /// Returns both sums.
+    fn juggle(mut cx: golem.Cx<u64>, many: u32, few: u32, pause: u32) -> (u64, u64)
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    /// Waits for a number or for a timer, and leaves while the next number has
+    /// arrived but was not read.
+    fn leave_early(mut cx: golem.Cx<u64>, patience: u32) -> str
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    /// Reads inside a durable step, which stops the agent.
+    fn read_in_step(mut cx: golem.Cx<u64>) -> u64 fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    fn finished(state: u64) -> u64
+}
+
+fn one_more(mut cx: golem.Cx<u64>) needs { golem.Api } { cx.with_state { mut done => done = done + 1 } }
+
+fn step_that_reads(
+    mut cx: golem.Cx<u64>,
+) -> u64 needs { golem.Api } fails { golem.Cancelled, golem.RemoteError, Broken } {
+    let source = Streamer.Client.new("source")?
+    defer Streamer.Client.close(move source)
+    let numbers = source.count(mut cx.io, 3, 0)?
+    let input = golem.Stream.open(move numbers, mut cx.io)?
+    defer golem.Reader.close(move input)
+
+    let n = golem.durable<(), u32>(mut cx.io, "read", (), golem.DurableOptions {}, { mut io =>
+        hear_one(mut io, mut input)? ?? 0
+    }) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        golem.BadValue { reason } => fail Broken { why: reason.clone() },
+        Broken { why } => fail Broken { why: why.clone() },
+    }
+    one_more(mut cx)
+    n.to_u64()
+}
+
+pub layer Relay.Live: Relay needs { golem.Api } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn drain(
+        mut cx: golem.Cx<u64>,
+        move numbers: golem.Stream<u32>,
+        pause: u32,
+    ) -> u64 fails { golem.Cancelled, Broken } {
+        let input = golem.Stream.open(move numbers, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        let sum = 0u64
+        while hear_one(mut cx.io, mut input)? is .Some(n) {
+            sum = sum + n.to_u64()
+            golem.sleep(mut cx.io, millis(pause))?
+        }
+        sum
+    }
+
+    fn juggle(
+        mut cx: golem.Cx<u64>,
+        many: u32,
+        few: u32,
+        pause: u32,
+    ) -> (u64, u64) fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let source = Streamer.Client.new("source")?
+        defer Streamer.Client.close(move source)
+        let sink = Relay.Client.new("sink")?
+        defer Relay.Client.close(move sink)
+
+        let numbers = source.count(mut cx.io, few, 150)?
+        let input = golem.Stream.open(move numbers, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        let (out, items) = golem.stream<u32>(mut cx.io)?
+        let drained = {
+            errdefer golem.StreamWriter.abort(move out)
+            sink.drain_call(move items, pause).start()
+        }
+        defer golem.Pending.close(move drained)
+
+        let heard = 0u64
+        {
+            errdefer golem.StreamWriter.abort(move out)
+            let next = 1u32
+            let listening = true
+            out.start(next)
+            loop {
+                let first = if listening {
+                    golem.first_of(mut cx.io, [out.op(), input.op()])?
+                } else {
+                    golem.first_of(mut cx.io, [out.op()])?
+                }
+                if first == 0 {
+                    if !out.sent(mut cx.io)? { break }
+                    next = next + 1
+                    if next > many { break }
+                    out.start(next)
+                } else {
+                    match hear_one(mut cx.io, mut input)? {
+                        .Some(n) => heard = heard + n.to_u64(),
+                        .None => listening = false,
+                    }
+                }
+            }
+        }
+        golem.StreamWriter.finish(move out)
+
+        while hear_one(mut cx.io, mut input)? is .Some(n) { heard = heard + n.to_u64() }
+        let sent = match drained.wait(mut cx.io)? { .Ok(n) => n, .Err(e) => fail e }
+        one_more(mut cx)
+        (sent, heard)
+    }
+
+    fn leave_early(
+        mut cx: golem.Cx<u64>,
+        patience: u32,
+    ) -> str fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let source = Streamer.Client.new("source")?
+        defer Streamer.Client.close(move source)
+
+        let what = {
+            let numbers = source.count(mut cx.io, 5, 200)?
+            let input = golem.Stream.open(move numbers, mut cx.io)?
+            defer golem.Reader.close(move input)
+            let timer = golem.Timer.after(millis(patience))
+            defer golem.Timer.close(move timer)
+
+            let first = cx.io.any([timer.op(), input.op()])?
+            if first == 0 {
+                // A number arrives in this time, and nobody asks for it.
+                golem.sleep(mut cx.io, millis(400))?
+                "nothing in time"
+            } else {
+                "heard ${hear_one(mut cx.io, mut input)? ?? 0}"
+            }
+        }
+        one_more(mut cx)
+        what
+    }
+
+    fn read_in_step(mut cx: golem.Cx<u64>) -> u64 fails { golem.Cancelled, golem.RemoteError, Broken } {
+        step_that_reads(mut cx)?
+    }
+
+    fn finished(state: u64) -> u64 { state }
+}

@@ -1,0 +1,954 @@
+/// Calls to tools. The client that `@derive(golem.Tool)` writes is a typed wrapper
+/// around this:
+///
+/// ```
+/// let grep = Grep.Client.new()?
+/// defer Grep.Client.close(move grep)
+///
+/// // Only the result:
+/// let n = grep.count(mut io, "apple", lines)?
+///
+/// // With the standard streams:
+/// let found = grep.run_call("apple", true).run_with(mut io, input)?
+/// log.info(std.text.from_utf8(found.stdout)?)
+/// ```
+///
+/// An agent can only call tools that `golem.yaml` lists for it. The errors are the
+/// ones of calls to agents: see `golem.RemoteError`.
+namespace golem;
+
+/// Another tool.
+pub linear struct ToolRemote { priv to: ToolTarget }
+
+/// How calls reach it.
+linear enum ToolTarget {
+    /// Golem finds the tool, and any middleware around it.
+    Host(golem.tool.host.ToolRpc),
+    /// What is below this middleware.
+    Next(golem.tool.underlying.UnderlyingTool),
+}
+
+/// The client that `@derive(golem.Tool)` writes, whichever tool it is for.
+pub trait ToolClient {
+    /// The description of the tool.
+    fn info() -> golem.ToolInfo
+
+    /// A client that calls `remote`, and what `T.Client.close` does.
+    fn over(move remote: golem.ToolRemote) -> Self
+    fn under(move client: Self) -> golem.ToolRemote
+}
+
+pub fn ToolRemote.open(name: str) -> ToolRemote needs { golem.Api } fails { RemoteError } {
+    match golem.tool.host.ToolRpc.create(name) {
+        .Ok(rpc) => ToolRemote { to: .Host(move rpc) },
+        .Err(e) => { let why = tool_rpc_error(move e); fail why },
+    }
+}
+
+pub fn ToolRemote.close(move r: ToolRemote) needs { golem.Api } {
+    let ToolRemote { to } = move r
+    match move to {
+        .Host(rpc) => golem.tool.host.ToolRpc.close(move rpc),
+        .Next(tool) => golem.tool.underlying.UnderlyingTool.close(move tool),
+    }
+}
+
+/// The layer below a middleware.
+pub fn ToolRemote.next(move tool: golem.tool.underlying.UnderlyingTool) -> ToolRemote {
+    ToolRemote { to: .Next(move tool) }
+}
+
+fn tool_reason(e: golem.core.types.ToolError) -> RemoteError {
+    match e {
+        .InvalidToolName(s) => RemoteError.NotFound(s.clone()),
+        .InvalidCommandPath(path) => RemoteError.Refused("there is no command `${std.text.join(path, " ")}`"),
+        .InvalidInput(s) => RemoteError.Refused(s.clone()),
+        .ConstraintViolation(s) => RemoteError.AgainstRules(s.clone()),
+        .InvalidResult(s) => RemoteError.Unexpected(s.clone()),
+        .CustomError(c) => RemoteError.Unexpected("${c.name}: ${show_value(c.payload.graph, c.payload.value)}"),
+    }
+}
+
+fn tool_rpc_reason(e: golem.core.types.ToolRpcError) -> RemoteError {
+    match e {
+        .ProtocolError(s) => RemoteError.Protocol(s.clone()),
+        .Denied(s) => RemoteError.Denied(s.clone()),
+        .NotFound(s) => RemoteError.NotFound(s.clone()),
+        .RemoteInternalError(s) => RemoteError.Internal(s.clone()),
+        .ResourceExhausted(s) => RemoteError.TooLarge(s.clone()),
+        .Cancelled => RemoteError.Protocol("Invocation cancelled"),
+        .RemoteToolError(t) => tool_reason(t),
+    }
+}
+
+/// The other way round, when a middleware tells its caller about the layer below. As
+/// in the other SDKs, what is wrong with the call stays that, and everything that
+/// went wrong on the way is an invalid result.
+fn tool_error_of(e: RemoteError) -> golem.core.types.ToolError {
+    match e {
+        .Refused(why) => .InvalidInput(why.clone()),
+        .AgainstRules(why) | .Denied(why) | .TooLarge(why) => .ConstraintViolation(why.clone()),
+        .NotFound(name) => .InvalidToolName(name.clone()),
+        .Protocol(why) => .InvalidResult("the tool below did not finish: ${why}"),
+        .Unexpected(why) | .Internal(why) | .NotStarted(why) => .InvalidResult(why.clone()),
+    }
+}
+
+fn tool_rpc_error(move e: golem.core.types.ToolRpcError) -> RemoteError needs { golem.Api } {
+    let out = tool_rpc_reason(e)
+    golem.core.types.ToolRpcError.close(move e)
+    out
+}
+
+// ---- arguments
+
+/// The arguments of a command, by their names. What is not given gets its default.
+pub linear struct ToolArgs {
+    priv info: ToolInfo,
+    priv path: str,
+    priv tree: golem.core.types.SchemaValueTree,
+    priv given: Vec<(str, i32)>,
+}
+
+pub fn ToolArgs.new(info: ToolInfo, path: str) -> ToolArgs {
+    ToolArgs { info: info.clone(), path: path.clone(), tree: new_tree(), given: [] }
+}
+
+pub fn ToolArgs.push<T: Schema>(mut a: ToolArgs, name: str, value: T) {
+    let at = Schema.encode(value, mut a.tree)
+    a.given.push((name.clone(), at))
+}
+
+/// Adds a `str` with limits, which has a richer form. That form is only right for a
+/// type with limits.
+pub fn ToolArgs.push_rich<T: Schema>(mut a: ToolArgs, name: str, value: T) {
+    let at = encode_rich(value, mut a.tree)
+    a.given.push((name.clone(), at))
+}
+
+/// For a parameter with a default, which `.None` stands for.
+pub fn ToolArgs.push_some<T: Schema>(mut a: ToolArgs, name: str, value: Option<T>) {
+    if value is .Some(v) { a.push(name, v) }
+}
+
+pub fn ToolArgs.push_some_rich<T: Schema>(mut a: ToolArgs, name: str, value: Option<T>) {
+    if value is .Some(v) { a.push_rich(name, v) }
+}
+
+/// Adds a value that may hold handles. They go to the tool.
+pub fn ToolArgs.give<T: Schema + ?Discard>(mut a: ToolArgs, name: str, move value: T) {
+    let at = Schema.encode(value, mut a.tree)
+    a.given.push((name.clone(), at))
+    Schema.forget(move value)
+}
+
+pub fn ToolArgs.give_rich<T: Schema + ?Discard>(mut a: ToolArgs, name: str, move value: T) {
+    let at = encode_rich(value, mut a.tree)
+    a.given.push((name.clone(), at))
+    Schema.forget(move value)
+}
+
+/// The value that a parameter has when nobody gives one. `.None` when it has to be
+/// there.
+fn default_json(g: golem.core.types.SchemaGraph, a: ToolArg) -> Option<std.json.Value> {
+    if !a.options.default.is_empty() {
+        return .Some(literal_json(g, a.wire, a.options.default) catch { _ => return .None })
+    }
+    match a.kind {
+        .Flag => .Some(json_false()),
+        .Count => .Some(json_count(0)),
+        // Golem writes a map as a list of pairs.
+        .Repeated | .Pairs => if a.required { .None } else { .Some(json_list([])) },
+        .Tail => if a.options.least > 0 { .None } else { .Some(json_list([])) },
+        .Positional | .Single => if a.required { .None } else { .Some(.Null) },
+    }
+}
+
+/// Adds that value.
+fn put_default(
+    g: golem.core.types.SchemaGraph,
+    a: ToolArg,
+    mut t: golem.core.types.SchemaValueTree,
+) -> i32 fails { BadValue } {
+    let .Some(json) = default_json(g, a) else { fail expected("the argument `${a.name}`") }
+    read_value(g, a.wire, json, mut t, MOST_LEVELS)?
+}
+
+/// The input of the command, in the order of Golem.
+pub fn ToolArgs.finish(move a: ToolArgs) -> golem.core.types.TypedSchemaValue needs { golem.Api } fails { BadValue } {
+    let ToolArgs { info, path, tree, given } = move a
+    errdefer golem.core.types.SchemaValueTree.close(move tree)
+
+    let graph = info.input_type(path)
+    let at = info.place(path)
+    let fields: Vec<i32> = []
+    for arg in info.inputs(at) {
+        let found = -1
+        for x in given { if x.0 == arg.name { found = x.1 } }
+        fields.push(if found >= 0 { found } else { put_default(graph, arg, mut tree)? })
+    }
+    tree.root = put_record(mut tree, move fields)
+    golem.core.types.TypedSchemaValue { graph, value: move tree }
+}
+
+fn ToolArgs.try_finish(
+    move a: ToolArgs,
+) -> Result<golem.core.types.TypedSchemaValue, BadValue> needs { golem.Api } {
+    try { .Ok(a.finish()?) } catch { BadValue { reason } => .Err(BadValue { reason }) }
+}
+
+// ---- calls
+
+/// What a tool gets as its standard input.
+linear enum ToolSends {
+    Nothing,
+    All(Vec<u8>),
+    /// `ToolRun.write` sends it.
+    Open,
+    /// What this command gets itself, from here on.
+    Same(golem.U8ListByteStreamFailureResultStream),
+}
+
+fn ToolSends.close(move s: ToolSends) needs { golem.Api } {
+    match move s {
+        .Same(from) => golem.U8ListByteStreamFailureResultStream.close(move from),
+        .Nothing | .All(_) | .Open => (),
+    }
+}
+
+/// What a caller has to know about a command besides its input.
+pub struct ToolShape { priv stdout: bool, priv stderr: bool, priv failures: Vec<ToolFailure> }
+
+fn ToolShape.of(b: ToolBody) -> ToolShape {
+    ToolShape { stdout: b.stdout.is_some(), stderr: b.stderr.is_some(), failures: b.failures.clone() }
+}
+
+/// A call that has not been made yet. Exactly one of these makes it: `run`,
+/// `run_with`, `start`, `start_open` or `trigger`.
+pub linear struct ToolCall<T> {
+    priv remote: view ToolRemote,
+    priv path: str,
+    priv shape: ToolShape,
+    /// Wrong arguments are only reported when the call is made.
+    priv input: Result<golem.core.types.TypedSchemaValue, BadValue>,
+}
+
+pub fn ToolRemote.prepare<T: ?Discard>(r: ToolRemote, move args: ToolArgs) -> ToolCall<T> needs { golem.Api } {
+    let path = args.path.clone()
+    let shape = ToolShape.of(args.info.nodes[args.info.place(path)].body)
+    let input = args.try_finish()
+    ToolCall<T> { remote: r, path, shape, input: move input }
+}
+
+/// A call with an input that is ready.
+fn ToolCall.of_input<T: ?Discard>(
+    r: ToolRemote,
+    path: str,
+    move input: golem.core.types.TypedSchemaValue,
+    shape: ToolShape,
+) -> ToolCall<T> {
+    ToolCall<T> { remote: r, path: path.clone(), shape: shape.clone(), input: .Ok(move input) }
+}
+
+fn bad_args(e: BadValue) -> RemoteError { RemoteError.Refused(e.reason.clone()) }
+
+/// Makes the call without waiting for its result. What it prints is lost.
+pub fn ToolCall.trigger<T: ?Discard>(move c: ToolCall<T>) needs { golem.Api } fails { RemoteError } {
+    let ToolCall { remote, path, input, .. } = move c
+    let path = path_words(path)
+    let input = match move input { .Ok(v) => move v, .Err(e) => fail bad_args(e) }
+    match remote.to {
+        .Host(rpc) => match rpc.invoke(path, move input, .None) {
+            .Ok(_) => (),
+            .Err(e) => { let why = tool_rpc_error(move e); fail why },
+        },
+        .Next(_) => {
+            golem.core.types.TypedSchemaValue.close(move input)
+            fail RemoteError.Refused("a middleware has to wait for the calls to the tool below it")
+        },
+    }
+}
+
+/// The words of a path. The empty path has none.
+fn path_words(path: str) -> Vec<str> { [w.clone() for w in path.split(" ") if !w.is_empty()] }
+
+/// Starts the call. Several can run at the same time.
+///
+/// A tool waits when nobody reads what it prints. So read `next_stdout` and
+/// `next_stderr` to their ends before you `wait`, or let `finish` do all of it.
+pub fn ToolCall.start<T: ?Discard>(move c: ToolCall<T>) -> ToolRun<T> needs { golem.Api } fails { RemoteError } {
+    ToolCall.begin<T>(move c, .Nothing)?
+}
+
+/// Starts the call with an open standard input: `ToolRun.write` sends to it, and
+/// `ToolRun.end_stdin` ends it.
+pub fn ToolCall.start_open<T: ?Discard>(move c: ToolCall<T>) -> ToolRun<T> needs { golem.Api } fails { RemoteError } {
+    ToolCall.begin<T>(move c, .Open)?
+}
+
+/// Starts the call with the standard input of the running command, which has none
+/// afterwards. This has to happen before anything is read from it: Golem 1.6 cannot
+/// pass on the rest. To look at the input first, read it with `read_all` and pass
+/// the bytes to `run_with`.
+pub fn ToolCall.start_from<T: ?Discard>(
+    move c: ToolCall<T>,
+    mut stdin: Input,
+) -> ToolRun<T> needs { golem.Api } fails { RemoteError } {
+    if stdin.used {
+        close_call<T>(move c)
+        fail RemoteError.Refused("the standard input was used already, so it cannot be passed on")
+    }
+    let sends: ToolSends = match std.mem.replace(mut stdin.from, .None) {
+        .Some(s) => { stdin.used = true; .Same(move s) },
+        .None => .Nothing,
+    }
+    ToolCall.begin<T>(move c, move sends)?
+}
+
+/// Gives up a call that was not made.
+fn close_call<T: ?Discard>(move c: ToolCall<T>) needs { golem.Api } {
+    let ToolCall { input, .. } = move c
+    match move input { .Ok(v) => golem.core.types.TypedSchemaValue.close(move v), .Err(_) => () }
+}
+
+/// Starts the call with all of its standard input, or without one. `finish` sends
+/// it.
+fn ToolCall.start_with<T: ?Discard>(
+    move c: ToolCall<T>,
+    stdin: Option<Vec<u8>>,
+) -> ToolRun<T> needs { golem.Api } fails { RemoteError } {
+    ToolCall.begin<T>(move c, match stdin { .Some(bytes) => .All(bytes.clone()), .None => .Nothing })?
+}
+
+fn ToolCall.begin<T: ?Discard>(
+    move c: ToolCall<T>,
+    move sends: ToolSends,
+) -> ToolRun<T> needs { golem.Api } fails { RemoteError } {
+    let ToolCall { remote, path, shape, input } = move c
+    let path = path_words(path)
+    let input = match move input {
+        .Ok(v) => move v,
+        .Err(e) => { ToolSends.close(move sends); fail bad_args(e) },
+    }
+
+    match remote.to {
+        .Host(rpc) => {
+            let left: Vec<u8> = if sends is .All(bytes) { bytes.clone() } else { [] }
+            let (sender, stdin) = host_input(move sends)
+            // Golem wants exactly the streams that the command has.
+            let (stdout, from_stdout) = open_output(shape.stdout)
+            let (stderr, from_stderr) = open_output(shape.stderr)
+            let future = rpc.async_invoke_and_await(path, move input, move stdin, move stdout, move stderr)
+            let get = future.get_start()
+            ToolRun<T> {
+                link: ToolLink.to_host(HostLink { future: move future, get: move get }),
+                failures: shape.failures.clone(),
+                sender: move sender,
+                left,
+                stdout: Input { from: move from_stdout },
+                stderr: Input { from: move from_stderr },
+                stop: false,
+            }
+        },
+        .Next(tool) => {
+            let (sender, stdin) = next_input(move sends)
+            ToolRun<T> {
+                link: ToolLink.to_next(tool.invoke_start(path, move input, move stdin)),
+                failures: shape.failures.clone(),
+                sender: move sender,
+                left: [],
+                stdout: Input { from: .None },
+                stderr: Input { from: .None },
+                stop: false,
+            }
+        },
+    }
+}
+
+/// The end of a standard input that this side writes to.
+linear enum ToolSender {
+    Nothing,
+    Host(golem.tool.host.ToolStdinWriter),
+    Next(golem.U8ListByteStreamFailureResultStreamWriter),
+}
+
+/// Gives up an input before its end, so that nobody takes what was sent for all of
+/// it. Golem says so itself, but a plain stream has no other way than an item.
+fn ToolSender.close(move s: ToolSender) needs { golem.Api } {
+    match move s {
+        .Nothing => (),
+        .Host(w) => golem.tool.host.ToolStdinWriter.close(move w),
+        .Next(w) => golem.U8ListByteStreamFailureResultStreamWriter.end_with(move w, [.Err(.Abandoned)]),
+    }
+}
+
+/// `bytes` in pieces that Golem accepts.
+fn in_pieces(bytes: [u8]) -> Vec<Result<Vec<u8>, golem.tool.streams.ByteStreamFailure>> {
+    let out: Vec<Result<Vec<u8>, golem.tool.streams.ByteStreamFailure>> = []
+    let sent = 0u64
+    while sent < bytes.len() {
+        let end = std.num.min(sent + SEND_BYTES, bytes.len())
+        out.push(.Ok(bytes[sent..end].to_vec()))
+        sent = end
+    }
+    out
+}
+
+fn host_input(move sends: ToolSends) -> (ToolSender, Option<golem.tool.host.ToolStdin>) needs { golem.Api } {
+    match move sends {
+        .Nothing => (.Nothing, .None),
+        .Same(from) => (.Nothing, .Some(golem.tool.host.create_stdin_from_stream(move from))),
+        .All(_) | .Open => {
+            let (writer, source, closed) = golem.tool.host.create_stdin()
+            // A write tells as well when the tool does not read any more.
+            golem.tool.host.ToolStdinClosed.close(move closed)
+            (.Host(move writer), .Some(move source))
+        },
+    }
+}
+
+fn next_input(
+    move sends: ToolSends,
+) -> (ToolSender, Option<golem.U8ListByteStreamFailureResultStream>) needs { golem.Api } {
+    match move sends {
+        .Nothing => (.Nothing, .None),
+        .Same(from) => (.Nothing, .Some(move from)),
+        // The runtime sends it in the background.
+        .All(bytes) => (.Nothing, .Some(golem.U8ListByteStreamFailureResultStream.of(in_pieces(bytes)))),
+        .Open => {
+            let (writer, reader) = golem.U8ListByteStreamFailureResultStream.pair()
+            (.Next(move writer), .Some(move reader))
+        },
+    }
+}
+
+fn open_output(wanted: bool) -> (
+    Option<golem.tool.host.ToolOutput>,
+    Option<golem.U8ListByteStreamFailureResultStream>,
+) needs { golem.Api } {
+    if !wanted { return (.None, .None) }
+    let (target, reader) = golem.tool.host.create_output()
+    (.Some(move target), .Some(move reader))
+}
+
+linear struct HostLink {
+    future: golem.tool.host.FutureInvokeResult,
+    get: golem.tool.host.FutureInvokeResultGet,
+}
+
+linear struct NextLink {
+    result: golem.tool.underlying.UnderlyingInvokeResult,
+    get: golem.tool.underlying.UnderlyingInvokeResultGet,
+}
+
+/// Where the result comes from. Exactly one of the lists has an item. Blood lends
+/// the operation of an item in a list, for `ToolRun.op`, but not of one in an enum.
+linear struct ToolLink {
+    host: Vec<HostLink>,
+    /// The layer below has not taken the call yet, so its outputs are not known.
+    asking: Vec<golem.tool.underlying.UnderlyingToolInvoke>,
+    next: Vec<NextLink>,
+}
+
+fn ToolLink.new() -> ToolLink {
+    ToolLink {
+        host: Vec.new_linear<HostLink>(),
+        asking: Vec.new_linear<golem.tool.underlying.UnderlyingToolInvoke>(),
+        next: Vec.new_linear<NextLink>(),
+    }
+}
+
+fn ToolLink.to_host(move l: HostLink) -> ToolLink {
+    let out = ToolLink.new()
+    out.host.push_linear(move l)
+    out
+}
+
+fn ToolLink.to_next(move call: golem.tool.underlying.UnderlyingToolInvoke) -> ToolLink {
+    let out = ToolLink.new()
+    out.asking.push_linear(move call)
+    out
+}
+
+fn ToolLink.drop_asking(mut l: ToolLink) needs { golem.Api } {
+    let old = std.mem.replace(mut l.asking, Vec.new_linear<golem.tool.underlying.UnderlyingToolInvoke>())
+    Vec.drain_with(move old) { move call => golem.tool.underlying.UnderlyingToolInvoke.close(move call) }
+}
+
+fn HostLink.close(move l: HostLink) needs { golem.Api } {
+    let HostLink { future, get } = move l
+    golem.tool.host.FutureInvokeResultGet.close(move get)
+    golem.tool.host.FutureInvokeResult.close(move future)
+}
+
+fn NextLink.close(move l: NextLink) needs { golem.Api } {
+    let NextLink { result, get } = move l
+    golem.tool.underlying.UnderlyingInvokeResultGet.close(move get)
+    golem.tool.underlying.UnderlyingInvokeResult.close(move result)
+}
+
+fn ToolLink.close(move l: ToolLink) needs { golem.Api } {
+    let ToolLink { host, asking, next } = move l
+    Vec.drain_with(move host) { move x => HostLink.close(move x) }
+    Vec.drain_with(move asking) { move x => golem.tool.underlying.UnderlyingToolInvoke.close(move x) }
+    Vec.drain_with(move next) { move x => NextLink.close(move x) }
+}
+
+/// A call that is running.
+pub linear struct ToolRun<T> {
+    priv link: ToolLink,
+    priv failures: Vec<ToolFailure>,
+    priv sender: ToolSender,
+    /// What `finish` still has to send.
+    priv left: Vec<u8>,
+    priv stdout: Input,
+    priv stderr: Input,
+    /// `cancel` was called before the layer below had taken the call.
+    priv stop: bool,
+}
+
+/// Waits until the layer below has taken the call, and there are outputs to read.
+fn ToolRun.connect<T: ?Discard>(mut r: ToolRun<T>, mut io: Io) needs { golem.Api } fails { Cancelled } {
+    if r.link.asking.is_empty() { return }
+    let (result, stdout, stderr) = r.link.asking[0].wait(mut io)?
+    r.link.drop_asking()
+
+    if r.stop { result.cancel() }
+    let get = result.get_start()
+    r.link.next.push_linear(NextLink { result: move result, get: move get })
+    Input.close(std.mem.replace(mut r.stdout, Input { from: move stdout }))
+    Input.close(std.mem.replace(mut r.stderr, Input { from: move stderr }))
+}
+
+/// What a call brought back.
+pub struct ToolOutcome<T> {
+    pub result: T,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// Why an output is not complete, or empty.
+    pub cut_short: str,
+}
+
+/// Sends bytes to a call from `start_open`. Returns whether the tool still reads.
+pub fn ToolRun.write<T: ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+    bytes: [u8],
+) -> bool needs { golem.Api } fails { Cancelled } {
+    match std.mem.replace(mut r.sender, .Nothing) {
+        .Host(w) => {
+            defer ToolRun.put_sender(mut r, .Host(move w))
+            let sent = 0u64
+            while sent < bytes.len() {
+                let end = std.num.min(sent + SEND_BYTES, bytes.len())
+                let open = try { w.write(mut io, bytes[sent..end])?; true } catch {
+                    Cancelled {} => fail Cancelled {},
+                    _ => false,
+                }
+                if !open { return false }
+                sent = end
+            }
+            true
+        },
+        .Next(w) => {
+            defer ToolRun.put_sender(mut r, .Next(move w))
+            let pieces = in_pieces(bytes)
+            let taken = w.write(mut io, pieces)?
+            // Golem does not record this, unlike the writes to its own streams.
+            let before = recorded(mut io, "golem.tool.write", taken.to_u64(), [])?
+            before == pieces.len()
+        },
+        .Nothing => false,
+    }
+}
+
+fn ToolRun.put_sender<T: ?Discard>(mut r: ToolRun<T>, move w: ToolSender) needs { golem.Api } {
+    ToolSender.close(std.mem.replace(mut r.sender, move w))
+}
+
+/// Ends the standard input. A call that is closed without this tells the tool that
+/// its input is not complete.
+pub fn ToolRun.end_stdin<T: ?Discard>(mut r: ToolRun<T>, mut io: Io) needs { golem.Api } fails { Cancelled } {
+    match std.mem.replace(mut r.sender, .Nothing) {
+        .Host(w) => {
+            defer golem.tool.host.ToolStdinWriter.close(move w)
+            try { w.finish(mut io)? } catch { Cancelled {} => fail Cancelled {}, _ => () }
+        },
+        .Next(w) => golem.U8ListByteStreamFailureResultStreamWriter.close(move w),
+        .Nothing => (),
+    }
+}
+
+/// The next bytes of the standard output, or `.None` at the end.
+pub fn ToolRun.next_stdout<T: ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+) -> Option<Vec<u8>> needs { golem.Api } fails { Cancelled, InputFailed } {
+    r.connect(mut io)?
+    r.stdout.next(mut io)?
+}
+
+pub fn ToolRun.next_stderr<T: ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+) -> Option<Vec<u8>> needs { golem.Api } fails { Cancelled, InputFailed } {
+    r.connect(mut io)?
+    r.stderr.next(mut io)?
+}
+
+/// Asks Golem to stop the call. `wait` then fails with `RemoteError.Protocol`.
+pub fn ToolRun.cancel<T: ?Discard>(mut r: ToolRun<T>) needs { golem.Api } {
+    // The layer below may not have taken the call yet. Then `connect` does it.
+    r.stop = true
+    if !r.link.host.is_empty() { r.link.host[0].future.cancel() }
+    if !r.link.next.is_empty() { r.link.next[0].result.cancel() }
+}
+
+/// For `golem.first_of`. In a middleware it is ready for the first time when the
+/// layer below has taken the call, and then `wait` can still take long.
+pub fn ToolRun.op<T: ?Discard>(r: ToolRun<T>) -> view golem.Op {
+    if !r.link.host.is_empty() { return r.link.host[0].get.op() }
+    if !r.link.asking.is_empty() { return r.link.asking[0].op() }
+    r.link.next[0].get.op()
+}
+
+/// Waits for the result, which can be taken once.
+pub fn ToolRun.wait<T: Schema + ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+) -> T needs { golem.Api } fails { Cancelled, RemoteError } {
+    let failures = r.failures.clone()
+    let tree = match move r.wait_typed(mut io)? {
+        .Ok(v) => result_tree(move v, !failures.is_empty()),
+        .Err(e) => match move failed_tree(move e, failures) {
+            .Ok(t) => move t,
+            .Err(why) => fail why,
+        },
+    }
+    let got = try_unpack<T>(move tree)
+    take_answer(move got)?
+}
+
+/// Waits for the result as Golem has it.
+fn ToolRun.wait_typed<T: ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+) -> Result<Option<golem.core.types.TypedSchemaValue>, golem.core.types.ToolRpcError>
+    needs { golem.Api }
+    fails { Cancelled }
+{
+    r.connect(mut io)?
+    if !r.link.host.is_empty() {
+        return match move r.link.host[0].get.wait(mut io)? {
+            .Ok(v) => .Ok(only_result(move v)),
+            .Err(e) => .Err(move e),
+        }
+    }
+    match move r.link.next[0].get.wait(mut io)? { .Ok(v) => .Ok(move v), .Err(e) => .Err(same_error(move e)) }
+}
+
+/// Golem has two types for the same errors.
+fn same_error(move e: golem.tool.underlying.UnderlyingError) -> golem.core.types.ToolRpcError {
+    match move e {
+        .ToolError(t) => .RemoteToolError(move t),
+        .ProtocolError(s) => .ProtocolError(s),
+        .Denied(s) => .Denied(s),
+        .InternalError(s) => .RemoteInternalError(s),
+        .Cancelled => .Cancelled,
+        .ResourceExhausted(s) => .ResourceExhausted(s),
+    }
+}
+
+pub fn ToolRun.close<T: ?Discard>(move r: ToolRun<T>) needs { golem.Api } {
+    let ToolRun { link, sender, stdout, stderr, .. } = move r
+    ToolSender.close(move sender)
+    Input.close(move stdout)
+    Input.close(move stderr)
+    ToolLink.close(move link)
+}
+
+// ---- results
+//
+// A client wants a result in the same form as the one of an agent: the value, or
+// `Result<T, E>` for a command that can fail.
+
+/// Golem sends the outputs in other ways, so these streams are never there.
+fn only_result(
+    move r: golem.tool.common.InvocationResult,
+) -> Option<golem.core.types.TypedSchemaValue> needs { golem.Api } {
+    let golem.tool.common.InvocationResult { result, stdout, stderr } = move r
+    match move stdout { .Some(s) => golem.U8Stream.close(move s), .None => () }
+    match move stderr { .Some(s) => golem.U8Stream.close(move s), .None => () }
+    move result
+}
+
+fn result_tree(
+    move r: Option<golem.core.types.TypedSchemaValue>,
+    can_fail: bool,
+) -> golem.core.types.SchemaValueTree needs { golem.Api } {
+    let (tree, value) = match move r {
+        .Some(typed) => {
+            let golem.core.types.TypedSchemaValue { value, .. } = move typed
+            let root = value.root
+            (move value, Option<i32>.Some(root))
+        },
+        .None => (new_tree(), Option<i32>.None),
+    }
+    tree.root = if can_fail {
+        put(mut tree, .ResultValue(.OkValue(value)))
+    } else {
+        match value { .Some(root) => root, .None => put_tuple(mut tree, []) }
+    }
+    tree
+}
+
+/// A declared failure as `Err`, or the reason why it is none.
+fn failed_tree(
+    move e: golem.core.types.ToolRpcError,
+    failures: Vec<ToolFailure>,
+) -> Result<golem.core.types.SchemaValueTree, RemoteError> needs { golem.Api } {
+    let case = -1
+    if e is .RemoteToolError(t) && t is .CustomError(c) {
+        for i in 0..failures.len() { if failures[i].name == c.name { case = i.to_i32() } }
+    }
+    if case < 0 { return .Err(tool_rpc_error(move e)) }
+
+    let tree = match move e {
+        .RemoteToolError(t) => match move t {
+            .CustomError(c) => {
+                let golem.core.types.CustomToolError { payload, .. } = move c
+                let golem.core.types.TypedSchemaValue { value, .. } = move payload
+                move value
+            },
+            other => { golem.core.types.ToolError.close(move other); new_tree() },
+        },
+        other => { golem.core.types.ToolRpcError.close(move other); new_tree() },
+    }
+    // A failure that is only a name is a struct without fields in Blood.
+    let at = if failures[case.to_u64()].payload.is_some() { tree.root } else { put_record(mut tree, []) }
+    if failures.len() > 1 { at = put_case(mut tree, case.to_u32(), at) }
+    tree.root = put(mut tree, .ResultValue(.ErrValue(.Some(at))))
+    .Ok(move tree)
+}
+
+// ---- everything at once
+
+/// Waits until one of the operations with these ids is ready.
+fn wait_ids(mut io: Io, ids: Vec<u32>) -> u64 needs { golem.Api } fails { Cancelled } {
+    let i = golem.Rt.wait(ids)
+    if i == 0xFFFFFFFF { fail Cancelled {} }
+    i.to_u64()
+}
+
+/// What a command printed.
+pub struct ToolPrinted {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// Why an output is not complete, or empty.
+    pub cut_short: str,
+}
+
+/// Sends the input, reads both outputs, and waits for the result, all at the same
+/// time, so that no side waits for the other forever.
+pub fn ToolRun.finish<T: Schema + ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+) -> ToolOutcome<T> needs { golem.Api } fails { Cancelled, RemoteError } {
+    let ToolPrinted { stdout, stderr, cut_short } = r.pump(mut io)?
+    ToolOutcome<T> { result: r.wait(mut io)?, stdout, stderr, cut_short }
+}
+
+/// Sends the input and reads both outputs to their ends.
+fn ToolRun.pump<T: ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+) -> ToolPrinted needs { golem.Api } fails { Cancelled } {
+    let stdout: Vec<u8> = []
+    let stderr: Vec<u8> = []
+    let cut_short = ""
+
+    r.send_left(mut io, mut stdout, mut stderr, mut cut_short)?
+    r.end_stdin(mut io)?
+    r.connect(mut io)?
+    while r.stdout.is_open() || r.stderr.is_open() {
+        let ids: Vec<u32> = []
+        if r.stdout.from is .Some(s) { ids.push(s.op().id()) }
+        if r.stderr.from is .Some(s) { ids.push(s.op().id()) }
+        let _ = wait_ids(mut io, ids)?
+        r.stdout.take_ready(mut io, mut stdout, mut cut_short)?
+        r.stderr.take_ready(mut io, mut stderr, mut cut_short)?
+    }
+    ToolPrinted { stdout, stderr, cut_short }
+}
+
+/// Sends what is left of the input, and takes what the tool prints meanwhile.
+fn ToolRun.send_left<T: ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+    mut stdout: Vec<u8>,
+    mut stderr: Vec<u8>,
+    mut cut_short: str,
+) needs { golem.Api } fails { Cancelled } {
+    let left = std.mem.take(mut r.left)
+    let sent = 0u64
+    while sent < left.len() {
+        let .Host(w) = r.sender else { return }
+        let end = std.num.min(sent + SEND_BYTES, left.len())
+        let call = w.write_start(left[sent..end])
+        defer golem.tool.host.ToolStdinWriterWrite.close(move call)
+
+        while call.op().is_busy() {
+            let ids = [call.op().id()].to_vec()
+            if r.stdout.from is .Some(s) { ids.push(s.op().id()) }
+            if r.stderr.from is .Some(s) { ids.push(s.op().id()) }
+            let _ = wait_ids(mut io, ids)?
+            r.stdout.take_ready(mut io, mut stdout, mut cut_short)?
+            r.stderr.take_ready(mut io, mut stderr, mut cut_short)?
+        }
+        // The tool may have read enough.
+        let open = try { call.wait(mut io)?; true } catch { Cancelled {} => fail Cancelled {}, _ => false }
+        if !open { return }
+        sent = end
+    }
+}
+
+fn Input.is_open(s: Input) -> bool { s.from.is_some() }
+
+/// Takes what has arrived without waiting, and closes the stream at its end.
+fn Input.take_ready(
+    mut s: Input,
+    mut io: Io,
+    mut to: Vec<u8>,
+    mut cut_short: str,
+) needs { golem.Api } fails { Cancelled } {
+    while s.is_ready() {
+        let next = s.next(mut io) catch {
+            Cancelled {} => fail Cancelled {},
+            InputFailed { reason } => { cut_short = reason; .None },
+        }
+        match next {
+            .Some(bytes) => for b in bytes { to.push(b) },
+            .None => s.shut(),
+        }
+    }
+}
+
+fn Input.is_ready(s: Input) -> bool needs { golem.Api } {
+    match s.from { .Some(r) => !r.op().is_busy(), .None => false }
+}
+
+/// A call from start to result, with everything that it prints.
+pub fn ToolCall.run<T: Schema + ?Discard>(
+    move c: ToolCall<T>,
+    mut io: Io,
+) -> ToolOutcome<T> needs { golem.Api } fails { Cancelled, RemoteError } {
+    let r = ToolCall.begin<T>(move c, .Nothing)?
+    defer ToolRun.close<T>(move r)
+    r.finish(mut io)?
+}
+
+/// The same with a standard input.
+pub fn ToolCall.run_with<T: Schema + ?Discard>(
+    move c: ToolCall<T>,
+    mut io: Io,
+    stdin: [u8],
+) -> ToolOutcome<T> needs { golem.Api } fails { Cancelled, RemoteError } {
+    let r = ToolCall.begin<T>(move c, .All(stdin.to_vec()))?
+    defer ToolRun.close<T>(move r)
+    r.finish(mut io)?
+}
+
+/// A call from start to result. What it prints is lost.
+pub fn fetch_tool<T: Schema + ?Discard>(
+    r: ToolRemote,
+    mut io: Io,
+    move args: ToolArgs,
+) -> T needs { golem.Api } fails { Cancelled, RemoteError } {
+    let out = ToolRemote.prepare<T>(r, move args).run(mut io)?
+    let ToolOutcome { result, .. } = move out
+    move result
+}
+
+/// The same with a standard input.
+pub fn fetch_tool_with<T: Schema + ?Discard>(
+    r: ToolRemote,
+    mut io: Io,
+    move args: ToolArgs,
+    stdin: [u8],
+) -> T needs { golem.Api } fails { Cancelled, RemoteError } {
+    let out = ToolRemote.prepare<T>(r, move args).run_with(mut io, stdin)?
+    let ToolOutcome { result, .. } = move out
+    move result
+}
+
+// ---- passing outputs on
+
+/// Passes everything that the call prints on to the outputs of the running command,
+/// until both have ended. An output that ends with an error does so here, too. Use
+/// `golem.Output.nowhere` for one that the command does not have.
+pub fn ToolRun.pipe<T: ?Discard>(
+    mut r: ToolRun<T>,
+    mut io: Io,
+    mut stdout: Output,
+    mut stderr: Output,
+) needs { golem.Api } fails { Cancelled } {
+    r.connect(mut io)?
+
+    // The two do not wait for each other, because a caller may read them in any order.
+    let out = Option<golem.tool.streams.ToolOutputWriterWrite>.None
+    defer close_write(move out)
+    let err = Option<golem.tool.streams.ToolOutputWriterWrite>.None
+    defer close_write(move err)
+    loop {
+        let ids: Vec<u32> = []
+        pipe_step(mut io, mut r.stdout, mut stdout, mut out, mut ids)?
+        pipe_step(mut io, mut r.stderr, mut stderr, mut err, mut ids)?
+        if ids.is_empty() { return }
+        let _ = wait_ids(mut io, ids)?
+    }
+}
+
+fn close_write(move w: Option<golem.tool.streams.ToolOutputWriterWrite>) needs { golem.Api } {
+    match move w { .Some(x) => golem.tool.streams.ToolOutputWriterWrite.close(move x), .None => () }
+}
+
+/// Does what can be done without waiting, and adds what to wait for to `ids`.
+fn pipe_step(
+    mut io: Io,
+    mut from: Input,
+    mut to: Output,
+    mut writing: Option<golem.tool.streams.ToolOutputWriterWrite>,
+    mut ids: Vec<u32>,
+) needs { golem.Api } fails { Cancelled } {
+    loop {
+        if writing is .Some(w) {
+            if w.op().is_busy() { ids.push(w.op().id()); return }
+        }
+        match std.mem.replace(mut writing, .None) {
+            .Some(w) => {
+                defer golem.tool.streams.ToolOutputWriterWrite.close(move w)
+                // The caller may have stopped reading.
+                let open = try { w.wait(mut io)?; true } catch { Cancelled {} => fail Cancelled {}, _ => false }
+                if !open { to.close_now() }
+            },
+            .None => (),
+        }
+
+        if !from.is_open() { return }
+        if !from.is_ready() {
+            if from.from is .Some(s) { ids.push(s.op().id()) }
+            return
+        }
+        let next = from.next(mut io) catch {
+            Cancelled {} => fail Cancelled {},
+            InputFailed { reason } => { to.abort(mut io, reason)?; .None },
+        }
+        match next {
+            .Some(bytes) => if to.to is .Some(w) {
+                let started = w.write_start(bytes)
+                close_write(std.mem.replace(mut writing, .Some(move started)))
+            },
+            .None => from.shut(),
+        }
+    }
+}

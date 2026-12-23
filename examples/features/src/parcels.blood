@@ -1,0 +1,232 @@
+/// Values that say more than their Blood type alone: limits, units, files,
+/// flags, unions and mixed content. Golem checks them before a method runs.
+namespace features;
+
+/// How much is taken off, in percent.
+pub type Percent = u8 where self <= 100;
+
+/// Boxes are packed in pairs. Golem has no words for this rule, so it is the
+/// agent that refuses odd numbers.
+pub type Pairs = u32 where self % 2 == 0 && self <= 1000;
+
+@derive(Copy, std.BitFlags, golem.Schema)
+pub enum Handling { Fragile, Cooled, Express }
+
+/// What a customer sends.
+@derive(golem.Schema)
+pub struct Parcel {
+    /// Three letters, such as `BER`.
+    @golem.Schema(regex: "^[A-Z]{3}$", examples: "\"BER\"") pub to: str,
+    /// Without packaging.
+    @golem.Schema(unit: "kg", min: "0.1 kg", max: "30 kg") pub weight: golem.Quantity,
+    @golem.Schema(length: 3, aliases: "dimensions, measures") pub size: Vec<u32>,
+    pub discount: Percent,
+    pub handling: std.Flags8<Handling>,
+    @golem.Schema(languages: "en, de", max_length: 40) pub note: Option<golem.Text>,
+    @golem.Schema(mime_types: "image/png", max_length: 1024) pub label: Option<golem.Binary>,
+    @golem.Schema(extensions: "pdf") pub invoice: Option<golem.Path>,
+    @golem.Schema(deprecated: "nobody reads it") pub initial: Option<std.text.Char>,
+}
+
+/// Where a parcel comes from. The caller writes only the value, and Golem finds
+/// out which case it is.
+@derive(golem.Schema)
+@golem.Schema(union: true)
+pub enum Origin {
+    /// A tracking page.
+    @golem.Schema(prefix: "https://") Page(str),
+    /// The number of a counter.
+    @golem.Schema(regex: "^C[0-9]+$") Counter(str),
+    @golem.Schema(field: "street") Address { street: str, zip: str },
+}
+
+/// One piece of a message to the customer service.
+@derive(golem.Schema)
+pub enum Piece { Words(golem.TextSource), Picture(golem.BinarySource) }
+
+/// How long to keep a parcel. A case with two values holds a tuple.
+@derive(golem.Schema)
+pub enum Storage { Forever, Days(u16), Between(u64, u64) }
+
+/// Tells in words what arrived.
+@derive(golem.Agent)
+@golem.Agent(mount: "/parcels/{office}")
+pub service Parcels {
+    fn new(office: str) -> str
+
+    @golem.post(path: "/send")
+    fn send(office: str, parcel: Parcel) -> str
+
+    fn pack(office: str, boxes: Pairs, off: Percent) -> u32
+
+    @golem.post(path: "/origin")
+    fn origin(office: str, from: Origin) -> str
+
+    /// Returns what it gets, so that every value also travels back.
+    @golem.post(path: "/same")
+    fn same(office: str, parcel: Parcel, from: Origin, how: Storage) -> (Parcel, Origin, Storage)
+
+    @golem.post(path: "/ask")
+    fn ask(office: str, message: golem.Multimodal<Piece>) -> Vec<str>
+
+    /// Sends a parcel through another office and compares.
+    @golem.post(path: "/relay")
+    fn relay(mut cx: golem.Cx<str>, parcel: Parcel) -> bool fails { golem.Cancelled, golem.RemoteError }
+
+    /// Weighs a parcel, without looking at the limit of `Weighed`. Over 30 kg, Golem
+    /// refuses the answer, and this agent takes no more calls until it is reverted. A
+    /// real agent should `fail` before that.
+    fn weigh(office: str, grams: i64) -> Weighed
+}
+
+/// What a scale says.
+@derive(golem.Schema)
+pub struct Weighed {
+    @golem.Schema(unit: "kg", max: "30 kg") pub weight: golem.Quantity,
+}
+
+fn describe_parcel(p: Parcel) -> str {
+    let words = ["to ${p.to}", p.weight.text(), "${p.size[0]}x${p.size[1]}x${p.size[2]}", "-${p.discount.to_u32()}%"].to_vec()
+
+    if p.handling.contains(.Fragile) { words.push("fragile") }
+    if p.handling.contains(.Cooled) { words.push("cooled") }
+    if p.handling.contains(.Express) { words.push("express") }
+
+    if p.note is .Some(n) { words.push("${n.language ?? "?"}: ${n.text}") }
+    if p.label is .Some(l) { words.push("${l.bytes.len()} bytes of ${l.mime_type ?? "?"}") }
+    if p.invoice is .Some(i) { words.push(i.path.clone()) }
+    if p.initial is .Some(c) { let code: u32 = c; words.push("U+${code}") }
+    std.text.join(words, ", ")
+}
+
+pub layer Parcels.Live: Parcels needs { golem.Api } {
+    fn new(office: str) -> str { office.clone() }
+    fn send(office: str, parcel: Parcel) -> str { "${office}: ${describe_parcel(parcel)}" }
+
+    fn pack(office: str, boxes: Pairs, off: Percent) -> u32 { boxes * (100 - off.to_u32()) / 100 }
+
+    fn origin(office: str, from: Origin) -> str {
+        match from {
+            .Page(url) => "page ${url}",
+            .Counter(name) => "counter ${name}",
+            .Address { street, zip } => "${street} in ${zip}",
+        }
+    }
+
+    fn same(office: str, parcel: Parcel, from: Origin, how: Storage) -> (Parcel, Origin, Storage) {
+        (parcel.clone(), from.clone(), how.clone())
+    }
+
+    fn ask(office: str, message: golem.Multimodal<Piece>) -> Vec<str> {
+        [match piece {
+            .Words(.Inline(t)) => "text ${t.text}",
+            .Words(.Url(u)) => "text at ${u}",
+            .Picture(.Inline(b)) => "${b.bytes.len()} bytes",
+            .Picture(.Url(u)) => "picture at ${u}",
+        } for piece in message.items]
+    }
+
+    fn relay(mut cx: golem.Cx<str>, parcel: Parcel) -> bool fails { golem.Cancelled, golem.RemoteError } {
+        let there = Parcels.Client.new("relay")?
+        defer Parcels.Client.close(move there)
+
+        let answer = there.send(mut cx.io, parcel)?
+        answer == "relay: ${describe_parcel(parcel)}"
+    }
+
+    fn weigh(office: str, grams: i64) -> Weighed {
+        Weighed { weight: golem.Quantity { mantissa: grams, scale: 3, unit: "kg" } }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Options of parameters, and settings of several kinds
+// ---------------------------------------------------------------------------
+
+@derive(golem.Config)
+pub struct Prices { pub per_kilo: u32 }
+
+@derive(golem.Config)
+pub struct Opening { pub opens: u8, pub closes: u8 }
+
+@derive(golem.Schema)
+pub struct Page<T> { pub items: Vec<T>, pub more: bool }
+
+/// Contains itself, by way of a generic type.
+@derive(golem.Schema)
+pub struct Category { pub name: str, pub sub: Page<Category> }
+
+fn Category.count(c: Category) -> u32 {
+    let n = 1u32
+    for s in c.sub.items { n = n + s.count() }
+    n
+}
+
+/// Takes parcels at the counter.
+@derive(golem.Agent)
+pub service Clerk {
+    fn new(name: str, prices: golem.Settings<Prices>, hours: golem.Settings<Opening>) -> str
+
+    /// What it costs to send something to an airport, in cents.
+    @golem.param.unit(weight: "kg")
+    @golem.param.min(weight: "0.1 kg")
+    @golem.param.max(weight: "30 kg")
+    @golem.param.regex(to: "^[A-Z]{3}$")
+    @golem.param.length(size: 3)
+    fn price(name: str, weight: golem.Quantity, to: str, size: Vec<u32>) -> i64 fails { Broken }
+
+    /// How many categories there are in a tree of them.
+    fn count(name: str, tree: Category) -> u32
+
+    /// When the counter is open.
+    fn hours(name: str) -> str fails { Broken }
+
+    /// Asks another clerk.
+    fn ask_price(mut cx: golem.Cx<str>, grams: i64, to: str) -> i64
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+
+    /// The hours of the clerk with this id. If there is none yet, it opens at `opens`.
+    fn hours_of(mut cx: golem.Cx<str>, id: str, opens: u8) -> str
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+}
+
+fn setting_broken(e: golem.ConfigError) -> Broken {
+    match e {
+        .Denied(s) => Broken { why: "denied ${s}" },
+        .Unusable { setting, reason } => Broken { why: "${setting}: ${reason}" },
+    }
+}
+
+pub layer Clerk.Live: Clerk needs { golem.Api } {
+    fn new(name: str, prices: golem.Settings<Prices>, hours: golem.Settings<Opening>) -> str { name.clone() }
+
+    fn price(name: str, weight: golem.Quantity, to: str, size: Vec<u32>) -> i64 fails { Broken } {
+        let prices = golem.settings<Prices>() catch { e => fail setting_broken(e) }
+        let cents = weight.mantissa * prices.per_kilo.to_i64()
+        for _ in 0..weight.scale { cents = cents / 10 }
+        cents
+    }
+
+    fn count(name: str, tree: Category) -> u32 { tree.count() }
+
+    fn hours(name: str) -> str fails { Broken } {
+        let hours = golem.settings<Opening>() catch { e => fail setting_broken(e) }
+        "${hours.opens} to ${hours.closes}"
+    }
+
+    fn ask_price(mut cx: golem.Cx<str>, grams: i64, to: str) -> i64
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+    {
+        let other = Clerk.Client.new("other")?
+        defer Clerk.Client.close(move other)
+        other.price(mut cx.io, golem.Quantity { mantissa: grams, scale: 3, unit: "kg" }, to, [1u32, 2, 3].to_vec())?
+    }
+
+    fn hours_of(mut cx: golem.Cx<str>, id: str, opens: u8) -> str
+        fails { golem.Cancelled, golem.RemoteError, Broken }
+    {
+        let other = Clerk.Client.bind_call(golem.NewOptions.new().set("opens", opens), id)?
+        defer Clerk.Client.close(move other)
+        other.hours(mut cx.io)?
+    }
+}

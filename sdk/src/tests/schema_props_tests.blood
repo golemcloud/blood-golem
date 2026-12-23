@@ -1,0 +1,236 @@
+/// Properties of `golem.Schema`, for the built-in types and for derived ones.
+namespace golem.tests;
+
+@derive(golem.Schema, std.Draw, Eq, Show)
+pub struct Scalars {
+    pub a: u8, pub b: u16, pub c: u32, pub d: u64,
+    pub e: i8, pub f: i16, pub g: i32, pub h: i64,
+    pub i: bool, pub j: str,
+}
+
+@derive(golem.Schema, std.Draw, Eq, Show)
+pub enum Suit { Clubs, Hearts, Spades }
+
+/// Has every form of variant, and contains itself.
+@derive(golem.Schema, std.Draw, Eq, Show)
+pub enum Tree { Leaf, Suit(Suit), Pair(i8, str), Named { left: u16, right: Option<str> }, Many(Vec<Tree>) }
+
+@derive(golem.Schema, std.Draw, Eq, Show)
+pub struct Everything {
+    pub scalars: Scalars,
+    pub tree: Tree,
+    pub rows: Vec<(u16, Option<str>)>,
+    pub nested: Option<Vec<Vec<Suit>>>,
+}
+
+@derive(golem.Schema, std.Draw, Eq, Show)
+pub struct Empty {}
+
+@derive(golem.Schema, std.Draw, Eq, Show)
+pub struct Box2<A, B> { pub first: A, pub second: Vec<B> }
+
+test "derived types survive and match their description" {
+    verify.property(seed: 11, trials: 400) { mut t => survives(t.draw<Everything>()) }
+    verify.property(seed: 12, trials: 400) { mut t => survives(t.draw<Tree>()) }
+    verify.property(seed: 13, trials: 50) { mut t => survives((t.draw<Empty>(), t.draw<Suit>())) }
+}
+
+test "generic derived types survive" {
+    verify.property(seed: 14, trials: 200) { mut t => survives(t.draw<Box2<u8, str>>()) }
+    verify.property(seed: 15, trials: 200) { mut t =>
+        survives((t.draw<Box2<u8, str>>(), t.draw<Box2<Suit, i64>>()))
+    }
+}
+
+/// Blood compares tuples of at most four, so the longer ones go part by part.
+fn long_tuples(a: u8, b: str, c: Suit, d: Option<bool>, e: i64, f: Vec<u16>) -> bool {
+    let five = (a, b.clone(), c.clone(), d, e)
+    let six = (a, b.clone(), c.clone(), d, e, f.clone())
+    if !fits(five) || !fits(six) { return false }
+    let p = round_trip(five) catch { _ => return false }
+    let q = round_trip(six) catch { _ => return false }
+    p.0 == a && p.1 == b && p.2 == c && p.3 == d && p.4 == e
+        && q.0 == a && q.1 == b && q.2 == c && q.3 == d && q.4 == e && q.5 == f
+}
+
+test "tuples of every size survive" {
+    verify.property(seed: 16, trials: 200) { mut t =>
+        let a = t.draw<u8>()
+        let b = t.draw<str>()
+        let c = t.draw<Suit>()
+        let d = t.draw<Option<bool>>()
+        let e = t.draw<i64>()
+        let f = t.draw<Vec<u16>>()
+        survives((a, b.clone()))
+            && survives((a, b.clone(), c.clone()))
+            && survives((a, b.clone(), c.clone(), d))
+            && long_tuples(a, b, c, d, e, f)
+    }
+}
+
+/// Floats compare by their bits, because NaN is not equal to itself.
+test "floats keep their bits" {
+    verify.property(seed: 17, trials: 300) { mut t =>
+        let x = t.draw<f64>()
+        let y = t.draw<f32>()
+        let (p, q) = round_trip((x, y)) catch { _ => return false }
+        p.to_bits() == x.to_bits() && q.to_bits() == y.to_bits()
+    }
+}
+
+/// A unit on either side of a result has no value in Golem.
+test "results survive, with and without values" {
+    verify.property(seed: 18, trials: 300) { mut t =>
+        let ok = t.bool()
+        let n = t.draw<Vec<u8>>()
+        let s = t.draw<Tree>()
+        let both: Result<Vec<u8>, Tree> = if ok { .Ok(n.clone()) } else { .Err(s.clone()) }
+        let no_ok: Result<(), Tree> = if ok { .Ok(()) } else { .Err(s.clone()) }
+        let no_err: Result<Vec<u8>, ()> = if ok { .Ok(n.clone()) } else { .Err(()) }
+        let deep: Result<Result<(), Tree>, ()> = if ok { .Ok(no_ok.clone()) } else { .Err(()) }
+        if !fits(both) || !fits(no_ok) || !fits(no_err) || !fits(deep) { return false }
+
+        let a = round_trip(both) catch { _ => return false }
+        let b = round_trip(no_ok) catch { _ => return false }
+        let c = round_trip(no_err) catch { _ => return false }
+        let d = round_trip(deep) catch { _ => return false }
+        (match a { .Ok(x) => ok && x == n, .Err(e) => !ok && e == s })
+            && (match b { .Ok(_) => ok, .Err(e) => !ok && e == s })
+            && (match c { .Ok(x) => ok && x == n, .Err(_) => !ok })
+            && (match d { .Ok(x) => ok && x is .Ok(_), .Err(_) => !ok })
+    }
+}
+
+test "maps survive" {
+    verify.property(seed: 19, trials: 200) { mut t =>
+        let m = Map.new<str, Tree>()
+        for _ in 0..t.pick(8) { let k = t.draw<str>(); m.insert(k, t.draw<Tree>()) }
+        survives(m)
+    }
+}
+
+/// The whole range, with extra weight on its ends and on whole seconds.
+fn any_nanoseconds(mut t: std.Tape) -> i64 {
+    let near = t.int_span(-3, 3)
+    match t.pick(5) {
+        0 => near,
+        1 => t.int_span(-9000000000, 9000000000),
+        2 => if near < 0 { 9223372036854775807 + near } else { 9223372036854775807 - near },
+        3 => if near < 0 { -9223372036854775807 - 1 - near } else { -9223372036854775807 - 1 + near },
+        _ => t.draw<i64>(),
+    }
+}
+
+test "times, spans, UUIDs and URLs survive" {
+    verify.property(seed: 20, trials: 1000) { mut t =>
+        survives(std.time.Timestamp { ns: any_nanoseconds(mut t) })
+    }
+    verify.property(seed: 21, trials: 300) { mut t =>
+        survives(std.time.Duration { ns: any_nanoseconds(mut t) })
+    }
+    verify.property(seed: 22, trials: 200) { mut t =>
+        survives(std.Uuid { hi: t.draw<u64>(), lo: t.draw<u64>() })
+    }
+    verify.property(seed: 23, trials: 200) { mut t =>
+        let u = std.url.parse("https://h${t.pick(100)}.test:${t.uint_span(1, 65535)}/p${t.pick(9)}?q=${t.pick(9)}") catch { _ =>
+            return false
+        }
+        let back = round_trip(u) catch { _ => return false }
+        back.href() == u.href()
+    }
+}
+
+/// `seconds` counts down from the epoch and `nanoseconds` always counts up.
+test "a datetime names the same instant as its timestamp" {
+    verify.property(seed: 24, trials: 1000) { mut t =>
+        let ns = any_nanoseconds(mut t)
+        let d = golem.to_datetime(std.time.Timestamp { ns })
+        // Split so that nothing here can overflow.
+        let whole = d.nanoseconds < 1000000000
+        let same = if d.seconds < 0 {
+            (d.seconds + 1) * 1000000000 + (d.nanoseconds.to_i64() - 1000000000) == ns
+        } else {
+            d.seconds * 1000000000 + d.nanoseconds.to_i64() == ns
+        }
+        whole && same
+    }
+}
+
+// ---- hostile input
+
+/// A node that refers to earlier nodes, or to missing ones. Golem builds the
+/// trees that an agent receives from nested values, so they have no cycles.
+fn any_node(mut t: std.Tape, at: i32) -> golem.core.types.SchemaValueNode {
+    let child = t.int_span(-1, at.to_i64() - 1).to_i32()
+    let other = if t.pick(12) == 0 { 99 } else { child }
+    let items = [child, other].to_vec()
+    if t.bool() { items.truncate(t.pick(3)) }
+    match t.pick(14) {
+        0 => .BoolValue(true),
+        1 => .U8Value(t.draw<u8>()),
+        2 => .U16Value(t.draw<u16>()),
+        3 => .StringValue(t.ascii(3)),
+        4 => .RecordValue(items),
+        5 => .TupleValue(items),
+        6 => .ListValue(items),
+        7 => .OptionValue(if t.bool() { .Some(other) } else { .None }),
+        8 => .EnumValue(t.pick(6).to_u32()),
+        9 | 10 => .VariantValue(
+            golem.core.types.VariantValuePayload {
+                case: t.pick(7).to_u32(),
+                payload: if t.pick(4) == 0 { .None } else { .Some(child) },
+            },
+        ),
+        11 => .ResultValue(if t.bool() { .OkValue(.Some(other)) } else { .ErrValue(.None) }),
+        12 => .UrlValue(t.ascii(6)),
+        _ => .DatetimeValue(golem.core.types.Datetime { seconds: t.draw<i64>(), nanoseconds: t.draw<u32>() }),
+    }
+}
+
+/// Whether decoding accepts exactly the trees that match the type.
+fn judged_right<T: golem.Schema>(tree: golem.core.types.SchemaValueTree) -> bool {
+    let g = golem.graph_of<T>()
+    let accepted = try { let _ = golem.from_tree<T>(tree)?; true } catch { golem.BadValue { .. } => false }
+    accepted == conforms(g, g.root, tree, tree.root)
+}
+
+test "decoding accepts a tree if and only if it matches the type" {
+    verify.property(seed: 25, trials: 4000) { mut t =>
+        let tree = golem.new_tree()
+        defer forget(move tree)
+        let n = t.uint_span(1, 8).to_i32()
+        for at in 0i32..n { let _ = golem.put(mut tree, any_node(mut t, at)) }
+        tree.root = n - 1
+        judged_right<Tree>(tree) && judged_right<Vec<Tree>>(tree) && judged_right<Option<(u8, str)>>(tree)
+           
+                && judged_right<Suit>(tree)
+                && judged_right<Result<(), Tree>>(tree)
+                && judged_right<Result<str, u8>>(tree)
+    }
+}
+
+// ---- type graphs
+
+/// Describes named types in a random order, some of them repeatedly.
+test "references still lead to their type after sorting" {
+    verify.property(seed: 26, trials: 300) { mut t =>
+        let g = golem.TypeGraph.new()
+        let roots: Vec<(i32, str)> = []
+        for _ in 0..t.uint_span(1, 8) {
+            roots.push(match t.pick(5) {
+                0 => (golem.Schema.describe<Everything>(mut g), "golem.tests.Everything"),
+                1 => (golem.Schema.describe<Tree>(mut g), "golem.tests.Tree"),
+                2 => (golem.Schema.describe<Suit>(mut g), "golem.tests.Suit"),
+                3 => (golem.Schema.describe<Scalars>(mut g), "golem.tests.Scalars"),
+                _ => (golem.Schema.describe<golem.core.types.PromiseId>(mut g), "golem.PromiseId"),
+            })
+        }
+        let done = g.finish(roots[0].0)
+        for i in 1..done.defs.len() { if !(done.defs[i - 1].id < done.defs[i].id) { return false } }
+        for r in roots {
+            let .RefType(d) = done.type_nodes[r.0.to_u64()].body else { return false }
+            if done.defs[d.to_u64()].id != r.1 { return false }
+        }
+        true
+    }
+}

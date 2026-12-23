@@ -1,0 +1,401 @@
+/// Retry policies: how Golem repeats calls that fail for a passing reason.
+namespace golem;
+
+/// When and how often to try again. Build one and refine it:
+/// `Retry.exponential(200.ms(), 2.0).clamp(100.ms(), 5.s()).jitter(0.15).max(5)`.
+pub struct Retry { priv nodes: Vec<golem.api.retry.PolicyNode> }
+
+// The root is the first node, so wrapping a policy moves its nodes along.
+fn shifted(n: golem.api.retry.PolicyNode, by: i32) -> golem.api.retry.PolicyNode {
+    match n {
+        .CountBox(c) => .CountBox(
+            golem.api.retry.CountBoxConfig { max_retries: c.max_retries, inner: c.inner + by },
+        ),
+        .TimeBox(c) => .TimeBox(golem.api.retry.TimeBoxConfig { limit: c.limit, inner: c.inner + by }),
+        .ClampDelay(c) => .ClampDelay(
+            golem.api.retry.ClampConfig {
+                min_delay: c.min_delay,
+                max_delay: c.max_delay,
+                inner: c.inner + by,
+            },
+        ),
+        .AddDelay(c) => .AddDelay(golem.api.retry.AddDelayConfig { delay: c.delay, inner: c.inner + by }),
+        .Jitter(c) => .Jitter(golem.api.retry.JitterConfig { factor: c.factor, inner: c.inner + by }),
+        .FilteredOn(c) => .FilteredOn(
+            golem.api.retry.FilteredConfig { predicate: c.predicate.clone(), inner: c.inner + by },
+        ),
+        .AndThen(x) => .AndThen((x.0 + by, x.1 + by)),
+        .PolicyUnion(x) => .PolicyUnion((x.0 + by, x.1 + by)),
+        .PolicyIntersect(x) => .PolicyIntersect((x.0 + by, x.1 + by)),
+        .Periodic(_) | .Exponential(_) | .Fibonacci(_) | .Immediate | .Never => n.clone(),
+    }
+}
+
+fn Retry.leaf(move n: golem.api.retry.PolicyNode) -> Retry {
+    let nodes: Vec<golem.api.retry.PolicyNode> = []
+    nodes.push(move n)
+    Retry { nodes }
+}
+
+fn Retry.wrap(r: Retry, move root: golem.api.retry.PolicyNode) -> Retry {
+    let out = Retry.leaf(move root)
+    for n in r.nodes { out.nodes.push(shifted(n, 1)) }
+    out
+}
+
+/// Joins two policies. The second starts after the root and the first.
+fn Retry.join(a: Retry, b: Retry, kind: u32) -> Retry {
+    let at = 1 + a.nodes.len().to_i32()
+    let out = a.wrap(
+        match kind { 0 => .AndThen((1, at)), 1 => .PolicyUnion((1, at)), _ => .PolicyIntersect((1, at)) },
+    )
+    for n in b.nodes { out.nodes.push(shifted(n, at)) }
+    out
+}
+
+pub fn Retry.never() -> Retry { Retry.leaf(.Never) }
+pub fn Retry.immediate() -> Retry { Retry.leaf(.Immediate) }
+
+/// The same delay each time.
+pub fn Retry.every(delay: std.time.Duration) -> Retry { Retry.leaf(.Periodic(nanoseconds(delay))) }
+
+/// `base`, then `factor` times longer each time.
+pub fn Retry.exponential(base: std.time.Duration, factor: f64) -> Retry {
+    Retry.leaf(.Exponential(golem.api.retry.ExponentialConfig { base_delay: nanoseconds(base), factor }))
+}
+
+pub fn Retry.fibonacci(first: std.time.Duration, second: std.time.Duration) -> Retry {
+    Retry.leaf(
+        .Fibonacci(
+            golem.api.retry.FibonacciConfig { first: nanoseconds(first), second: nanoseconds(second) },
+        ),
+    )
+}
+
+/// Gives up after `n` retries.
+pub fn Retry.max(r: Retry, n: u32) -> Retry {
+    r.wrap(.CountBox(golem.api.retry.CountBoxConfig { max_retries: n, inner: 1 }))
+}
+
+/// Gives up after `limit`.
+pub fn Retry.within(r: Retry, limit: std.time.Duration) -> Retry {
+    r.wrap(.TimeBox(golem.api.retry.TimeBoxConfig { limit: nanoseconds(limit), inner: 1 }))
+}
+
+/// Keeps each delay between `low` and `high`.
+pub fn Retry.clamp(r: Retry, low: std.time.Duration, high: std.time.Duration) -> Retry {
+    r.wrap(
+        .ClampDelay(
+            golem.api.retry.ClampConfig {
+                min_delay: nanoseconds(low),
+                max_delay: nanoseconds(high),
+                inner: 1,
+            },
+        ),
+    )
+}
+
+pub fn Retry.add_delay(r: Retry, delay: std.time.Duration) -> Retry {
+    r.wrap(.AddDelay(golem.api.retry.AddDelayConfig { delay: nanoseconds(delay), inner: 1 }))
+}
+
+/// Adds up to `factor` times the delay, at random.
+pub fn Retry.jitter(r: Retry, factor: f64) -> Retry {
+    r.wrap(.Jitter(golem.api.retry.JitterConfig { factor, inner: 1 }))
+}
+
+/// Tries again only where `when` holds.
+pub fn Retry.only(r: Retry, when: When) -> Retry {
+    r.wrap(
+        .FilteredOn(
+            golem.api.retry.FilteredConfig {
+                predicate: golem.api.retry.RetryPredicate { nodes: when.nodes.clone() },
+                inner: 1,
+            },
+        ),
+    )
+}
+
+/// Continues with `next` once this policy gives up.
+pub fn Retry.then(r: Retry, next: Retry) -> Retry { r.join(next, 0) }
+
+/// Tries again when either policy does, after the shorter delay.
+pub fn Retry.either(r: Retry, other: Retry) -> Retry { r.join(other, 1) }
+
+/// Tries again when both policies do, after the longer delay.
+pub fn Retry.both(r: Retry, other: Retry) -> Retry { r.join(other, 2) }
+
+pub fn Retry.policy(r: Retry) -> golem.api.retry.RetryPolicy {
+    golem.api.retry.RetryPolicy { nodes: r.nodes.clone() }
+}
+
+/// A condition on what failed, over properties such as `status-code`,
+/// `uri-host`, `verb` or `trap-type`.
+pub struct When { priv nodes: Vec<golem.api.retry.PredicateNode> }
+
+fn When.leaf(move n: golem.api.retry.PredicateNode) -> When {
+    let nodes: Vec<golem.api.retry.PredicateNode> = []
+    nodes.push(move n)
+    When { nodes }
+}
+
+fn When.moved(n: golem.api.retry.PredicateNode, by: i32) -> golem.api.retry.PredicateNode {
+    match n {
+        .PredAnd(x) => .PredAnd((x.0 + by, x.1 + by)),
+        .PredOr(x) => .PredOr((x.0 + by, x.1 + by)),
+        .PredNot(x) => .PredNot(x + by),
+        _ => n.clone(),
+    }
+}
+
+fn When.join(a: When, b: When, both: bool) -> When {
+    let at = 1 + a.nodes.len().to_i32()
+    let out = When.leaf(if both { .PredAnd((1, at)) } else { .PredOr((1, at)) })
+    for n in a.nodes { out.nodes.push(When.moved(n, 1)) }
+    for n in b.nodes { out.nodes.push(When.moved(n, at)) }
+    out
+}
+
+fn compare(name: str, value: golem.api.retry.PredicateValue) -> golem.api.retry.PropertyComparison {
+    golem.api.retry.PropertyComparison { property_name: name.clone(), value: value.clone() }
+}
+
+fn pattern(name: str, text: str) -> golem.api.retry.PropertyPattern {
+    golem.api.retry.PropertyPattern { property_name: name.clone(), pattern: text.clone() }
+}
+
+pub fn When.always() -> When { When.leaf(.PredTrue) }
+pub fn When.never() -> When { When.leaf(.PredFalse) }
+
+/// Values are written `.Text("GET")`, `.Integer(503)` or `.Boolean(true)`.
+pub fn When.is(name: str, value: golem.api.retry.PredicateValue) -> When {
+    When.leaf(.PropEq(compare(name, value)))
+}
+
+pub fn When.is_not(name: str, value: golem.api.retry.PredicateValue) -> When {
+    When.leaf(.PropNeq(compare(name, value)))
+}
+
+pub fn When.above(name: str, value: golem.api.retry.PredicateValue) -> When {
+    When.leaf(.PropGt(compare(name, value)))
+}
+
+pub fn When.at_least(name: str, value: golem.api.retry.PredicateValue) -> When {
+    When.leaf(.PropGte(compare(name, value)))
+}
+
+pub fn When.below(name: str, value: golem.api.retry.PredicateValue) -> When {
+    When.leaf(.PropLt(compare(name, value)))
+}
+
+pub fn When.at_most(name: str, value: golem.api.retry.PredicateValue) -> When {
+    When.leaf(.PropLte(compare(name, value)))
+}
+
+pub fn When.one_of(name: str, values: [golem.api.retry.PredicateValue]) -> When {
+    When.leaf(
+        .PropIn(golem.api.retry.PropertySetCheck { property_name: name.clone(), values: values.to_vec() }),
+    )
+}
+
+pub fn When.known(name: str) -> When { When.leaf(.PropExists(name.clone())) }
+pub fn When.matches(name: str, glob: str) -> When { When.leaf(.PropMatches(pattern(name, glob))) }
+pub fn When.starts_with(name: str, text: str) -> When { When.leaf(.PropStartsWith(pattern(name, text))) }
+pub fn When.contains(name: str, text: str) -> When { When.leaf(.PropContains(pattern(name, text))) }
+pub fn When.and(a: When, b: When) -> When { a.join(b, true) }
+pub fn When.or(a: When, b: When) -> When { a.join(b, false) }
+
+pub fn When.not(a: When) -> When {
+    let out = When.leaf(.PredNot(1))
+    for n in a.nodes { out.nodes.push(When.moved(n, 1)) }
+    out
+}
+
+/// A policy with a name. Among the policies whose `when` holds, the one with
+/// the highest priority applies.
+pub struct RetryRule {
+    pub name: str,
+    pub policy: Retry,
+    pub when: When = When.always(),
+    pub priority: u32 = 0,
+}
+
+/// Adds the rule to this agent, or replaces the one with its name.
+pub fn set_retry(rule: RetryRule) needs { golem.Api } {
+    golem.api.retry.set_retry_policy(
+        golem.api.retry.NamedRetryPolicy {
+            name: rule.name.clone(),
+            priority: rule.priority,
+            predicate: golem.api.retry.RetryPredicate { nodes: rule.when.nodes.clone() },
+            policy: rule.policy.policy(),
+        },
+    )
+}
+
+pub fn remove_retry(name: str) needs { golem.Api } { golem.api.retry.remove_retry_policy(name) }
+
+/// Uses the rule while `f` runs, and then the earlier one with its name.
+/// It applies to the whole agent, so other invocations see it as well.
+///
+/// Pick a name of your own. An earlier rule that came from the environment is
+/// kept by this agent afterwards, so it no longer follows changes that somebody
+/// makes to it there.
+pub fn with_retry<R: ?Discard>(rule: RetryRule, f: () -> R from {} fails E) -> R needs { golem.Api } fails E {
+    let before = golem.api.retry.get_retry_policy_by_name(rule.name)
+    set_retry(rule)
+    defer restore_retry(rule.name, before)
+    f()?
+}
+
+fn restore_retry(name: str, before: Option<golem.api.retry.NamedRetryPolicy>) needs { golem.Api } {
+    match before {
+        .Some(b) => golem.api.retry.set_retry_policy(b),
+        .None => golem.api.retry.remove_retry_policy(name),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The rules that are in force
+// ---------------------------------------------------------------------------
+
+/// A rule as Golem stores it. Golem and this module both keep the root of a
+/// tree in its first node, so the nodes can be used as they are.
+fn rule_of(p: golem.api.retry.NamedRetryPolicy) -> RetryRule {
+    RetryRule {
+        name: p.name.clone(),
+        policy: Retry { nodes: p.policy.nodes.clone() },
+        when: When { nodes: p.predicate.nodes.clone() },
+        priority: p.priority,
+    }
+}
+
+/// Every rule that applies to this agent: its own ones, and those of the
+/// environment it is deployed to.
+pub fn retry_rules() -> Vec<RetryRule> needs { golem.Api } {
+    [rule_of(p) for p in golem.api.retry.get_retry_policies()]
+}
+
+/// The rule with this name.
+pub fn retry_rule(name: str) -> Option<RetryRule> needs { golem.Api } {
+    match golem.api.retry.get_retry_policy_by_name(name) {
+        .Some(p) => .Some(rule_of(p)),
+        .None => .None,
+    }
+}
+
+/// Golem cannot use a policy or a condition.
+pub struct BadRetry { pub reason: str }
+
+/// The policy that Golem would follow for an operation, or none when no rule
+/// matches. `verb` and `uri` name the operation, and `about` holds what else the
+/// conditions may ask for:
+///
+/// ```
+/// golem.find_retry("send", "email://welcome", [("status-code", .Integer(503))])?
+/// ```
+pub fn find_retry(
+    verb: str,
+    uri: str,
+    about: [(str, golem.api.retry.PredicateValue)],
+) -> Option<Retry> needs { golem.Api } fails { BadRetry } {
+    let found = golem.api.retry.resolve_retry_policy(verb, uri, about) catch {
+        golem.api.retry.Failed { message } => fail BadRetry { reason: message.clone() }
+    }
+    match found {
+        .Some(p) => .Some(Retry { nodes: p.nodes.clone() }),
+        .None => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Trying again in the agent
+// ---------------------------------------------------------------------------
+
+/// Why `retry` ended without a result. Both hold the failure of the last attempt.
+pub enum RetryError<X> {
+    /// The policy allows no further attempt.
+    GaveUp(X),
+    /// Golem could not follow the policy. A condition may ask for something that
+    /// is not known about the failure.
+    BadPolicy { failure: X, reason: str },
+}
+
+/// Runs `work` until it answers `.Ok`, for as long as `policy` allows.
+///
+/// ```
+/// let policy = golem.Retry.exponential(200.ms(), 2.0).max(5)
+///
+/// let sent = golem.retry<Receipt, Refused>(mut io, policy) { mut io => try send(mut io, letter) }?
+/// ```
+///
+/// Golem picks and records each delay, so an agent that recovers goes on with
+/// the attempt it was at. Other invocations can run during the delay.
+///
+/// Only an answered `.Err` is tried again. A failure that leaves `work` with `?`
+/// goes on to the caller at once.
+pub fn retry<T, X>(
+    mut io: Io,
+    policy: Retry,
+    work: (mut Io) -> Result<T, X> from {} fails E,
+) -> Result<T, RetryError<X>> needs { golem.Api } fails { Cancelled, E } {
+    retry_about<T, X>(mut io, policy, { _ => [] }, work)?
+}
+
+/// Like `retry`, for a policy that looks at the failure. `about` says what the
+/// conditions of `Retry.only` can ask for:
+///
+/// ```
+/// let policy = golem.Retry.every(1.s()).max(9).only(golem.When.is("status-code", .Integer(503)))
+///
+/// golem.retry_about<Page, Status>(mut io, policy, { status =>
+///     [("status-code", .Integer(status.code))]
+/// }, { mut io => try load(mut io) })?
+/// ```
+///
+/// The property `attempt` is always there, and is 1 after the first attempt.
+pub fn retry_about<T, X>(
+    mut io: Io,
+    policy: Retry,
+    about: (X) -> Vec<(str, golem.api.retry.PredicateValue)>,
+    work: (mut Io) -> Result<T, X> from {} fails E,
+) -> Result<T, RetryError<X>> needs { golem.Api } fails { Cancelled, E } {
+    let started = wasi.clocks.monotonic_clock.v0_3_0.now()
+    let state: Vec<u8> = []
+    let attempt = 0i64
+
+    loop {
+        attempt = attempt + 1
+        let failure = match move work(mut io)? {
+            .Ok(v) => return .Ok(move v),
+            .Err(e) => e,
+        }
+
+        let properties: Vec<(str, golem.api.retry.PredicateValue)> = [("attempt", .Integer(attempt))]
+        for known in about(failure) { properties.push(known.clone()) }
+
+        let elapsed = wasi.clocks.monotonic_clock.v0_3_0.now() - started
+        match move retry_step(policy, state, elapsed, properties) {
+            .Err(reason) => return .Err(.BadPolicy { failure: move failure, reason: move reason }),
+            .Ok(next) => match next.delay {
+                .None => return .Err(.GaveUp(move failure)),
+                .Some(delay) => {
+                    state = next.state.clone()
+                    wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, delay)?
+                },
+            },
+        }
+    }
+}
+
+/// Asks Golem for the next delay. `state` is its own note about the attempts so far.
+fn retry_step(
+    policy: Retry,
+    state: Vec<u8>,
+    elapsed: u64,
+    properties: Vec<(str, golem.api.retry.PredicateValue)>,
+) -> Result<golem.api.retry.RetryDecision, str> needs { golem.Api } {
+    let next = golem.api.retry.next_retry_delay(.Some(policy.policy()), state, elapsed, "run", "local://retry", properties) catch {
+        golem.api.retry.Failed { message } => return .Err(message.clone())
+    }
+    .Ok(next)
+}

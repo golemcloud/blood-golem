@@ -1,0 +1,181 @@
+/// Waiting for the outside world: promises and webhooks.
+namespace golem;
+
+/// Names a promise. Send it to whoever completes the promise.
+pub type PromiseId = golem.core.types.PromiseId where true
+
+/// A value that somebody else provides: another agent, a person through the
+/// Golem API, or an HTTP request to a webhook. It survives restarts.
+pub linear struct Promise {
+    priv id: golem.core.types.PromiseId,
+    priv result: golem.api.host.GetPromiseResult,
+}
+
+pub fn Promise.new() -> Promise needs { golem.Api } { Promise.of(golem.api.host.create_promise()) }
+
+/// The promise with this id, to wait for it once more.
+pub fn Promise.of(id: golem.core.types.PromiseId) -> Promise needs { golem.Api } {
+    Promise { id: id.clone(), result: golem.api.host.get_promise(id) }
+}
+
+pub fn Promise.id(p: Promise) -> golem.core.types.PromiseId { p.id.clone() }
+
+pub fn Promise.wait(p: Promise, mut io: golem.Io) -> Vec<u8> needs { golem.Api } fails { golem.Cancelled } {
+    p.result.get(mut io)?
+}
+
+/// Waits for a value in JSON.
+pub fn Promise.wait_json<T: std.Json>(p: Promise, mut io: golem.Io) -> T
+    needs { golem.Api }
+    fails { golem.Cancelled, golem.BadValue }
+{
+    read_json<T>(p.wait(mut io)?)?
+}
+
+/// The wait on its own, to wait for something else at the same time:
+///
+/// ```
+/// let answer = promise.start()
+/// defer golem.PromiseWait.close(move answer)
+/// let first = cx.io.any([answer.op(), timer.op()])?
+/// ```
+pub fn Promise.start(p: Promise) -> PromiseWait needs { golem.Api } {
+    PromiseWait { call: p.result.get_start(), promise: p }
+}
+
+/// A wait that is running. The promise cannot be closed as long as it is open.
+pub linear struct PromiseWait { priv call: golem.api.host.GetPromiseResultGet, priv promise: view Promise }
+
+/// For `Io.any`.
+pub fn PromiseWait.op(w: PromiseWait) -> view golem.Op { w.call.op() }
+
+/// Waits for the value, which can be taken once.
+pub fn PromiseWait.wait(mut w: PromiseWait, mut io: golem.Io) -> Vec<u8>
+    needs { golem.Api }
+    fails { golem.Cancelled }
+{
+    w.call.wait(mut io)?
+}
+
+/// Stops waiting. The promise stays as it is.
+pub fn PromiseWait.close(move w: PromiseWait) needs { golem.Api } {
+    let PromiseWait { call, .. } = move w
+    golem.api.host.GetPromiseResultGet.close(move call)
+}
+
+pub fn Promise.close(move p: Promise) needs { golem.Api } {
+    let Promise { result, .. } = move p
+    golem.api.host.GetPromiseResult.close(move result)
+}
+
+/// Completes a promise. Returns false when it already was.
+pub fn complete(id: golem.core.types.PromiseId, data: [u8]) -> bool needs { golem.Api } {
+    golem.api.host.complete_promise(id, data)
+}
+
+pub fn complete_json<T: std.Json>(id: golem.core.types.PromiseId, value: T) -> bool needs { golem.Api } {
+    golem.api.host.complete_promise(id, std.bytes.of_str(std.json.encode(value)))
+}
+
+pub fn read_json<T: std.Json>(bytes: [u8]) -> T fails { golem.BadValue } {
+    let text = std.text.from_utf8_slice(bytes) catch { _ => fail golem.expected("text in UTF-8") }
+    std.json.decode<T>(text) catch { _ => fail golem.expected("JSON of the right shape") }
+}
+
+/// A URL that takes one POST request. The agent needs an HTTP mount.
+pub linear struct Webhook { priv promise: Promise, priv address: str }
+
+pub fn Webhook.new() -> Webhook needs { golem.Api } fails { golem.agent.host.WebhookError } {
+    let id = golem.api.host.create_promise()
+    let address = golem.agent.host.create_webhook(id)?
+    Webhook { promise: Promise.of(id), address }
+}
+
+pub fn Webhook.url(w: Webhook) -> str { w.address.clone() }
+
+/// Waits for the request and returns its body.
+pub fn Webhook.wait(w: Webhook, mut io: golem.Io) -> Vec<u8> needs { golem.Api } fails { golem.Cancelled } {
+    w.promise.wait(mut io)?
+}
+
+pub fn Webhook.wait_json<T: std.Json>(w: Webhook, mut io: golem.Io) -> T
+    needs { golem.Api }
+    fails { golem.Cancelled, golem.BadValue }
+{
+    w.promise.wait_json<T>(mut io)?
+}
+
+pub fn Webhook.close(move w: Webhook) needs { golem.Api } {
+    let Webhook { promise, .. } = move w
+    Promise.close(move promise)
+}
+
+impl golem.Schema for golem.core.types.AgentId {
+    fn type_id() -> str { "golem.AgentId" }
+
+    fn describe(mut g: golem.TypeGraph) -> i32 {
+        let found = g.find("golem.AgentId")
+        if found >= 0 { return found }
+        let def = g.begin("golem.AgentId", "AgentId")
+        let fields = golem.no_fields()
+        golem.add_field<std.Uuid>(mut g, mut fields, "component", "")
+        golem.add_field<str>(mut g, mut fields, "agent", "")
+        g.end_record(def, "Names an agent.", move fields)
+    }
+
+    fn encode(v: golem.core.types.AgentId, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let items = golem.no_items()
+        golem.add_item(mut t, mut items, golem.from_uuid(v.component_id.uuid))
+        golem.add_item(mut t, mut items, v.agent_id)
+        golem.put_record(mut t, move items)
+    }
+
+    fn decode(
+        t: golem.core.types.SchemaValueTree,
+        at: i32,
+    ) -> golem.core.types.AgentId fails { golem.BadValue } {
+        let items = golem.take_record(t, at, "an agent id", 2)?
+        golem.core.types.AgentId {
+            component_id: golem.core.types.ComponentId {
+                uuid: golem.to_uuid(golem.item_at<std.Uuid>(t, items, 0)?)
+            },
+            agent_id: golem.item_at<str>(t, items, 1)?,
+        }
+    }
+
+    fn forget(move v: golem.core.types.AgentId) {}
+}
+
+impl golem.Schema for golem.core.types.PromiseId {
+    fn type_id() -> str { "golem.PromiseId" }
+
+    fn describe(mut g: golem.TypeGraph) -> i32 {
+        let found = g.find("golem.PromiseId")
+        if found >= 0 { return found }
+        let def = g.begin("golem.PromiseId", "PromiseId")
+        let fields = golem.no_fields()
+        golem.add_field<golem.core.types.AgentId>(mut g, mut fields, "agent", "")
+        golem.add_field<u64>(mut g, mut fields, "oplog_index", "")
+        g.end_record(def, "Names a promise.", move fields)
+    }
+
+    fn encode(v: golem.core.types.PromiseId, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        let items = golem.no_items()
+        golem.add_item(mut t, mut items, v.agent_id)
+        golem.add_item(mut t, mut items, v.oplog_idx)
+        golem.put_record(mut t, move items)
+    }
+
+    fn decode(
+        t: golem.core.types.SchemaValueTree,
+        at: i32,
+    ) -> golem.core.types.PromiseId fails { golem.BadValue } {
+        let items = golem.take_record(t, at, "a promise id", 2)?
+        golem.core.types.PromiseId {
+            agent_id: golem.item_at<golem.core.types.AgentId>(t, items, 0)?,
+            oplog_idx: golem.item_at<u64>(t, items, 1)?,
+        }
+    }
+
+    fn forget(move v: golem.core.types.PromiseId) {}
+}

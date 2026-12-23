@@ -1,0 +1,492 @@
+/// Middleware: something between the callers of a tool and the tool itself, which
+/// can check, change, repeat or refuse calls. `golem.yaml` says where it is used.
+///
+/// `@derive(golem.Middleware)` writes it. This file has what such code uses.
+namespace golem;
+
+/// How a middleware was installed, and which call it handles. `S` is a struct with
+/// the parameters that `golem.yaml` gives it, in the form of `golem.from_json`: an
+/// `u64` is a text there.
+pub struct Installed<S> {
+    pub settings: S,
+    /// The name of the tool, for callers.
+    pub tool: str,
+    /// Such as `index add`, or empty for the tool itself.
+    pub command: str,
+}
+
+// ---- the description
+
+/// What Golem gets to know about a middleware. `problems` finds mistakes.
+pub struct MiddlewareInfo {
+    priv name: str,
+    priv version: str,
+    priv aliases: str,
+    priv doc: str,
+    /// It shows another tool than the one below it.
+    priv adapter: bool,
+    /// The commands that it handles. For an adapter this is the tool that it shows.
+    priv own: ToolInfo,
+    /// The tool below, or `.None` when it can be any.
+    priv below: Option<ToolInfo>,
+    priv settings: golem.core.types.SchemaGraph,
+}
+
+pub fn MiddlewareInfo.new(
+    name: str,
+    version: str,
+    aliases: str,
+    doc: str,
+    adapter: bool,
+    own: ToolInfo,
+) -> MiddlewareInfo {
+    let g = TypeGraph.new()
+    let nothing = g.add(.RecordType([]))
+    MiddlewareInfo {
+        name: name.clone(),
+        version: version.clone(),
+        aliases: aliases.clone(),
+        doc: doc.clone(),
+        adapter,
+        own: own.clone(),
+        below: .None,
+        settings: g.finish(nothing),
+    }
+}
+
+/// The tool that the client `C` is for is below.
+pub fn MiddlewareInfo.wraps<C: ToolClient + ?Discard>(mut d: MiddlewareInfo) { d.below = .Some(ToolClient.info<C>()) }
+
+/// `S` has the parameters.
+pub fn MiddlewareInfo.takes<S: Schema>(mut d: MiddlewareInfo) { d.settings = graph_of<S>() }
+
+pub fn MiddlewareInfo.name(d: MiddlewareInfo) -> str { d.name.clone() }
+
+/// The commands that it handles itself.
+pub fn MiddlewareInfo.handled(d: MiddlewareInfo) -> ToolInfo { d.own.clone() }
+
+/// What Golem would refuse in the description, and what would go wrong later.
+/// Empty when everything is right.
+pub fn MiddlewareInfo.problems(d: MiddlewareInfo) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.version.trim().is_empty() { out.push("the middleware needs a version") }
+
+    let names = [d.name.clone()].to_vec()
+    for a in words(d.aliases) { names.push(a.clone()) }
+    for n in names { check_tool_name(n, "a middleware", mut out) }
+    check_unique(names, d.name, mut out)
+
+    for why in check_graph(d.settings) { out.push("its settings: ${why}") }
+    if json_obstacle(d.settings) is .Some(what) { out.push("its settings hold ${what}, which `golem.yaml` cannot give") }
+    let root = type_at(d.settings, d.settings.root) catch { _ => return out }
+    if !(root is .RecordType(_)) { out.push("its settings have to be a struct") }
+
+    if d.below is .Some(below) {
+        for why in below.problems() { out.push("the tool below: ${why}") }
+        if d.adapter { for why in d.own.problems() { out.push(why.clone()) } } else { d.check_same(below, mut out) }
+    }
+    out
+}
+
+/// Compares the commands that it handles with those of the tool.
+fn MiddlewareInfo.check_same(d: MiddlewareInfo, below: ToolInfo, mut out: Vec<str>) {
+    let lines: Vec<CommandLine> = []
+    d.own.add_lines(0, "", mut lines)
+    for line in lines {
+        if !line.runs { continue }
+        let place = "`${below.name()} ${line.path}`".replace(" `", "`")
+        let .Some(there) = below.command_type(line.path) else {
+            out.push("there is no command ${place}")
+            continue
+        }
+        // Aliases are for callers.
+        if there.path != line.path { out.push("write ${place} as `${there.path}`"); continue }
+        check_same_command(place, make_command(d.own, line.path), there, mut out)
+    }
+}
+
+fn check_same_command(place: str, here: CommandType, there: CommandType, mut out: Vec<str>) {
+    for a in here.args {
+        let ours = arg_schema(here, a.name)
+        let theirs = arg_schema(there, a.name)
+        if theirs.is_empty() { out.push("${place} has no `${a.name}`"); continue }
+        if ours != theirs { out.push("${place} has another type for `${a.name}`") }
+    }
+
+    if result_schema(here) != result_schema(there) { out.push("${place} returns another type") }
+
+    for f in here.failures {
+        let known = false
+        for t in there.failures { if t.name == f.name && payload_schema(t) == payload_schema(f) { known = true } }
+        if !known { out.push("${place} does not fail with this `${f.name}`") }
+    }
+}
+
+/// The type of an argument as a text that is the same for the same types, or empty
+/// when there is none. The comments of arguments do not matter.
+fn arg_schema(c: CommandType, name: str) -> str {
+    for a in c.info.inputs(c.at) { if a.name == name { return json_schema_of(graph_at(c.params, a.wire)).encode() } }
+    ""
+}
+
+fn result_schema(c: CommandType) -> str { match c.result { .Some(g) => json_schema_of(g).encode(), .None => "" } }
+fn payload_schema(f: FailureType) -> str { match f.payload { .Some(g) => json_schema_of(g).encode(), .None => "" } }
+
+/// The description in the form of Golem.
+pub fn MiddlewareInfo.finish(
+    d: MiddlewareInfo,
+) -> golem.tool.common.ToolMiddleware needs { golem.Api } fails { BadValue } {
+    let scope: golem.tool.common.ToolMiddlewareScope = match d.below {
+        .Some(below) => {
+            let expected = below.finish()?
+            errdefer golem.tool.common.Tool.close(move expected)
+            // Golem compares the tool below with `expected` when it is installed.
+            let presented = if d.adapter { d.own.finish()? } else { below.finish()? }
+            .Monomorphic(golem.tool.common.MonomorphicScope { presented: move presented, expected: .Some(move expected) })
+        },
+        .None => .Universal,
+    }
+    golem.tool.common.ToolMiddleware {
+        name: d.name.clone(),
+        version: d.version.clone(),
+        aliases: words(d.aliases),
+        doc: plain_doc(d.doc),
+        scope: move scope,
+        parameter_schema: d.settings.clone(),
+    }
+}
+
+// ---- the part of a call that only middleware has
+
+pub linear struct WrapPart {
+    /// The name of the tool for callers.
+    tool: str,
+    /// The tool below, as it is installed.
+    below: ToolInfo,
+    /// The type of the input.
+    graph: golem.core.types.SchemaGraph,
+    settings: golem.core.types.TypedSchemaValue,
+}
+
+pub fn WrapPart.new(
+    tool: str,
+    move metadata: golem.tool.common.Tool,
+    graph: golem.core.types.SchemaGraph,
+    move settings: golem.core.types.TypedSchemaValue,
+) -> WrapPart needs { golem.Api } {
+    let below = read_tool(metadata)
+    golem.tool.common.Tool.close(move metadata)
+    WrapPart {
+        tool: tool.clone(),
+        below,
+        graph: graph.clone(),
+        settings: move settings,
+    }
+}
+
+fn close_remote(move r: Option<ToolRemote>) needs { golem.Api } {
+    match move r { .Some(x) => ToolRemote.close(move x), .None => () }
+}
+
+fn WrapPart.close(move w: WrapPart) needs { golem.Api } {
+    let WrapPart { settings, .. } = move w
+    golem.core.types.TypedSchemaValue.close(move settings)
+}
+
+fn close_wrap(move w: Option<WrapPart>) needs { golem.Api } {
+    match move w { .Some(x) => WrapPart.close(move x), .None => () }
+}
+
+// ---- called by derived code
+
+/// What the middleware `name` has to do: 0 describe itself, 1 handle a call, 2
+/// nothing.
+pub fn Call.middleware_step(c: Call, name: str) -> u32 fails { Cancelled } {
+    match c.request {
+        .DescribeMiddleware => 0,
+        .RunMiddleware => if c.agent == name { 1 } else { 2 },
+        _ => 2,
+    }
+}
+
+pub fn Call.describe_middleware(mut c: Call, info: MiddlewareInfo) { c.tool.middlewares.push(info.clone()) }
+
+/// The command, by the names that the tool of the client `C` has for it.
+pub fn Call.command_of<C: ToolClient + ?Discard>(c: Call) -> str { c.command(ToolClient.info<C>()) }
+
+/// Lends the layer below to the handler. `put_next` takes it back.
+pub fn Call.take_next<C: ToolClient + ?Discard>(mut c: Call) -> C {
+    match c.take_remote() {
+        .Some(r) => ToolClient.over<C>(move r),
+        .None => { golem.trap(); Call.take_next<C>(mut c) },
+    }
+}
+
+fn Call.take_remote(mut c: Call) -> Option<ToolRemote> { std.mem.replace(mut c.tool.next, .None) }
+
+pub fn Call.put_next<C: ToolClient + ?Discard>(mut c: Call, move client: C) needs { golem.Api } {
+    ToolRemote.close(ToolClient.under<C>(move client))
+}
+
+/// The parameters of the installation.
+pub fn Call.installed<S: Schema>(c: Call) -> Installed<S> fails { BadValue } {
+    let .Some(w) = c.tool.wrap else { fail expected("the settings of a middleware") }
+    let settings = Schema.decode<S>(w.settings.value, w.settings.value.root)?
+    let command = w.below.real_path(c.tool.path) ?? std.text.join(c.tool.path, " ")
+    Installed<S> { settings, tool: w.tool.clone(), command }
+}
+
+/// A call of the layer below failed, and the handler did not catch it.
+pub fn Call.next_failed(mut c: Call, e: RemoteError) needs { golem.Api } {
+    c.end_tool(.Failed(tool_error_of(e)))
+}
+
+/// Hands a command that the middleware does not handle to the layer below.
+pub fn Call.pass_on(mut c: Call) needs { golem.Api } fails { Cancelled } {
+    let cx = Cx.new<()>(0)
+    defer Cx.end<()>(move cx)
+    let w = c.wrapped()
+    defer Call.put_wrapped(mut c, move w)
+    w.forward(mut cx.io)?
+}
+
+// ---- tools that nobody knows
+
+/// A call of any tool, for a middleware that does not know its types. It passes on
+/// what it does not change:
+///
+/// ```
+/// fn handle(mut io: golem.Io, mut call: golem.WrappedCall) fails { golem.Cancelled } {
+///     log.info("${call.tool} ${call.command}")
+///     call.forward(mut io)?
+/// }
+/// ```
+pub linear struct WrappedCall {
+    /// The name of the tool for callers.
+    pub tool: str,
+    /// Such as `index add`, or empty for the tool itself.
+    pub command: str,
+    pub principal: golem.agent.common.Principal,
+
+    pub stdin: Input,
+    pub stdout: Output,
+    pub stderr: Output,
+
+    priv below: ToolInfo,
+    /// `.None` once it was sent.
+    priv input: Option<golem.core.types.TypedSchemaValue>,
+    /// The standard input for the next call, instead of `stdin`.
+    priv sends: Option<Vec<u8>>,
+    priv next: Option<ToolRemote>,
+    priv reply: ToolReply,
+}
+
+/// Everything that a call has. `put_wrapped` takes it back.
+pub fn Call.wrapped(mut c: Call) -> WrappedCall {
+    let next = c.take_remote()
+    let (tool, below, graph) = match c.tool.wrap {
+        .Some(w) => (w.tool.clone(), w.below.clone(), w.graph.clone()),
+        .None => ("", ToolInfo.new("", "", "", false), golem.core.types.SchemaGraph { type_nodes: [], defs: [], root: 0 }),
+    }
+    let command = below.real_path(c.tool.path) ?? std.text.join(c.tool.path, " ")
+    let value = std.mem.replace(mut c.input, new_tree())
+    WrappedCall {
+        tool,
+        command,
+        principal: c.principal.clone(),
+        stdin: c.take_input(),
+        stdout: c.take_output(false),
+        stderr: c.take_output(true),
+        below,
+        input: .Some(golem.core.types.TypedSchemaValue { graph, value: move value }),
+        sends: .None,
+        next: move next,
+        reply: .Nothing,
+    }
+}
+
+pub fn Call.put_wrapped(mut c: Call, move w: WrappedCall) needs { golem.Api } {
+    let WrappedCall { stdin, stdout, stderr, input, next, reply, .. } = move w
+    c.put_input(move stdin)
+    c.put_output(false, move stdout)
+    c.put_output(true, move stderr)
+    match move input { .Some(x) => golem.core.types.TypedSchemaValue.close(move x), .None => () }
+    close_remote(move next)
+    c.end_tool(match move reply {
+        .Nothing => .Failed(.InvalidResult("the middleware `${c.agent}` ended without an answer")),
+        other => move other,
+    })
+}
+
+/// The tool below: its other commands, for example.
+pub fn WrappedCall.tool_type(w: WrappedCall) -> Vec<CommandLine> {
+    let out: Vec<CommandLine> = []
+    w.below.add_lines(0, "", mut out)
+    out
+}
+
+/// What the called command takes and returns.
+pub fn WrappedCall.command_type(w: WrappedCall) -> Option<CommandType> { w.below.command_type(w.command) }
+
+/// The arguments as an object. This fails when they have no JSON form, or were sent
+/// already.
+pub fn WrappedCall.params(w: WrappedCall) -> std.json.Value fails { BadValue } {
+    match w.input {
+        .Some(x) => tree_to_json(x.graph, x.value)?,
+        .None => fail expected("arguments that were not sent yet"),
+    }
+}
+
+/// Sets the arguments for the next `forward`. After one it can be used again, to
+/// repeat the call; a command with a standard input then needs `set_stdin`, too.
+/// What is left out gets its default.
+pub fn WrappedCall.set_params(
+    mut w: WrappedCall,
+    params: std.json.Value,
+) needs { golem.Api } fails { BadValue } {
+    let .Some(c) = w.command_type() else { fail expected("a command, not `${w.command}`") }
+    let value = json_to_tree(c.params, c.with_defaults(params)?)?
+    let typed = golem.core.types.TypedSchemaValue { graph: c.info.input_type(c.path), value: move value }
+    match std.mem.replace(mut w.input, .Some(move typed)) {
+        .Some(old) => golem.core.types.TypedSchemaValue.close(move old),
+        .None => (),
+    }
+}
+
+/// Sets the standard input for the next `forward`. Without this, the first one
+/// passes on the input of the caller, unless something was read from it:
+///
+/// ```
+/// let text = call.stdin.read_all(mut io)?
+/// if too_long(text) { fail golem.InvalidInput { reason: "too long" } }
+/// call.set_stdin(text)
+/// call.forward(mut io)?
+/// ```
+pub fn WrappedCall.set_stdin(mut w: WrappedCall, bytes: [u8]) { w.sends = .Some(bytes.to_vec()) }
+
+/// Makes the call below. What it prints goes to the caller, and its result becomes
+/// the answer, unless `set_result` changes it afterwards.
+pub fn WrappedCall.forward(mut w: WrappedCall, mut io: Io) needs { golem.Api } fails { Cancelled } {
+    let .Some(run) = w.start() else { return }
+    defer ToolRun.close<()>(move run)
+    run.pipe(mut io, mut w.stdout, mut w.stderr)?
+    let got = run.wait_typed(mut io)?
+    w.set_reply(reply_of(move got))
+}
+
+/// The same, but returns what the call prints, and does not show it to the caller.
+pub fn WrappedCall.capture(mut w: WrappedCall, mut io: Io) -> ToolPrinted needs { golem.Api } fails { Cancelled } {
+    let .Some(run) = w.start() else { return ToolPrinted { stdout: [], stderr: [], cut_short: "it did not start" } }
+    defer ToolRun.close<()>(move run)
+    let printed = run.pump(mut io)?
+    let got = run.wait_typed(mut io)?
+    w.set_reply(reply_of(move got))
+    printed
+}
+
+/// `.None` when the call could not be made. The answer then says why.
+fn WrappedCall.start(mut w: WrappedCall) -> Option<ToolRun<()>> needs { golem.Api } {
+    let .Some(input) = std.mem.replace(mut w.input, .None) else {
+        w.set_reply(.Failed(.InvalidResult("a middleware sent the same arguments twice; call `set_params` in between")))
+        return .None
+    }
+    let .Some(next) = w.next else {
+        golem.core.types.TypedSchemaValue.close(move input)
+        w.set_reply(.Failed(.InvalidResult("there is no tool below")))
+        return .None
+    }
+
+    let at = w.below.place(w.command)
+    let shape = ToolShape.of(w.below.nodes[at].body)
+    let call = ToolCall.of_input<()>(next, w.command, move input, shape)
+    match move try_start(move call, mut w.stdin, std.mem.replace(mut w.sends, .None)) {
+        .Ok(run) => .Some(move run),
+        .Err(why) => { w.set_reply(.Failed(tool_error_of(why))); .None },
+    }
+}
+
+/// With the bytes from `set_stdin`, or the input of the running call.
+fn try_start(
+    move call: ToolCall<()>,
+    mut stdin: Input,
+    sends: Option<Vec<u8>>,
+) -> Result<ToolRun<()>, RemoteError> needs { golem.Api } {
+    if sends.is_some() {
+        try { .Ok(call.start_with(sends)?) } catch { e => .Err(e) }
+    } else {
+        try { .Ok(call.start_from(mut stdin)?) } catch { e => .Err(e) }
+    }
+}
+
+fn WrappedCall.set_reply(mut w: WrappedCall, move r: ToolReply) needs { golem.Api } {
+    ToolReply.close(std.mem.replace(mut w.reply, move r))
+}
+
+/// What the layer below said, for the caller.
+fn reply_of(
+    move got: Result<Option<golem.core.types.TypedSchemaValue>, golem.core.types.ToolRpcError>,
+) -> ToolReply needs { golem.Api } {
+    match move got {
+        .Ok(v) => .Returned(move v),
+        .Err(e) => match move e {
+            // Exactly what the tool said, with the payload of its failure.
+            .RemoteToolError(t) => .Failed(move t),
+            other => { let why = tool_rpc_error(move other); .Failed(tool_error_of(why)) },
+        },
+    }
+}
+
+/// The result of the last `forward`. `.None` when it failed, or has no JSON form. A
+/// command that returns nothing has `.Null`.
+pub fn WrappedCall.result(w: WrappedCall) -> Option<std.json.Value> {
+    match w.reply {
+        .Returned(v) => match v {
+            .Some(x) => .Some(tree_to_json(x.graph, x.value) catch { _ => return .None }),
+            .None => .Some(.Null),
+        },
+        _ => .None,
+    }
+}
+
+/// Why the last `forward` failed, for a log. Failures that the tool declares have
+/// their names here.
+pub fn WrappedCall.failure(w: WrappedCall) -> Option<str> {
+    match w.reply {
+        .Failed(e) => .Some(match e {
+            .CustomError(x) => x.name.clone(),
+            .InvalidToolName(why) | .InvalidInput(why) | .ConstraintViolation(why) | .InvalidResult(why) => why.clone(),
+            .InvalidCommandPath(path) => "there is no command `${std.text.join(path, " ")}`",
+        }),
+        _ => .None,
+    }
+}
+
+/// Answers with another result, or without calling the tool at all.
+pub fn WrappedCall.set_result(
+    mut w: WrappedCall,
+    result: std.json.Value,
+) needs { golem.Api } fails { BadValue } {
+    let .Some(c) = w.command_type() else { fail expected("a command, not `${w.command}`") }
+    match c.result {
+        .Some(graph) => {
+            let value = json_to_tree(graph, result)?
+            w.set_reply(.Returned(.Some(golem.core.types.TypedSchemaValue { graph: graph.clone(), value: move value })))
+        },
+        .None => {
+            if !(result is .Null) { fail expected("`null`, because `${w.command}` returns nothing") }
+            w.set_reply(.Returned(.None))
+        },
+    }
+}
+
+// ---- called by the exports
+
+/// Asks each middleware of the application to describe itself.
+pub fn all_middlewares() -> Vec<MiddlewareInfo> needs { golem.Api, Component } {
+    let call = Call.new(.DescribeMiddleware, "", new_tree(), .Anonymous, 0, [])
+    let _ = try { Component.serve(mut call)?; true } catch { Cancelled { .. } => false }
+    let part = Call.finish_tool(move call)
+    let infos = part.middlewares.clone()
+    ToolPart.close(move part)
+    infos
+}

@@ -1,0 +1,531 @@
+/// Checks the three databases against themselves. Each method returns what is
+/// wrong, so an empty list is a success.
+namespace databases;
+
+@derive(golem.Agent)
+pub service PostgresProbe {
+    fn new(name: str, address: str) -> str
+
+    /// Reads and sends a value of every type.
+    fn values(state: str) -> Vec<str>
+    fn statements(state: str) -> Vec<str>
+    /// Reads `rows` numbers in parts, and returns their sum and the number of parts.
+    fn count(state: str, rows: i64) -> (i64, u64) fails { ShopError }
+    /// What a stream says after the layer that it came from has ended.
+    fn left(state: str) -> str
+}
+
+@derive(golem.Agent)
+pub service MysqlProbe {
+    fn new(name: str, address: str) -> str
+    fn values(state: str) -> Vec<str>
+    fn statements(state: str) -> Vec<str>
+    /// Ignores the errors after which MySQL has undone the whole transaction. For the
+    /// deadlock, somebody else has to lock the second row of `blood_lock` meanwhile.
+    fn locks(state: str) -> Vec<str>
+}
+
+@derive(golem.Agent)
+pub service IgniteProbe {
+    fn new(name: str, address: str) -> str
+    fn values(state: str) -> Vec<str>
+    fn statements(state: str) -> Vec<str>
+}
+
+/// Notes that something is wrong.
+fn expect(mut wrong: Vec<str>, what: str, ok: bool) { if !ok { wrong.push(what.clone()) } }
+
+@derive(sql.Row, Eq, Show)
+struct Entry { id: i64, name: str }
+
+// ---------------------------------------------------------------------------
+// Postgres
+// ---------------------------------------------------------------------------
+
+/// Expressions of every type. Postgres itself says how each one looks as text.
+const PG_VALUES: [str; 76] = [
+    "null::int4", "true", "false", "'x'::\"char\"", "(-32768)::int2", "2147483647::int4", "(-9223372036854775808)::int8",
+    "0.1::float4", "1e30::float4", "0.1::float8", "1e-7::float8", "123456789.125::float8", "'NaN'::float8", "'-Infinity'::float8",
+    "12345678901234567890.123456789::numeric", "(-0.00001)::numeric", "4000000000::oid",
+    "'é 日本'::text", "''::text", "'ab'::varchar(9)", "'ab'::char(4)", "'{\"a\": [1, null]}'::json", "'{\"b\":1,\"a\":2}'::jsonb",
+    "'<a>1</a>'::xml", "'\\x00ff10'::bytea", "''::bytea", "B'10110'", "B'101'::varbit(9)",
+    "'0b4e7e3a-1c2d-4e5f-8a9b-0c1d2e3f4a5b'::uuid", "'192.168.0.1'::inet", "'2001:db8::ff00:42:8329'::inet", "'08:00:2b:01:02:03'::macaddr",
+    "'2026-12-23'::date", "'0044-03-15 BC'::date", "'12026-01-01'::date", "'10:30:00'::time", "'23:59:59.123456'::time",
+    "'10:30:00+02'::timetz", "'10:30:00-03:30'::timetz", "'2026-12-23 10:30:00.5'::timestamp", "'1969-12-31 23:59:59.999999'::timestamp",
+    "'2026-12-23 10:30:00+02'::timestamptz", "'1 year 2 mons 3 days 04:05:06.789'::interval", "'-1 mons +2 days'::interval",
+    "'-04:05:06'::interval", "'0'::interval",
+    "'{1,2,-3}'::int4[]", "array['a b', '', 'null', 'x\"y\\z', 'q']", "array[true, false]", "array['2026-12-23'::date]",
+    "array['2026-12-23 10:30:00'::timestamp]", "array[1.5, 2]::numeric[]", "array['\\x00ff'::bytea]", "'{0.5,NaN}'::float8[]",
+    "'[1,5)'::int4range", "'(,5)'::int8range", "'[1.5,)'::numrange", "'[2026-01-01,2026-02-01)'::daterange",
+    "'[2026-01-01 10:00:00,2026-01-02 00:00:00]'::tsrange", "'(2026-01-01 10:00:00+00,)'::tstzrange",
+    "'red'::blood_color", "array['red', 'blue']::blood_color[]", "row('dice', 42, 7)::blood_item", "row('a \"b\"', 1, 1.5)::blood_item",
+    "array[row('a', 1, 2.5)::blood_item]", "'a@b'::blood_mail", "42::blood_answer", "'[1.5,2.5]'::blood_span", "'(,2.5)'::blood_span",
+    "3::int2", "'{}'::text[]",
+    "0.0000000001::numeric", "(-0.00000000015)::numeric", "1e20::numeric", "array[1e-10, 1e-20]::numeric[]", "'[1e-10,)'::numrange",
+]
+
+const PG_TYPES: str = """
+    drop table if exists blood_probe;
+    -- A type that comes back with the same name would confuse Golem, which remembers its number.
+    do $$$$ begin create type blood_color as enum ('red', 'blue'); exception when duplicate_object then null; end $$$$;
+    do $$$$ begin create type blood_item as (name text, id int4, price numeric); exception when duplicate_object then null; end $$$$;
+    do $$$$ begin create domain blood_mail as text check (value like '%@%'); exception when duplicate_object then null; end $$$$;
+    do $$$$ begin create domain blood_answer as int4; exception when duplicate_object then null; end $$$$;
+    do $$$$ begin create type blood_span as range (subtype = float8); exception when duplicate_object then null; end $$$$;
+    create table blood_probe (id int8 primary key, name text not null, at timestamptz, key uuid, data jsonb)
+"""
+
+fn pg_values() -> Vec<str> needs { sql.Db, golem.sql.Postgres } {
+    let wrong: Vec<str> = []
+    sql.exec_script(PG_TYPES) catch { _ => return [words_of("types", golem.sql.Postgres.last_problem())] }
+
+    for e in PG_VALUES { check_pg_value(mut wrong, e) }
+    wrong
+}
+
+/// Compares the text of a value with what Postgres makes of it, and sends the
+/// value back to see whether it is still the same.
+fn check_pg_value(mut wrong: Vec<str>, e: str) needs { golem.sql.Postgres } {
+    try {
+        let first = golem.sql.Postgres.query(.Auto, "select v, case when v is null then null else format('%s', v) end as t, pg_typeof(v)::text as k from (select ${e} as v) x", [])?
+        let value = first.rows[0][0].clone()
+        let theirs = first.rows[0][1].text()
+        let kind = whole_kind(first.rows[0][2].text() ?? "")
+        if !same_pg(value, value.text(), theirs) {
+            wrong.push("${e}: we write ${std.text.show(value.text())}, and Postgres writes ${std.text.show(theirs)}")
+        }
+
+        // An empty array has no type, and Golem does not know the type of NULL.
+        if value is .Array(items) && items.is_empty() { return }
+        let again = golem.sql.Postgres.query(.Auto, "select format('%s', ?::${kind}) as t", [value.clone()])?
+        if !same_pg(value, .Some(again.rows[0][0].text() ?? ""), .Some(theirs ?? "")) {
+            wrong.push("${e}: came back as ${std.text.show(again.rows[0][0].text())}")
+        }
+    } catch { p => wrong.push("${e}: ${p.text()}") }
+}
+
+/// `char` and `bit` alone mean a length of 1.
+fn whole_kind(kind: str) -> str {
+    match kind { "character" => "bpchar", "bit" => "varbit", _ => kind.clone() }
+}
+
+/// Golem writes JSON without spaces.
+fn same_pg(v: golem.sql.PgValue, a: Option<str>, b: Option<str>) -> bool {
+    let x = (a ?? "NULL").clone()
+    let y = (b ?? "NULL").clone()
+    match v {
+        .Json(_) | .Jsonb(_) => x.replace(" ", "") == y.replace(" ", ""),
+        _ => x == y,
+    }
+}
+
+fn words_of(what: str, p: Option<golem.sql.Problem>) -> str {
+    match p { .Some(p) => "${what}: ${std.text.show(p)}", .None => "${what}: no problem is known" }
+}
+
+fn pg_statements() -> Vec<str> needs { golem.Api, sql.Db, golem.sql.Postgres } {
+    let wrong: Vec<str> = []
+    sql.exec_script(PG_TYPES) catch { _ => return [words_of("types", golem.sql.Postgres.last_problem())] }
+    pg_steps(mut wrong) catch { e => wrong.push(words_of(std.text.show(e), golem.sql.Postgres.last_problem())) }
+    pg_endings(mut wrong) catch { e => wrong.push(words_of("endings: ${std.text.show(e)}", golem.sql.Postgres.last_problem())) }
+    wrong
+}
+
+fn pg_steps(mut wrong: Vec<str>) needs { sql.Db, golem.sql.Postgres } fails { sql.Error } {
+    let key = std.Uuid { hi: 1, lo: 2 }
+    let at = golem.sql.Timestamp.parse("2026-12-23 10:30:00.25") catch { _ => fail sql.Error.Internal }
+
+    // Parameters of every kind that Blood's package knows, and exact ones.
+    let n = sql"""
+        insert into blood_probe values (${1i64}, ${"a?"}, ${golem.sql.PgValue.TimestampTz { time: at, offset: 7200 }},
+        ${golem.sql.PgValue.Uuid(key)}, ${golem.sql.PgValue.Jsonb("{\"x\": 1}")})
+    """.exec()?
+    expect(mut wrong, "insert", n == 1)
+    let n = sql"insert into blood_probe values (${2i64}, ${"b"}, ${at}::timestamptz, ${key.text()}::uuid, ${Option<str>.None})".exec()?
+    expect(mut wrong, "insert with casts", n == 1)
+
+    let back = sql"select at from blood_probe where id = ${1i64} and key = ${golem.sql.PgValue.Uuid(key)}".scalar<golem.sql.Timestamp>()?
+    expect(mut wrong, "time zone: ${back.text()}", back.text() == "2026-12-23 08:30:00.25")
+
+    // `?` is an operator of jsonb, and `$$1` leaves it alone.
+    let found = golem.sql.Postgres.query(.Auto, "select id from blood_probe where data ? 'x' and id = $$1", [.Int8(1)]) catch {
+        p => { wrong.push("operator: ${p.text()}"); return }
+    }
+    expect(mut wrong, "operator", found.rows == [[.Int8(1)]])
+
+    expect(mut wrong, "unique", (try sql"insert into blood_probe (id, name) values (${1i64}, ${"c"})".exec()) is .Err(.UniqueViolation))
+    expect(mut wrong, "not null", (try sql"insert into blood_probe (id) values (${9i64})".exec()) is .Err(.Constraint))
+    expect(mut wrong, "syntax", (try sql"selct 1".scalar<i64>()) is .Err(.Syntax { .. }))
+    expect(mut wrong, "last problem", golem.sql.Postgres.last_problem() is .Some(.Refused(_)))
+    expect(mut wrong, "unknown transaction", (try sql.Db.commit(99)) is .Err(.Transaction))
+    expect(mut wrong, "serializable", (try sql.Db.begin(.Exclusive)) is .Err(.Usage))
+
+    // A script is one transaction.
+    let script = "insert into blood_probe (id, name) values (5, 'e'); insert into blood_probe (id, name) values (1, 'x')"
+    expect(mut wrong, "script", (try sql.exec_script(script)) is .Err(.UniqueViolation))
+    expect(mut wrong, "script undone", sql"select count(*) from blood_probe where id = 5".scalar<i64>()? == 0)
+    expect(mut wrong, "script with commit", (try sql.exec_script("select 1; commit")) is .Err(.Usage))
+
+    // Transactions do not see each other, and a failed one is undone.
+    let id = sql.Db.begin(.Deferred)?
+    let _ = golem.sql.Postgres.execute(.In(id), "insert into blood_probe (id, name) values (?, ?)", [.Int8(6), .Text("f")]) catch {
+        p => { wrong.push(p.text()); 0u64 }
+    }
+    expect(mut wrong, "isolation", sql"select count(*) from blood_probe where id = 6".scalar<i64>()? == 0)
+    sql.Db.rollback(id)?
+    expect(mut wrong, "rollback", sql"select count(*) from blood_probe where id = 6".scalar<i64>()? == 0)
+    expect(mut wrong, "rollback twice", (try sql.Db.rollback(id)) is .Err(.Transaction))
+
+    let id = sql.Db.begin(.ReadOnly)?
+    let refused = try golem.sql.Postgres.execute(.In(id), "delete from blood_probe", [])
+    expect(mut wrong, "read only", refused.is_err())
+    sql.Db.rollback(id)?
+
+    let entries = sql"select id, name from blood_probe order by id".query_as<Entry>()?
+    expect(mut wrong, "rows", entries == [Entry { id: 1, name: "a?" }, Entry { id: 2, name: "b" }])
+}
+
+/// How transactions and streams end when something is in the way.
+fn pg_endings(mut wrong: Vec<str>) needs { golem.Api, sql.Db, golem.sql.Postgres } fails { sql.Error } {
+    // Postgres undoes a transaction with a failed statement, even if nobody cared.
+    let id = sql.Db.begin(.Deferred)?
+    let _ = sql.Db.run(.In(id), .Exec, "insert into blood_probe (id, name) values (20, 'x')", [], 0)?
+    let _ = try sql.Db.run(.In(id), .Exec, "insert into blood_probe (id, name) values (1, 'twice')", [], 0)
+    expect(mut wrong, "commit of a failed transaction", (try sql.Db.commit(id)) is .Err(.Transaction))
+    expect(mut wrong, words_of("its problem", golem.sql.Postgres.last_problem()), golem.sql.Postgres.last_problem() is .Some(.Refused(_)))
+    expect(mut wrong, "rollback after it", (try sql.Db.rollback(id)).is_ok())
+    expect(mut wrong, "nothing stays of it", sql"select id from blood_probe where id = 20".scalar_opt<i64>()?.is_none())
+
+    // A savepoint saves the rest.
+    let id = sql.Db.begin(.Deferred)?
+    let _ = sql.Db.run(.In(id), .Exec, "insert into blood_probe (id, name) values (21, 'x')", [], 0)?
+    sql.Db.run_savepoint(id, .Save, 1)?
+    let _ = try sql.Db.run(.In(id), .Exec, "insert into blood_probe (id, name) values (1, 'twice')", [], 0)
+    sql.Db.run_savepoint(id, .Rollback, 1)?
+    sql.Db.commit(id)?
+    expect(mut wrong, "savepoint", sql"select id from blood_probe where id = 21".scalar_opt<i64>()? == .Some(21))
+
+    // More rows than fit into the first part.
+    let id = sql.Db.begin(.Deferred)?
+    let all = golem.sql.Postgres.stream(.In(id), "select n from generate_series(1, 200) n", []) catch {
+        p => { wrong.push(p.text()); return }
+    }
+    defer golem.sql.PostgresStream.close(move all)
+    expect(mut wrong, "first part", (try all.next()) is .Ok(.Some(_)))
+    expect(mut wrong, "statement next to a stream", (try golem.sql.Postgres.execute(.In(id), "select 1", [])) is .Err(.StreamOpen))
+    expect(mut wrong, "commit next to a stream", (try sql.Db.commit(id)) is .Err(.Usage))
+    expect(mut wrong, "rollback with a stream", (try sql.Db.rollback(id)).is_ok())
+    expect(mut wrong, "stream after it", (try all.next()) is .Err(.StreamLost(_)))
+
+    let nothing = golem.sql.Postgres.query(.Auto, "select null::int4[] as v", []) catch { p => { wrong.push(p.text()); return } }
+    expect(mut wrong, "a NULL array is empty", nothing.rows == [[.Array([])]])
+    let empty = try golem.sql.Postgres.query(.Auto, "select $$1::int4[] as v", [.Array([])])
+    expect(mut wrong, "empty array", empty is .Err(.BadParameter(_)))
+
+    expect(mut wrong, "unknown column", (try sql"select colour from blood_probe".scalar<i64>()) is .Err(.Usage))
+    let hidden = "insert into blood_probe (id, name) values (22, 'x'); -- done\ncommit; select 1"
+    expect(mut wrong, "hidden commit", (try sql.exec_script(hidden)) is .Err(.Usage))
+
+    // Behind the back of `sql.tx`, a statement cannot end its transaction.
+    let id = sql.Db.begin(.Deferred)?
+    let _ = sql.Db.run(.In(id), .Exec, "insert into blood_probe (id, name) values (23, 'x')", [], 0)?
+    expect(mut wrong, "raw rollback", (try sql.Db.run(.In(id), .Exec, "rollback", [], 0)) is .Err(.Usage))
+    sql.Db.commit(id)?
+    expect(mut wrong, "it goes on", sql"select id from blood_probe where id = 23".scalar_opt<i64>()? == .Some(23))
+
+    // A stream that fails while it is read takes its transaction with it.
+    let id = sql.Db.begin(.Deferred)?
+    let _ = sql.Db.run(.In(id), .Exec, "insert into blood_probe (id, name) values (24, 'x')", [], 0)?
+    expect(mut wrong, "stream that fails", read_all(id, "select 1 / (150 - n) from generate_series(1, 200) n").is_err())
+    expect(mut wrong, "commit after it", (try sql.Db.commit(id)) is .Err(.Transaction))
+    expect(mut wrong, "nothing stays", sql"select id from blood_probe where id = 24".scalar_opt<i64>()?.is_none())
+}
+
+fn read_all(id: u64, text: str) -> Result<(), golem.sql.Problem> needs { golem.Api, golem.sql.Postgres } {
+    try {
+        let all = golem.sql.Postgres.stream(.In(id), text, [])?
+        defer golem.sql.PostgresStream.close(move all)
+        while all.next()? is .Some(_) {}
+    }
+}
+
+/// Leaves a stream and its transaction open at the end of the layer.
+fn pg_forget(address: str) -> golem.sql.PostgresStream needs { golem.Api } fails { golem.sql.Problem } {
+    provide { golem.sql.PostgresDb(address) } { forgotten()? }
+}
+
+fn forgotten() -> golem.sql.PostgresStream needs { golem.Api, sql.Db, golem.sql.Postgres } fails { golem.sql.Problem } {
+    let id = sql.Db.begin(.Deferred) catch { _ => fail golem.sql.Problem.NoTransaction }
+    let all = golem.sql.Postgres.stream(.In(id), "select n from generate_series(1, 200) n", [])?
+    let _ = all.next() catch { e => { golem.sql.PostgresStream.close(move all); fail e } }
+    move all
+}
+
+fn pg_left(address: str) -> str needs { golem.Api } {
+    let all = pg_forget(address) catch { p => return p.text() }
+    defer golem.sql.PostgresStream.close(move all)
+    match (try all.next()) { .Err(p) => p.text(), .Ok(_) => "it still answers" }
+}
+
+fn pg_count(rows: i64) -> (i64, u64) needs { golem.Api, golem.sql.Postgres } fails { golem.sql.Problem } {
+    let all = golem.sql.Postgres.stream(.Auto, "select n as id, 'n' || n as name from generate_series(1, ?) n", [.Int8(rows)])?
+    defer golem.sql.PostgresStream.close(move all)
+
+    let sum = 0i64
+    let parts = 0u64
+    while all.next()? is .Some(part) {
+        for e in part.read<golem.sql.PgValue, Entry>()? { sum = sum + e.id }
+        parts = parts + 1
+    }
+    (sum, parts)
+}
+
+pub layer PostgresProbe.Live: PostgresProbe needs { golem.Api } {
+    fn new(name: str, address: str) -> str { address.clone() }
+    fn values(state: str) -> Vec<str> { provide { golem.sql.PostgresDb(state) } { pg_values() } }
+    fn statements(state: str) -> Vec<str> { provide { golem.sql.PostgresDb(state) } { pg_statements() } }
+    fn left(state: str) -> str { pg_left(state) }
+
+    fn count(state: str, rows: i64) -> (i64, u64) fails { ShopError } {
+        provide { golem.sql.PostgresDb(state) } { pg_count(rows) catch { p => fail ShopError.Trouble { why: p.text() } } }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MySQL
+// ---------------------------------------------------------------------------
+
+/// Types of columns, with a value for each.
+const MYSQL_COLUMNS: [(str, str); 34] = [
+    ("boolean", "true"), ("tinyint", "-128"), ("smallint", "-32768"), ("mediumint", "-8388608"), ("int", "-2147483648"),
+    ("bigint", "-9223372036854775808"), ("tinyint unsigned", "255"), ("smallint unsigned", "65535"), ("mediumint unsigned", "16777215"),
+    ("int unsigned", "4294967295"), ("bigint unsigned", "18446744073709551615"), ("float", "0.5"), ("double", "0.1"),
+    ("decimal(30,9)", "123456789012345678901.123456789"), ("date", "'2026-12-23'"), ("datetime(6)", "'2026-12-23 10:30:00.250000'"),
+    ("timestamp", "'2026-12-23 10:30:00'"), ("time", "'23:59:59'"), ("year", "2026"), ("char(9)", "'ab'"), ("varchar(9)", "'é 日本'"),
+    ("tinytext", "'t'"), ("text", "''"), ("mediumtext", "'m'"), ("longtext", "'l'"), ("varbinary(9)", "'abc'"), ("binary(2)", "'xy'"),
+    ("blob", "'b'"), ("longblob", "'lb'"), ("enum('red','blue')", "'blue'"), ("set('a','b')", "'a,b'"), ("json", "'{\"a\": 1}'"),
+    ("int", "null"), ("decimal(30,20)", "0.0000000001"),
+]
+
+fn mysql_values() -> Vec<str> needs { sql.Db, golem.sql.Mysql } {
+    let wrong: Vec<str> = []
+    for i in 0u64..MYSQL_COLUMNS.len() { check_mysql_value(mut wrong, "blood_value_${i}", MYSQL_COLUMNS[i].0, MYSQL_COLUMNS[i].1) }
+
+    // Bits have no text in MySQL.
+    let bits = golem.sql.Mysql.query(.Auto, "select b'00000101' + 0 as n", []) catch { _ => return ["bits"] }
+    expect(mut wrong, "bits: ${std.text.show(bits.rows)}", bits.rows[0][0].text() == .Some("5"))
+    wrong
+}
+
+fn check_mysql_value(mut wrong: Vec<str>, table: str, kind: str, literal: str) needs { golem.sql.Mysql } {
+    try {
+        let _ = golem.sql.Mysql.execute(.Auto, "drop table if exists ${table}", [])?
+        let _ = golem.sql.Mysql.execute(.Auto, "create table ${table} (v ${kind} null)", [])?
+        let _ = golem.sql.Mysql.execute(.Auto, "insert into ${table} values (${literal})", [])?
+        let first = golem.sql.Mysql.query(.Auto, "select v, cast(v as char) as t from ${table}", [])?
+        let value = first.rows[0][0].clone()
+        let theirs = first.rows[0][1].text()
+
+        // MySQL writes all digits of a fraction, and we write no zeros at the end.
+        let same = value.text() == theirs || value is .Json(_) || (value is .DateTime(_) && (value.text() ?? "").concat("0000") == (theirs ?? ""))
+        if !same { wrong.push("${kind}: we write ${std.text.show(value.text())}, and MySQL writes ${std.text.show(theirs)}") }
+
+        let _ = golem.sql.Mysql.execute(.Auto, "update ${table} set v = ?", [value.clone()])?
+        let again = golem.sql.Mysql.query(.Auto, "select v from ${table}", [])?
+        if again.rows != [[value.clone()]] { wrong.push("${kind}: came back as ${std.text.show(again.rows)}") }
+    } catch { p => wrong.push("${kind}: ${p.text()}") }
+}
+
+fn mysql_statements() -> Vec<str> needs { golem.Api, sql.Db, golem.sql.Mysql } {
+    let wrong: Vec<str> = []
+    mysql_steps(mut wrong) catch { e => wrong.push(words_of(std.text.show(e), golem.sql.Mysql.last_problem())) }
+    wrong
+}
+
+fn mysql_steps(mut wrong: Vec<str>) needs { golem.Api, sql.Db, golem.sql.Mysql } fails { sql.Error } {
+    sql.exec_script("""
+        drop table if exists blood_child; drop table if exists blood_probe;
+        create table blood_probe (id bigint primary key, name varchar(99) not null) engine = innodb; # `;` is no end
+        create table blood_child (id bigint, foreign key (id) references blood_probe (id)) engine = innodb;
+    """)?
+    let day = golem.sql.Date { year: 2026, month: 12, day: 23 }
+    expect(mut wrong, "insert", sql"insert into blood_probe values (${1i64}, ${"a"}), (${2i64}, ${"b"})".exec()? == 2)
+    expect(mut wrong, "date", sql"select cast(${day} as date)".scalar<golem.sql.Date>()? == day)
+    expect(mut wrong, "unique", (try sql"insert into blood_probe values (${1i64}, ${"c"})".exec()) is .Err(.UniqueViolation))
+    expect(mut wrong, "foreign key", (try sql"insert into blood_child values (${7i64})".exec()) is .Err(.ForeignKeyViolation))
+    expect(mut wrong, "not null", (try sql"insert into blood_probe (id) values (${9i64})".exec()) is .Err(.Constraint))
+    expect(mut wrong, "syntax", (try sql"selct 1".scalar<i64>()) is .Err(.Syntax { .. }))
+
+    let id = sql.Db.begin(.Deferred)?
+    expect(mut wrong, "savepoint", (try sql.Db.run_savepoint(id, .Save, 1)) is .Err(.Usage))
+    let _ = golem.sql.Mysql.execute(.In(id), "delete from blood_probe", []) catch { p => { wrong.push(p.text()); 0u64 } }
+    expect(mut wrong, "isolation", sql"select count(*) from blood_probe".scalar<i64>()? == 2)
+    sql.Db.rollback(id)?
+    expect(mut wrong, "rollback", sql"select count(*) from blood_probe".scalar<i64>()? == 2)
+
+    sql.tx { mut tx => tx.exec(sql"delete from blood_probe where id = ${2i64}")? }?
+    let entries = sql"select id, name from blood_probe".query_as<Entry>()?
+    expect(mut wrong, "commit", entries == [Entry { id: 1, name: "a" }])
+
+    // More rows than fit into the first part.
+    sql.exec_script("/*!40101 insert into blood_probe values (100, 'x') */; # a comment")?
+    expect(mut wrong, "comment that runs", sql"select name from blood_probe where id = 100".scalar_opt<str>()? == .Some("x"))
+    let id = sql.Db.begin(.Deferred)?
+    for i in 0i64..120 { let _ = sql.Db.run(.In(id), .Exec, "insert into blood_probe values (?, 'n')", [.Int(1000 + i)], 0)? }
+    let many = golem.sql.Mysql.stream(.In(id), "select id from blood_probe", []) catch { p => { wrong.push(p.text()); return } }
+    defer golem.sql.MysqlStream.close(move many)
+    expect(mut wrong, "first part", (try many.next()) is .Ok(.Some(_)))
+    expect(mut wrong, "commit next to a stream", (try sql.Db.commit(id)) is .Err(.Usage))
+    expect(mut wrong, "rollback with a stream", (try sql.Db.rollback(id)).is_ok())
+    expect(mut wrong, "stream after it", (try many.next()) is .Err(.StreamLost(_)))
+
+    let all = golem.sql.Mysql.stream(.Auto, "select id, name from blood_probe where id = ?", [.Int(1)]) catch {
+        p => { wrong.push(p.text()); return }
+    }
+    defer golem.sql.MysqlStream.close(move all)
+    let first = all.next() catch { p => { wrong.push(p.text()); return } }
+    expect(mut wrong, "stream", first is .Some(part) && part.rows == [[.Int(1), .Text("a")]])
+}
+
+/// Runs `last` in a transaction that MySQL undoes because of it, and goes on as if
+/// nothing had happened.
+fn ignores(mut wrong: Vec<str>, what: str, id: u64, last: str) needs { sql.Db } {
+    let refused = try sql.Db.run(.In(id), .Exec, last, [], 0)
+    expect(mut wrong, "${what}: refused", refused is .Err(.Busy) || refused is .Err(.Timeout))
+    let more = try sql.Db.run(.In(id), .Exec, "insert into blood_lock values (100, 0)", [], 0)
+    expect(mut wrong, "${what}: the next statement", more is .Err(.Transaction))
+    expect(mut wrong, "${what}: commit", (try sql.Db.commit(id)) is .Err(.Transaction))
+    expect(mut wrong, "${what}: rollback", (try sql.Db.rollback(id)).is_ok())
+    let left = sql"select count(*) from blood_lock where id >= 99".scalar<i64>() catch { _ => -1 }
+    expect(mut wrong, "${what}: ${left} rows stay", left == 0)
+}
+
+fn mysql_locks(mut wrong: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("create table blood_lock (id bigint primary key, n int) engine = innodb; insert into blood_lock values (1, 0), (2, 0)")?
+
+    // A deadlock.
+    let id = sql.Db.begin(.Deferred)?
+    let _ = sql.Db.run(.In(id), .Exec, "insert into blood_lock values (99, 0)", [], 0)?
+    let _ = sql.Db.run(.In(id), .Exec, "update blood_lock set n = 1 where id = 1", [], 0)?
+    let _ = sql.Db.run(.In(id), .Query, "select sleep(5)", [], 0)?
+    ignores(mut wrong, "deadlock", id, "update blood_lock set n = 1 where id = 2")
+
+    // A lock that takes too long.
+    let owner = sql.Db.begin(.Deferred)?
+    let _ = sql.Db.run(.In(owner), .Exec, "update blood_lock set n = 2 where id = 2", [], 0)?
+    let id = sql.Db.begin(.Deferred)?
+    let _ = sql.Db.run(.In(id), .Exec, "set session innodb_lock_wait_timeout = 1", [], 0)?
+    let _ = sql.Db.run(.In(id), .Exec, "insert into blood_lock values (99, 0)", [], 0)?
+    ignores(mut wrong, "timeout", id, "update blood_lock set n = 3 where id = 2")
+    sql.Db.commit(owner)?
+}
+
+pub layer MysqlProbe.Live: MysqlProbe needs { golem.Api } {
+    fn locks(state: str) -> Vec<str> {
+        let wrong: Vec<str> = []
+        provide { golem.sql.MysqlDb(state) } {
+            mysql_locks(mut wrong) catch { e => wrong.push(std.text.show(e)) }
+        }
+        wrong
+    }
+
+    fn new(name: str, address: str) -> str { address.clone() }
+    fn values(state: str) -> Vec<str> { provide { golem.sql.MysqlDb(state) } { mysql_values() } }
+    fn statements(state: str) -> Vec<str> { provide { golem.sql.MysqlDb(state) } { mysql_statements() } }
+}
+
+// ---------------------------------------------------------------------------
+// Ignite
+// ---------------------------------------------------------------------------
+
+fn ignite_all() -> Vec<golem.sql.IgniteValue> {
+    let day = golem.sql.Date { year: 1969, month: 2, day: 28 }
+    let time = golem.sql.Time { hour: 23, minute: 59, second: 58, nano: 123000000 }
+    [
+        .Bool(true), .Byte(-128), .Short(-32768), .Int(-2147483648), .Long(9223372036854775807), .Float(0.5), .Double(0.1),
+        .Text("é 日本"), .Uuid(std.Uuid { hi: 0x0b4e7e3a1c2d4e5f, lo: 0x8a9b0c1d2e3f4a5b }), .Date(day),
+        .Timestamp(golem.sql.Timestamp { date: day, time: golem.sql.Time { hour: 1, minute: 2, second: 3, nano: 123456789 } }),
+        .Time(time), .Decimal("12345678901234567890.125"), .Bytes([0, 255, 16]), .Null,
+    ]
+}
+
+const IGNITE_KINDS: [str; 15] = [
+    "boolean", "tinyint", "smallint", "int", "bigint", "real", "double", "varchar", "uuid", "date", "timestamp", "time",
+    "decimal(30, 3)", "binary(9)", "int",
+]
+
+fn ignite_values() -> Vec<str> needs { golem.sql.Ignite } {
+    let wrong: Vec<str> = []
+    let values = ignite_all()
+    for i in 0u64..IGNITE_KINDS.len() { check_ignite_value(mut wrong, i, IGNITE_KINDS[i], values[i]) }
+    wrong
+}
+
+fn check_ignite_value(mut wrong: Vec<str>, i: u64, kind: str, value: golem.sql.IgniteValue) needs { golem.sql.Ignite } {
+    try {
+        let table = "blood_value_${i}"
+        let _ = golem.sql.Ignite.execute(.Auto, "drop table if exists ${table}", [])?
+        let _ = golem.sql.Ignite.execute(.Auto, "create table ${table} (id int primary key, v ${kind}) with \"CACHE_NAME=${table}\"", [])?
+        let _ = golem.sql.Ignite.execute(.Auto, "insert into ${table} (id, v) values (1, ?)", [value.clone()])?
+        let back = golem.sql.Ignite.query(.Auto, "select v from ${table} where id = 1", [])?
+        if back.rows != [[value.clone()]] { wrong.push("${kind}: sent ${std.text.show(value)}, came back as ${std.text.show(back.rows)}") }
+        // Ignite's own text of a time tells whether it means the same.
+        if value is .Date(_) || value is .Time(_) || value is .Timestamp(_) {
+            let theirs = golem.sql.Ignite.query(.Auto, "select cast(v as varchar) from ${table}", [])?
+            // Its server may be in another time zone, so only the minutes tell.
+            if !same_minutes(theirs.rows[0][0].text() ?? "", value.text() ?? "") {
+                wrong.push("${kind}: we write ${std.text.show(value.text())}, and Ignite writes ${std.text.show(theirs.rows[0][0].text())}")
+            }
+        }
+    } catch { p => wrong.push("${kind}: ${p.text()}") }
+}
+
+fn same_minutes(a: str, b: str) -> bool {
+    let from = if a.len() > 18 { 13u64 } else { if a.contains(":") { 2 } else { 0 } }
+    a.len() == b.len() && a[from..] == b[from..]
+}
+
+fn ignite_statements() -> Vec<str> needs { golem.Api, sql.Db, golem.sql.Ignite } {
+    let wrong: Vec<str> = []
+    ignite_steps(mut wrong) catch { e => wrong.push(words_of(std.text.show(e), golem.sql.Ignite.last_problem())) }
+    wrong
+}
+
+@derive(sql.Row, Eq, Show)
+struct Loud {
+    @sql.Row(column: "ID") id: i64,
+    @sql.Row(column: "NAME") name: str,
+}
+
+fn ignite_steps(mut wrong: Vec<str>) needs { golem.Api, sql.Db, golem.sql.Ignite } fails { sql.Error } {
+    sql.exec_script("""
+        drop table if exists blood_probe;
+        create table blood_probe (id bigint primary key, name varchar) with "CACHE_NAME=blood_probe,ATOMICITY=TRANSACTIONAL";
+    """)?
+    expect(mut wrong, "insert", sql"insert into blood_probe (id, name) values (${1i64}, ${"a"}), (${2i64}, ${"b"})".exec()? == 2)
+    expect(mut wrong, "unique", (try sql"insert into blood_probe (id, name) values (${1i64}, ${"c"})".exec()) is .Err(.UniqueViolation))
+    expect(mut wrong, "syntax", (try sql"selct 1".scalar<i64>()) is .Err(.Syntax { .. }))
+    expect(mut wrong, "last problem ${std.text.show(golem.sql.Ignite.last_problem())}", golem.sql.Ignite.last_problem().is_some())
+    expect(mut wrong, "names", sql"select ${sql.ident("NAME")} from blood_probe where id = ${2i64}".scalar<str>()? == "b")
+
+    let id = sql.Db.begin(.Deferred)?
+    expect(mut wrong, "savepoint", (try sql.Db.run_savepoint(id, .Save, 1)) is .Err(.Usage))
+    sql.Db.rollback(id)?
+    sql.tx { mut tx => tx.query_as<Loud>(sql"select id, name from blood_probe order by id")? }?
+
+    let entries = sql"select id, name from blood_probe order by id".query_as<Loud>()?
+    expect(mut wrong, "rows", entries == [Loud { id: 1, name: "a" }, Loud { id: 2, name: "b" }])
+
+    let all = golem.sql.Ignite.stream(.Auto, "select id from blood_probe order by id", []) catch {
+        p => { wrong.push(p.text()); return }
+    }
+    defer golem.sql.IgniteStream.close(move all)
+    let first = all.next() catch { p => { wrong.push(p.text()); return } }
+    expect(mut wrong, "stream", first is .Some(part) && part.rows == [[.Long(1)], [.Long(2)]])
+}
+
+pub layer IgniteProbe.Live: IgniteProbe needs { golem.Api } {
+    fn new(name: str, address: str) -> str { address.clone() }
+    fn values(state: str) -> Vec<str> { provide { golem.sql.IgniteDb(state) } { ignite_values() } }
+    fn statements(state: str) -> Vec<str> { provide { golem.sql.IgniteDb(state) } { ignite_statements() } }
+}

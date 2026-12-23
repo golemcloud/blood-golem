@@ -1,0 +1,90 @@
+/// How the counter works. The agent's interface is in `counter.blood`.
+namespace counter;
+
+/// The largest step that the counter accepts.
+const MAX_STEP: u64 = 1000
+
+pub layer Counter.Live: Counter needs { golem.Api } {
+    fn new(name: str) -> State {
+        State { name: name.clone(), total: 0, log: [] }
+    }
+
+    // A method that takes `mut state` runs from start to end without a pause,
+    // so it can change the state directly.
+    fn add(mut state: State, by: u64) -> u64 fails { TooBig } {
+        if by > MAX_STEP { fail TooBig { limit: MAX_STEP } }
+
+        state.total = state.total + by
+        state.log.push("+${by}")
+        state.total
+    }
+
+    // The caller receives each kind of failure with its own type.
+    fn add_entry(mut state: State, entry: Entry) -> u64 fails { TooBig, Blocked } {
+        if entry.note == "never" { fail Blocked.Always }
+        if entry.note == "later" { fail Blocked.Until(7) }
+        if entry.by > MAX_STEP { fail TooBig { limit: MAX_STEP } }
+
+        state.total = state.total + entry.by
+        state.log.push("${entry.note} ${std.text.join(entry.tags, ",")}")
+        state.total
+    }
+
+    fn total(state: State) -> u64 { state.total }
+
+    fn clear(mut state: State) {
+        state.total = 0
+        state.log.clear()
+    }
+
+    fn log(state: State, last: u32) -> Vec<str> {
+        let n = state.log.len()
+        let from = if last.to_u64() > n { 0 } else { n - last.to_u64() }
+        state.log.slice(from, n)
+    }
+
+    fn who(state: State, caller: golem.agent.common.Principal) -> str {
+        match caller {
+            .Anonymous => "anonymous",
+            .Agent(a) => a.agent_id.agent_id.clone(),
+            .Oidc(o) => o.sub.clone(),
+            .GolemUser(_) => "golem user",
+        }
+    }
+
+    // A method that waits takes `golem.Cx` instead of the state. Other calls can
+    // run while it waits, so it reaches the state only inside `with_state`.
+    fn fan_out(
+        mut cx: golem.Cx<State>,
+        by: u64,
+    ) -> u64 fails { golem.Cancelled, golem.RemoteError, TooBig } {
+        let me = cx.with_state { mut s => s.name.clone() }
+
+        // A client is a handle: whoever opens it closes it.
+        let a = Counter.Client.new("${me}-a")?
+        defer Counter.Client.close(move a)
+        let b = Counter.Client.new("${me}-b")?
+        defer Counter.Client.close(move b)
+
+        // `start` sends the call and returns at once, so these two run together.
+        let pa = a.add_call(by).start()
+        defer golem.Pending.close(move pa)
+        let pb = b.add_call(by * 2).start()
+        defer golem.Pending.close(move pb)
+
+        // The order of waiting does not matter.
+        let sum: u64 = 0
+        for r in [pb.wait(mut cx.io)?, pa.wait(mut cx.io)?] {
+            match r {
+                .Ok(n) => sum = sum + n,
+                .Err(e) => fail TooBig { limit: e.limit },
+            }
+        }
+
+        // A plain call sends and waits in one step.
+        sum = sum + a.add(mut cx.io, by)?
+
+        cx.with_state { mut s => s.total = sum }
+        sum
+    }
+}

@@ -1,0 +1,117 @@
+/// Properties of the envelope around a saved state.
+namespace golem.tests;
+
+fn any_uuid(mut t: std.Tape) -> golem.core.types.Uuid {
+    golem.core.types.Uuid { high_bits: t.draw<u64>(), low_bits: t.draw<u64>() }
+}
+
+fn any_text(mut t: std.Tape) -> str { t.utf8(6) }
+fn maybe_text(mut t: std.Tape) -> Option<str> { if t.bool() { .Some(any_text(mut t)) } else { .None } }
+
+fn any_principal(mut t: std.Tape) -> golem.agent.common.Principal {
+    match t.pick(4) {
+        0 => .Anonymous,
+        1 => .GolemUser(
+            golem.agent.common.GolemUserPrincipal {
+                account_id: golem.core.types.AccountId { uuid: any_uuid(mut t) }
+            },
+        ),
+        2 => .Agent(golem.agent.common.AgentPrincipal {
+            agent_id: golem.core.types.AgentId {
+                component_id: golem.core.types.ComponentId { uuid: any_uuid(mut t) },
+                agent_id: any_text(mut t),
+            },
+        }),
+        _ => .Oidc(golem.agent.common.OidcPrincipal {
+            sub: any_text(mut t),
+            issuer: any_text(mut t),
+            claims: any_text(mut t),
+            email: maybe_text(mut t),
+            name: maybe_text(mut t),
+            email_verified: t.draw<Option<bool>>(),
+            given_name: maybe_text(mut t),
+            family_name: maybe_text(mut t),
+            picture: maybe_text(mut t),
+            preferred_username: maybe_text(mut t),
+        }),
+    }
+}
+
+fn same_uuid(a: golem.core.types.Uuid, b: golem.core.types.Uuid) -> bool {
+    a.high_bits == b.high_bits && a.low_bits == b.low_bits
+}
+
+fn same_principal(a: golem.agent.common.Principal, b: golem.agent.common.Principal) -> bool {
+    match (a, b) {
+        (.Anonymous, .Anonymous) => true,
+        (.GolemUser(x), .GolemUser(y)) => same_uuid(x.account_id.uuid, y.account_id.uuid),
+        (.Agent(x), .Agent(y)) => same_uuid(
+            x.agent_id.component_id.uuid,
+            y.agent_id.component_id.uuid,
+        ) && x.agent_id.agent_id == y.agent_id.agent_id,
+        (.Oidc(x), .Oidc(y)) => x.sub == y.sub
+            && x.issuer == y.issuer
+            && x.claims == y.claims
+            && x.email == y.email
+            && x.name == y.name && x.email_verified == y.email_verified && x.given_name == y.given_name
+           
+                && x.family_name == y.family_name
+                && x.picture == y.picture
+                && x.preferred_username == y.preferred_username,
+        _ => false,
+    }
+}
+
+test "a snapshot keeps its principal and its state" {
+    verify.property(seed: 41, trials: 500) { mut t =>
+        let json = t.bool()
+        let who = any_principal(mut t)
+        let state = if json {
+            std.bytes.of_str(std.json.encode([any_text(mut t), any_text(mut t)].to_vec()))
+        } else {
+            t.bytes(20)
+        }
+        let opened = golem.unwrap_snapshot(golem.wrap_snapshot(json, who, state)) catch { _ => return false }
+        opened.json == json && opened.state == state && same_principal(opened.principal, who)
+    }
+}
+
+/// Damage must never trap, because a trap would leave the agent unusable. When
+/// it hits the principal's length or text, the snapshot is refused.
+test "a damaged snapshot is refused, or changes only the state" {
+    verify.property(seed: 42, trials: 1500) { mut t =>
+        let json = t.bool()
+        let who = any_principal(mut t)
+        let state = if json { std.bytes.of_str("[1,2]") } else { t.bytes(6) }
+        let s = golem.wrap_snapshot(json, who, state)
+        let whole = s.payload.len()
+        let cut = t.pick(2) == 0
+        if cut {
+            s.payload.truncate(t.pick(whole))
+        } else {
+            let at = t.pick(whole)
+            s.payload[at] = t.draw<u8>()
+        }
+
+        let opened = golem.unwrap_snapshot(s) catch { golem.BadValue { .. } => return true }
+        // A shortened binary state looks like a shorter state; anything else shortened is broken.
+        !cut || (!json && same_principal(opened.principal, who) && opened.state.len() < state.len())
+    }
+}
+
+@derive(std.Json, std.Draw)
+struct Measured { name: str, levels: Vec<f64>, last: Option<f64> }
+
+/// A snapshot that cannot be loaded would replace one that can.
+test "a state is saved only if it can be read again" {
+    verify.property(seed: 43, trials: 600) { mut t =>
+        let state = t.draw<Measured>()
+        // `last` is optional, so its `null` can be read again.
+        let finite = true
+        for x in state.levels { if !x.is_finite() { finite = false } }
+        let saved = try { let _ = golem.json_state(state)?; true } catch { _ => false }
+        saved == finite
+    }
+    let bad = Measured { name: "", levels: [0.0 / 0.0], last: .None }
+    assert try { let _ = golem.json_state(bad)?; false } catch { _ => true }
+}

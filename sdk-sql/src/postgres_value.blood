@@ -1,0 +1,401 @@
+/// The values of Postgres.
+namespace golem.sql;
+
+/// A value of Postgres with its exact type.
+///
+/// Blood's `sql` package binds a `str` as `text`, and Postgres does not turn a
+/// `text` into a `uuid` by itself. Bind a `PgValue`, or write the type:
+///
+/// ```
+/// sql"select name from users where born = ${golem.sql.PgValue.Date(day)}"
+/// sql"select name from users where born = ${day}::date"
+/// ```
+///
+/// The second form needs the right for `unanalyzed` SQL, except with `::uuid`.
+@derive(Eq, Show)
+pub enum PgValue {
+    Null,
+    Bool(bool),
+    /// The type `"char"`, which holds one byte.
+    Char(i8),
+    Int2(i16),
+    Int4(i32),
+    Int8(i64),
+    Float4(f32),
+    Float8(f64),
+    /// A decimal number of any length, as text. Answers have no
+    /// zeros at the end, because Golem does not tell how many there were.
+    Numeric(str),
+    /// Hundredths, as in cents.
+    Money(i64),
+    Oid(u32),
+
+    Text(str),
+    Varchar(str),
+    Bpchar(str),
+    Json(str),
+    Jsonb(str),
+    /// Golem sends it, but it cannot read it. Select `path::text`.
+    Jsonpath(str),
+    Xml(str),
+    /// A value of an enum type, with the name of the type.
+    Enum { kind: str, value: str },
+
+    Bytea(Vec<u8>),
+    Bit(Vec<bool>),
+    Varbit(Vec<bool>),
+    Uuid(std.Uuid),
+    Inet(std.sys.IpAddr),
+    Cidr(std.sys.IpAddr),
+    Macaddr([u8; 6]),
+
+    Date(Date),
+    Time(Time),
+    /// `offset` counts the seconds to the east of UTC.
+    TimeTz { time: Time, offset: i32 },
+    Timestamp(Timestamp),
+    /// `offset` counts the seconds to the east of UTC. Answers are in UTC.
+    TimestampTz { time: Timestamp, offset: i32 },
+    Interval { months: i32, days: i32, microseconds: i64 },
+
+    /// Values of one type. Only the plain types can be in an array that Golem sends,
+    /// and an empty array has no type, so write `'{}'::int4[]` instead.
+    ///
+    /// Golem cannot read an array that contains NULL. A column that is NULL itself
+    /// comes back as an empty array: ask for `tags is null` where that matters.
+    Array(Vec<PgValue>),
+    /// A value of a composite type, with the name of the type. Postgres does
+    /// not take one from Golem that has a NULL in it.
+    Composite { kind: str, fields: Vec<PgValue> },
+    /// A value of a domain, with its name. There is exactly one value.
+    Domain { kind: str, value: Vec<PgValue> },
+    Range { kind: PgRange, from: PgBound, to: PgBound },
+
+    /// Types of the extension `pgvector`.
+    Vector(Vec<f32>),
+    Halfvec(Vec<f32>),
+    Sparsevec { size: i32, places: Vec<i32>, values: Vec<f32> },
+}
+
+@derive(Eq, Show)
+pub enum PgRange { Int4, Int8, Num, Ts, TsTz, Date, Custom(str) }
+
+/// One end of a range. The vector holds the one value: Blood has no type that
+/// contains itself without one.
+@derive(Eq, Show)
+pub enum PgBound { Including(Vec<PgValue>), Excluding(Vec<PgValue>), Open }
+
+pub fn PgBound.including(v: PgValue) -> PgBound { .Including([v.clone()]) }
+pub fn PgBound.excluding(v: PgValue) -> PgBound { .Excluding([v.clone()]) }
+
+// ---------------------------------------------------------------------------
+// As text
+// ---------------------------------------------------------------------------
+
+/// The value as `psql` prints it with the default settings, or nothing for
+/// `Null`. A `bool` is `t` or `f`.
+pub fn PgValue.text(v: PgValue) -> Option<str> {
+    if v is .Null { return .None }
+    .Some(pg_text(v))
+}
+
+fn pg_text(v: PgValue) -> str {
+    match v {
+        .Null => "",
+        .Bool(b) => if b { "t" } else { "f" },
+        .Char(c) => byte_text(c),
+        .Int2(n) => "${n}",
+        .Int4(n) => "${n}",
+        .Int8(n) => "${n}",
+        .Oid(n) => "${n}",
+        .Float4(x) => { let out = ""; std.text.push_f32_shortest(mut out, x); float_words(out) },
+        .Float8(x) => { let out = ""; std.text.push_f64_shortest(mut out, x); float_words(out) },
+        .Money(n) => cents(n),
+        .Numeric(s) | .Text(s) | .Varchar(s) | .Bpchar(s) | .Json(s) | .Jsonb(s) | .Jsonpath(s) | .Xml(s) => s.clone(),
+        .Enum { value, .. } => value.clone(),
+        .Bytea(b) => bytes_text(b),
+        .Bit(bits) | .Varbit(bits) => bits_text(bits),
+        .Uuid(u) => u.text(),
+        .Inet(ip) | .Cidr(ip) => std.text.show(ip),
+        .Macaddr(m) => mac_text(m),
+        .Date(d) => d.text(),
+        .Time(t) => t.text(),
+        .TimeTz { time, offset } => time.text().concat(offset_text(offset)),
+        .Timestamp(t) => t.text(),
+        .TimestampTz { time, offset } => zoned_text(time, offset),
+        .Interval { months, days, microseconds } => interval_text(months, days, microseconds),
+        .Array(items) => "{${std.text.join([array_item(x) for x in items], ",")}}",
+        .Composite { fields, .. } => "(${std.text.join([quoted_part(x) for x in fields], ",")})",
+        .Domain { value, .. } => if value.is_empty() { "" } else { pg_text(value[0]) },
+        .Range { from, to, .. } => range_text(from, to),
+        .Vector(xs) | .Halfvec(xs) => "[${std.text.join([pg_text(.Float4(x)) for x in xs], ",")}]",
+        .Sparsevec { size, places, values } => sparse_text(size, places, values),
+    }
+}
+
+/// `1.5e-07` instead of `1.5e-7`, and no zero after the point.
+fn float_words(s: str) -> str {
+    if s == "inf" { return "Infinity" }
+    if s == "-inf" { return "-Infinity" }
+
+    let bytes: [u8] = s
+    for i in 0u64..bytes.len() {
+        if bytes[i] != 'e' { continue }
+        let minus = bytes[i + 1] == '-'
+        let digits = s[(if minus { i + 2 } else { i + 1 })..]
+        let front = s[..i]
+        return "${float_words(front.clone())}e${if minus { "-" } else { "+" }}${if digits.len() < 2 { "0" } else { "" }}${digits}"
+    }
+    if s.ends_with(".0") { s[..s.len() - 2].clone() } else { s.clone() }
+}
+
+/// Postgres writes the upper half of `"char"` as `\\377`, in octal digits.
+fn byte_text(c: i8) -> str {
+    if c == 0 { return "" }
+    let out = ""
+    if c > 0 { out.push_byte(c.to_u8()); return out }
+    let n = (c.to_i32() + 256).to_u32()
+    "\\${n / 64}${n / 8 % 8}${n % 8}"
+}
+
+fn cents(n: i64) -> str {
+    let all = if n < 0 { (0 - (n + 1)).to_u64() + 1 } else { n.to_u64() }
+    let out = if n < 0 { "-" } else { "" }
+    out.push("${all / 100}.")
+    push_number(mut out, all % 100, 2)
+    out
+}
+
+fn bytes_text(b: Vec<u8>) -> str {
+    let out = "\\x"
+    for x in b { std.text.push_hex_u64(mut out, x.to_u64(), 2) }
+    out
+}
+
+fn bits_text(bits: Vec<bool>) -> str {
+    let out = ""
+    for b in bits { out.push(if b { "1" } else { "0" }) }
+    out
+}
+
+fn mac_text(m: [u8; 6]) -> str {
+    let out = ""
+    for i in 0u64..6 {
+        if i > 0 { out.push(":") }
+        std.text.push_hex_u64(mut out, m[i].to_u64(), 2)
+    }
+    out
+}
+
+/// The offset stands before the era: `0044-03-15 10:00:00+00 BC`.
+fn zoned_text(t: Timestamp, offset: i32) -> str {
+    let plain = t.text()
+    let zone = offset_text(offset)
+    if t.date.year > 0 { return plain.concat(zone) }
+    "${plain[..plain.len() - 3]}${zone} BC"
+}
+
+/// A part above zero has a `+` when the part before it is below zero.
+fn interval_text(months: i32, days: i32, microseconds: i64) -> str {
+    let parts: Vec<str> = []
+    let below = push_unit(mut parts, months / 12, "year", false)
+    below = push_unit(mut parts, months % 12, "mon", below)
+    below = push_unit(mut parts, days, "day", below)
+
+    if microseconds != 0 || parts.is_empty() {
+        let all = if microseconds < 0 { (0 - (microseconds + 1)).to_u64() + 1 } else { microseconds.to_u64() }
+        let out = if microseconds < 0 { "-" } else { if below { "+" } else { "" } }
+        push_number(mut out, all / 3600000000, 2)
+        // The time of day has the same form from the minutes on.
+        out.push(Time.of_nanos(all % 3600000000 * 1000).text()[2..])
+        parts.push(out)
+    }
+    std.text.join(parts, " ")
+}
+
+/// Tells whether the last part that is not zero is below zero.
+fn push_unit(mut parts: Vec<str>, n: i32, unit: str, below: bool) -> bool {
+    if n == 0 { return below }
+    let plus = if below && n > 0 { "+" } else { "" }
+    parts.push("${plus}${n} ${unit}${if n == 1 { "" } else { "s" }}")
+    n < 0
+}
+
+/// An item of an array has quotes when it could be taken for something else.
+fn array_item(v: PgValue) -> str {
+    if v is .Null { return "NULL" }
+    // Arrays of arrays have no quotes around the inner ones.
+    if v is .Array(_) { return pg_text(v) }
+    let s = pg_text(v)
+    if s.is_empty() || s.eq_ignore_ascii_case("null") || has_any(s, "{}\",\\ \t\n\r") {
+        return "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+    }
+    s
+}
+
+/// A field of a composite value or an end of a range. NULL is left out.
+fn quoted_part(v: PgValue) -> str {
+    if v is .Null { return "" }
+    let s = pg_text(v)
+    if s.is_empty() || has_any(s, "()[]\",\\ \t\n\r") {
+        return "\"${s.replace("\\", "\\\\").replace("\"", "\"\"")}\""
+    }
+    s
+}
+
+fn has_any(s: str, letters: str) -> bool {
+    let wanted: [u8] = letters
+    for b in std.bytes.of_str(s) { for w in wanted { if b == w { return true } } }
+    false
+}
+
+fn range_text(from: PgBound, to: PgBound) -> str {
+    let start = match from {
+        .Including(v) => "[".concat(bound_text(v)),
+        .Excluding(v) => "(".concat(bound_text(v)),
+        .Open => "(",
+    }
+    let end = match to {
+        .Including(v) => bound_text(v).concat("]"),
+        .Excluding(v) => bound_text(v).concat(")"),
+        .Open => ")",
+    }
+    "${start},${end}"
+}
+
+fn bound_text(v: Vec<PgValue>) -> str { if v.is_empty() { "" } else { quoted_part(v[0]) } }
+
+fn sparse_text(size: i32, places: Vec<i32>, values: Vec<f32>) -> str {
+    let parts: Vec<str> = []
+    for i in 0u64..places.len() {
+        // Postgres counts from 1.
+        if i < values.len() { parts.push("${places[i] + 1}:${pg_text(.Float4(values[i]))}") }
+    }
+    "{${std.text.join(parts, ",")}}/${size}"
+}
+
+// ---------------------------------------------------------------------------
+// In Blood's sql package
+// ---------------------------------------------------------------------------
+
+/// Numbers, truth values, text and bytes have a form of their own there, and
+/// everything else is text, just as with Blood's own driver for Postgres.
+impl Value for PgValue {
+    fn to_sql(v: PgValue) -> sql.Val fails { Problem } {
+        match v {
+            .Null => .Null,
+            .Bool(b) => .Bool(b),
+            .Int2(n) => .Int(n.to_i64()),
+            .Int4(n) => .Int(n.to_i64()),
+            .Int8(n) => .Int(n),
+            .Oid(n) => .Int(n.to_i64()),
+            .Float4(x) => .Real(x.to_f64()),
+            .Float8(x) => .Real(x),
+            .Bytea(b) => .Bytes(b.clone()),
+            .Domain { value, .. } => if value.is_empty() { .Null } else { PgValue.to_sql(value[0])? },
+            _ => .Text(pg_text(v)),
+        }
+    }
+}
+
+/// The types that keep their exact type as a parameter, with their number in Postgres.
+fn exact_oid(v: PgValue) -> Option<u32> {
+    match v {
+        .Int2(_) => .Some(21),
+        .Int4(_) => .Some(23),
+        .Float4(_) => .Some(700),
+        .Json(_) => .Some(114),
+        .Xml(_) => .Some(142),
+        .Bpchar(_) => .Some(1042),
+        .Varchar(_) => .Some(1043),
+        .Date(_) => .Some(1082),
+        .Time(_) => .Some(1083),
+        .Timestamp(_) => .Some(1114),
+        .TimestampTz { .. } => .Some(1184),
+        .Numeric(_) => .Some(1700),
+        .Uuid(_) => .Some(2950),
+        .Jsonb(_) => .Some(3802),
+        .Jsonpath(_) => .Some(4072),
+        _ => .None,
+    }
+}
+
+/// The other types become text, which needs its type in the query: `${v}::int4range`.
+impl sql.ToVal for PgValue {
+    fn to_val(v: PgValue) -> sql.Val fails { sql.Error } {
+        match exact_oid(v) {
+            .Some(oid) => sql.ext(.Postgres, oid, false, std.bytes.of_str(pg_text(v))),
+            .None => PgValue.to_sql(v) catch { _ => fail sql.Error.Usage },
+        }
+    }
+}
+
+impl sql.Param for PgValue { fn write_sql(x: PgValue, mut b: sql.QueryBuilder) { b.push_to_val(x) } }
+
+/// A parameter of Blood's `sql` package for Golem.
+pub fn PgValue.of(v: sql.Val) -> PgValue fails { Problem } {
+    match v {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int8(n),
+        .Real(x) => .Float8(x),
+        .Text(s) => .Text(s.clone()),
+        .Bytes(b) => .Bytea(b.clone()),
+        .Ext { dialect, tag, binary, bytes } => {
+            if dialect != .Postgres || binary { fail Problem.BadParameter("the parameter is not for Golem's Postgres") }
+            let s = std.text.from_utf8_slice(bytes) catch { _ => fail Problem.BadParameter("the parameter is not UTF-8") }
+            of_oid(tag, s) catch {
+                std.Malformed { .. } => fail Problem.BadParameter("`${s}` does not fit the type ${tag}"),
+                e => fail e,
+            }
+        },
+    }
+}
+
+fn of_oid(oid: u32, s: str) -> PgValue fails { std.Malformed, Problem } {
+    match oid {
+        16 => match s {
+            "t" | "true" => .Bool(true),
+            "f" | "false" => .Bool(false),
+            _ => fail std.Malformed { at: 0 },
+        },
+        20 => .Int8(whole(s, 9223372036854775807)?),
+        21 => .Int2(whole(s, 32767)?.to_i16()),
+        23 => .Int4(whole(s, 2147483647)?.to_i32()),
+        25 => .Text(s.clone()),
+        114 => .Json(s.clone()),
+        142 => .Xml(s.clone()),
+        700 => .Float4(real(s)?.to_f32()),
+        701 => .Float8(real(s)?),
+        1042 => .Bpchar(s.clone()),
+        1043 => .Varchar(s.clone()),
+        1082 => .Date(Date.parse(s)?),
+        1083 => .Time(Time.parse(s)?),
+        1114 => .Timestamp(Timestamp.parse(s)?),
+        1184 => {
+            let (time, offset) = split_offset(s)?
+            .TimestampTz { time: Timestamp.parse(time)?, offset }
+        },
+        1700 => .Numeric(s.clone()),
+        2950 => .Uuid(std.Uuid.parse(s)?),
+        3802 => .Jsonb(s.clone()),
+        4072 => .Jsonpath(s.clone()),
+        _ => fail Problem.BadParameter("a parameter of the type ${oid} has to be bound as text"),
+    }
+}
+
+/// `most` is the greatest value, and the smallest one is one further from 0.
+fn whole(s: str, most: i64) -> i64 fails { std.Malformed } {
+    let n = std.text.parse_i64(s) catch { _ => fail std.Malformed { at: 0 } }
+    if n > most || n < 0 - most - 1 { fail std.Malformed { at: 0 } }
+    n
+}
+
+fn real(s: str) -> f64 fails { std.Malformed } {
+    match s {
+        "Infinity" => std.f64.INFINITY,
+        "-Infinity" => std.f64.NEG_INFINITY,
+        "NaN" => std.f64.NAN,
+        _ => std.num.parse_f64(s) catch { _ => fail std.Malformed { at: 0 } },
+    }
+}

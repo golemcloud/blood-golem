@@ -1,0 +1,125 @@
+/// `@derive(golem.Router)`: turns a service into an HTTP router.
+///
+/// To Golem, a router is an agent type of a special kind, so this shares the plan
+/// and most of the code with `@derive(golem.Agent)`. Golem allows a router less
+/// than an agent, and all of that is checked here.
+namespace golem;
+
+/// Settings of `@golem.Router(..)` on a service.
+pub struct RouterOptions {
+    /// The name in Golem, when it differs from the service.
+    pub name: str = "",
+    /// Where the router starts, such as `/web`. It cannot have parameters.
+    pub mount: str = "",
+    /// Lets only known users in. A `golem.agent.common.Principal` tells who it is.
+    pub auth: bool = false,
+    /// Allowed origins, separated by commas.
+    pub cors: str = "",
+    /// Files of the component to serve: `"/=/site/index.html, /assets/*=/site"`.
+    /// They come before the handler, in this order. If a file is missing, the next
+    /// one is tried, and the handler comes last.
+    pub files: str = "",
+    /// Headers for served files, one on each line: `"X-Frame-Options: DENY"`.
+    pub file_headers: str = "",
+}
+
+/// Turns a service into an HTTP router. See `golem.WebRequest` for an example.
+///
+/// The service needs `new`, which may only take `golem.Settings`. Everything else
+/// is optional: `openapi(state) -> str`, and one method of any name that takes
+/// `move request: golem.WebRequest` and returns a `golem.WebResponse`, or answers
+/// with one through a `golem.Answer`.
+///
+/// This writes `T.serve(mut call)`, to call from the application's
+/// `golem.Component`.
+@deriver(golem.derive_router, attrs: golem.RouterOptions, outputs: ["fn {T}.serve"], uses: [
+    golem.WebRequest, golem.WebResponse,
+    golem.prompt, golem.read_only,
+    golem.get, golem.post, golem.put_, golem.delete, golem.patch, golem.head, golem.options,
+    golem.Cancelled, golem.Rt, golem.raw.Raw,
+    golem.Cx, golem.Cx.new, golem.Cx.end, golem.Io, golem.Call, golem.BadValue,
+    golem.agent.common.Principal, golem.AgentInfo,
+    std.Vec, std.Result,
+    golem.Schema, golem.expected, golem.SchemaOptions, golem.SchemaOptions.new,
+    golem.Call.step, golem.Call.method, golem.Call.describe, golem.Call.caller,
+    golem.Call.arg, golem.Call.arg_exactly, golem.Call.took_args, golem.Call.no_args,
+    golem.Call.unknown_method, golem.Call.bad_input, golem.Call.started, golem.Call.state,
+    golem.take_state, golem.put_state, golem.Call.reply,
+    golem.Settings, golem.Settings.new, golem.AgentInfo.settings,
+    golem.AgentInfo.new, golem.AgentInfo.router, golem.AgentInfo.param, golem.AgentInfo.principal,
+    golem.AgentInfo.constructor, golem.AgentInfo.method, golem.AgentInfo.returns,
+    golem.AgentInfo.mount, golem.AgentInfo.files, golem.AgentInfo.file_header,
+    golem.AgentInfo.handler, golem.AgentInfo.openapi,
+    golem.Answer, golem.Answer.new, golem.Call.check_answered,
+])
+pub trait Router {}
+
+/// Refuses what only an agent can have, and more than one handler.
+fn AgentPlan.check_router(
+    p: AgentPlan,
+    new: std.meta.OpSig,
+    methods: Vec<AgentMethod>,
+) fails { std.meta.Refused } {
+    let mount = std.meta.attr_str(p.options, "mount", "")?
+    if mount.is_empty() { fail golem.derive.refuse("mount", "a router needs `@golem.Router(mount: \"/..\")`") }
+    if mount.contains("{") { fail golem.derive.refuse("mount", "the path of a router cannot have parameters") }
+
+    for q in new.sig.params {
+        if !is_named(p.s, q.ty, "golem.Settings") && !is_named(p.s, q.ty, "golem.Io") {
+            fail golem.derive.refuse("new", "`${q.name}`: a router has no parameters other than `golem.Settings`")
+        }
+    }
+
+    let handler = ""
+    for m in methods {
+        for a in ["read_only", "get", "post", "put_", "delete", "patch", "head", "options", "streams"] {
+            if attr_of(p.s, m.attrs, a).is_some() {
+                fail golem.derive.refuse(m.name, "`@golem.${a}` is for agents; a router gets every request")
+            }
+        }
+        if !m.failures.is_empty() {
+            fail golem.derive.refuse(m.name, "a router cannot fail; answer with a status such as 500")
+        }
+        if m.name == "openapi" { p.check_openapi(m)?; continue }
+
+        if !handler.is_empty() {
+            fail golem.derive.refuse(m.name, "`${handler}` handles the requests already")
+        }
+        p.check_handler(m)?
+        handler = m.name.clone()
+    }
+}
+
+fn AgentPlan.check_openapi(p: AgentPlan, m: AgentMethod) fails { std.meta.Refused } {
+    if !m.params.is_empty() || !(std.meta.ty_node(p.s, m.result) is .Str) {
+        fail golem.derive.refuse(m.name, "it takes nothing but the state, and returns a `str`")
+    }
+}
+
+fn AgentPlan.check_handler(p: AgentPlan, m: AgentMethod) fails { std.meta.Refused } {
+    let asked = [q.clone() for q in m.params if !q.injected()]
+    if asked.len() != 1 || asked[0].name != "request" || !is_named(p.s, asked[0].ty, "golem.WebRequest") {
+        fail golem.derive.refuse(m.name, "a handler takes `move request: golem.WebRequest`")
+    }
+    if !is_named(p.s, m.result, "golem.WebResponse") {
+        fail golem.derive.refuse(m.name, "a handler answers with a `golem.WebResponse`")
+    }
+}
+
+fn plan_router(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let keys = ["name", "mount", "auth", "cors", "files", "file_headers"]
+    let (p, new, methods) = read_service(s, "Router", keys)?
+    p.check_router(new, methods)?
+
+    let served = p.serve(p.agent_name()?, new, methods)?
+    std.meta.items(p.b, [served])
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_router(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        plan_router(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}

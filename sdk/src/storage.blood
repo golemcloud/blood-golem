@@ -1,0 +1,403 @@
+/// Storage that all agents of an environment share: small values in buckets,
+/// and larger objects in containers.
+namespace golem;
+
+/// The storage did not do what it was asked for.
+pub struct StorageError { pub reason: str }
+
+// ---------------------------------------------------------------------------
+// Buckets of keys and values
+// ---------------------------------------------------------------------------
+
+/// A bucket of values, each under its key. Another agent may see a change a
+/// little later.
+///
+/// ```
+/// let users = golem.Bucket.open("users")?
+/// defer golem.Bucket.close(move users)
+/// users.set_json("ada", User { age: 36 })?
+/// ```
+pub linear struct Bucket { priv raw: wasi.keyvalue.types.Bucket }
+
+fn kv_error(move e: wasi.keyvalue.wasi_keyvalue_error.Error) -> StorageError needs { golem.Api } {
+    defer wasi.keyvalue.wasi_keyvalue_error.Error.close(move e)
+    StorageError { reason: e.trace() }
+}
+
+/// Opens a bucket. A new one is empty.
+pub fn Bucket.open(name: str) -> Bucket needs { golem.Api } fails { StorageError } {
+    match move wasi.keyvalue.types.Bucket.open_bucket(name) {
+        .Ok(b) => Bucket { raw: move b },
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+pub fn Bucket.close(move b: Bucket) needs { golem.Api } {
+    let Bucket { raw } = move b
+    wasi.keyvalue.types.Bucket.close(move raw)
+}
+
+fn kv_done(
+    move r: Result<(), wasi.keyvalue.wasi_keyvalue_error.Error>,
+) needs { golem.Api } fails { StorageError } {
+    match move r {
+        .Ok(_) => (),
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+fn kv_bytes(move v: wasi.keyvalue.types.IncomingValue) -> Vec<u8> needs { golem.Api } fails { StorageError } {
+    defer wasi.keyvalue.types.IncomingValue.close(move v)
+    match move v.incoming_value_consume_sync() {
+        .Ok(bytes) => bytes,
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+fn kv_value(bytes: [u8]) -> wasi.keyvalue.types.OutgoingValue needs { golem.Api } fails { StorageError } {
+    let v = wasi.keyvalue.types.OutgoingValue.new_outgoing_value()
+    errdefer wasi.keyvalue.types.OutgoingValue.close(move v)
+    kv_done(v.outgoing_value_write_body_sync(bytes))?
+    v
+}
+
+// --- One key ---
+
+pub fn Bucket.get(b: Bucket, key: str) -> Option<Vec<u8>> needs { golem.Api } fails { StorageError } {
+    match move wasi.keyvalue.eventual.get(b.raw, key) {
+        .Ok(found) => match move found {
+            .Some(v) => .Some(kv_bytes(move v)?),
+            .None => .None,
+        },
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+pub fn Bucket.set(b: Bucket, key: str, value: [u8]) needs { golem.Api } fails { StorageError } {
+    let v = kv_value(value)?
+    defer wasi.keyvalue.types.OutgoingValue.close(move v)
+    kv_done(wasi.keyvalue.eventual.set(b.raw, key, v))?
+}
+
+/// Deletes a key. A missing one is fine.
+pub fn Bucket.delete(b: Bucket, key: str) needs { golem.Api } fails { StorageError } {
+    kv_done(wasi.keyvalue.eventual.delete(b.raw, key))?
+}
+
+pub fn Bucket.has(b: Bucket, key: str) -> bool needs { golem.Api } fails { StorageError } {
+    match move wasi.keyvalue.eventual.exists(b.raw, key) {
+        .Ok(found) => found,
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+/// Reads a value that `set_json` wrote.
+pub fn Bucket.get_json<T: std.Json>(b: Bucket, key: str) -> Option<T>
+    needs { golem.Api }
+    fails { StorageError, golem.BadValue }
+{
+    match b.get(key)? {
+        .Some(bytes) => .Some(golem.read_json<T>(bytes)?),
+        .None => .None,
+    }
+}
+
+pub fn Bucket.set_json<T: std.Json>(b: Bucket, key: str, value: T) needs { golem.Api } fails { StorageError } {
+    b.set(key, std.bytes.of_str(std.json.encode(value)))?
+}
+
+// --- Many keys at once ---
+
+/// All keys, sorted.
+pub fn Bucket.keys(b: Bucket) -> Vec<str> needs { golem.Api } fails { StorageError } {
+    match move wasi.keyvalue.eventual_batch.keys(b.raw) {
+        .Ok(keys) => {
+            keys.sort()
+            keys
+        },
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+/// The values of these keys, in the same order.
+pub fn Bucket.get_many(b: Bucket, keys: [str]) -> Vec<Option<Vec<u8>>>
+    needs { golem.Api }
+    fails { StorageError }
+{
+    let out: Vec<Option<Vec<u8>>> = []
+    let failed: Option<StorageError> = .None
+    match move wasi.keyvalue.eventual_batch.get_many(b.raw, keys) {
+        .Ok(values) => for v in move values {
+            match move v {
+                .Some(v) => try { out.push(.Some(kv_bytes(move v)?)) } catch { e => { failed = .Some(e) } },
+                .None => out.push(.None),
+            }
+        },
+        .Err(e) => fail kv_error(move e),
+    }
+    if failed is .Some(e) { fail StorageError { reason: e.reason.clone() } }
+    out
+}
+
+pub fn Bucket.set_many(b: Bucket, entries: [(str, Vec<u8>)]) needs { golem.Api } fails { StorageError } {
+    for (key, value) in entries { b.set(key, value)? }
+}
+
+pub fn Bucket.delete_many(b: Bucket, keys: [str]) needs { golem.Api } fails { StorageError } {
+    kv_done(wasi.keyvalue.eventual_batch.delete_many(b.raw, keys))?
+}
+
+// ---------------------------------------------------------------------------
+// The cache
+// ---------------------------------------------------------------------------
+
+/// Milliseconds as the cache wants them. A time that is too long counts as the
+/// longest one, 49 days.
+fn ttl_millis(time: Option<std.time.Duration>) -> Option<u32> {
+    match time {
+        .Some(t) => {
+            let ms = golem.nanoseconds(t) / 1000000
+            .Some(if ms > 0xFFFFFFFF { 0xFFFFFFFF } else { ms.to_u32() })
+        },
+        .None => .None,
+    }
+}
+
+/// A value from the cache, which may have forgotten it.
+pub fn cache_get(mut io: golem.Io, key: str) -> Option<Vec<u8>>
+    needs { golem.Api }
+    fails { golem.Cancelled, StorageError }
+{
+    let answer = wasi.keyvalue.cache.get(key)
+    defer wasi.keyvalue.cache.FutureGetResult.close(move answer)
+    match move answer.get(mut io)? {
+        .Ok(found) => match move found {
+            .Some(v) => .Some(kv_bytes(move v)?),
+            .None => .None,
+        },
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+/// Puts a value into the cache, for at most `keep` when it is given.
+pub fn cache_set(
+    mut io: golem.Io,
+    key: str,
+    value: [u8],
+    keep: Option<std.time.Duration> = .None,
+) needs { golem.Api } fails { golem.Cancelled, StorageError } {
+    let v = kv_value(value)?
+    defer wasi.keyvalue.types.OutgoingValue.close(move v)
+    let answer = wasi.keyvalue.cache.set(key, v, ttl_millis(keep))
+    defer wasi.keyvalue.cache.FutureResult.close(move answer)
+    kv_done(answer.get(mut io)?)?
+}
+
+pub fn cache_has(mut io: golem.Io, key: str) -> bool
+    needs { golem.Api }
+    fails { golem.Cancelled, StorageError }
+{
+    let answer = wasi.keyvalue.cache.exists(key)
+    defer wasi.keyvalue.cache.FutureExistsResult.close(move answer)
+    match move answer.get(mut io)? {
+        .Ok(found) => found,
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+pub fn cache_delete(mut io: golem.Io, key: str) needs { golem.Api } fails { golem.Cancelled, StorageError } {
+    let answer = wasi.keyvalue.cache.delete(key)
+    defer wasi.keyvalue.cache.FutureResult.close(move answer)
+    kv_done(answer.get(mut io)?)?
+}
+
+/// The value from the cache. When it is missing, `f` makes it, and the cache
+/// keeps it for at most `keep`. Others who ask for the key in the meantime wait
+/// for `f` instead of doing the same work.
+pub fn cached(
+    mut io: golem.Io,
+    key: str,
+    keep: Option<std.time.Duration>,
+    f: (mut golem.Io) -> Vec<u8> from {} fails E,
+) -> Vec<u8> needs { golem.Api } fails { golem.Cancelled, StorageError, E } {
+    let answer = wasi.keyvalue.cache.get_or_set(key)
+    defer wasi.keyvalue.cache.FutureGetOrSetResult.close(move answer)
+
+    match move answer.get(mut io)? {
+        .Ok(entry) => match move entry {
+            .Occupied(v) => kv_bytes(move v)?,
+            .Vacant(place) => {
+                defer wasi.keyvalue.cache.Vacancy.close(move place)
+                let value = f(mut io)?
+                let out = place.vacancy_fill(ttl_millis(keep))
+                defer wasi.keyvalue.types.OutgoingValue.close(move out)
+                kv_done(out.outgoing_value_write_body_sync(value))?
+                value
+            },
+        },
+        .Err(e) => fail kv_error(move e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Containers of objects
+// ---------------------------------------------------------------------------
+
+/// A container of objects, which can be large.
+pub linear struct Container { priv raw: wasi.blobstore.container.Container }
+
+/// What is known about an object.
+@derive(Eq, Show)
+pub struct ObjectInfo { pub name: str, pub size: u64, pub created: std.time.Timestamp }
+
+fn blob_error(reason: str) -> StorageError { StorageError { reason: reason.clone() } }
+
+/// Opens a container and creates it when it is missing.
+pub fn Container.open(name: str) -> Container needs { golem.Api } fails { StorageError } {
+    if Container.exists(name)? {
+        Container { raw: wasi.blobstore.blobstore.get_container(name) catch { e => fail blob_error(e.value) } }
+    } else {
+        Container { raw: wasi.blobstore.blobstore.create_container(name) catch { e => fail blob_error(e.value) } }
+    }
+}
+
+pub fn Container.close(move c: Container) needs { golem.Api } {
+    let Container { raw } = move c
+    wasi.blobstore.container.Container.close(move raw)
+}
+
+pub fn Container.exists(name: str) -> bool needs { golem.Api } fails { StorageError } {
+    wasi.blobstore.blobstore.container_exists(name) catch { e => fail blob_error(e.value) }
+}
+
+/// Deletes a container with everything in it.
+pub fn Container.remove(name: str) needs { golem.Api } fails { StorageError } {
+    wasi.blobstore.blobstore.delete_container(name) catch { e => fail blob_error(e.value) }
+}
+
+pub fn Container.name(c: Container) -> str needs { golem.Api } fails { StorageError } {
+    c.raw.name() catch { e => fail blob_error(e.value) }
+}
+
+pub fn Container.created(c: Container) -> std.time.Timestamp needs { golem.Api } fails { StorageError } {
+    let info = c.raw.info() catch { e => fail blob_error(e.value) }
+    from_millis(info.created_at)
+}
+
+fn from_millis(ms: u64) -> std.time.Timestamp {
+    golem.timestamp((ms / 1000).to_i64(), (ms % 1000 * 1000000).to_u32())
+}
+
+// --- One object ---
+
+/// Writes an object, and replaces the one with this name.
+pub fn Container.put(
+    c: Container,
+    mut io: golem.Io,
+    name: str,
+    data: [u8],
+) needs { golem.Api } fails { golem.Cancelled, StorageError } {
+    let body = wasi.blobstore.types.OutgoingValue.new_outgoing_value()
+    defer wasi.blobstore.types.OutgoingValue.close(move body)
+    let (writer, reader) = golem.U8Stream.pair()
+
+    try {
+        defer golem.U8StreamWriter.close(move writer)
+        body.outgoing_value_write_body(move reader)?
+        let taken = writer.write(mut io, data)?.to_u64()
+        if taken < data.len() { fail StorageError { reason: "the storage took only ${taken} bytes" } }
+    } catch {
+        wasi.blobstore.types.UnitFailed {} => fail StorageError { reason: "the storage takes no data" },
+        _ => ?,
+    }
+    c.raw.write_data(name, body) catch { e => fail blob_error(e.value) }
+}
+
+pub fn Container.has(c: Container, name: str) -> bool needs { golem.Api } fails { StorageError } {
+    c.raw.has_object(name) catch { e => fail blob_error(e.value) }
+}
+
+pub fn Container.info(c: Container, name: str) -> ObjectInfo needs { golem.Api } fails { StorageError } {
+    let info = c.raw.object_info(name) catch { e => fail blob_error(e.value) }
+    ObjectInfo { name: info.name.clone(), size: info.size, created: from_millis(info.created_at) }
+}
+
+/// The whole object, if there is one.
+pub fn Container.get(c: Container, name: str) -> Option<Vec<u8>> needs { golem.Api } fails { StorageError } {
+    if !c.has(name)? { return .None }
+    let found = try { c.get_range(name, 0, c.info(name)?.size)? } catch {
+        // Another agent can delete it right after the question.
+        StorageError { reason } => {
+            if !c.has(name)? { return .None }
+            fail StorageError { reason }
+        },
+    }
+    .Some(found)
+}
+
+/// The bytes from `start` up to, but not including, `end`.
+pub fn Container.get_range(c: Container, name: str, start: u64, end: u64) -> Vec<u8>
+    needs { golem.Api }
+    fails { StorageError }
+{
+    if start >= end { return [] }
+    // The end of Golem's range is the last byte itself.
+    let v = c.raw.get_data(name, start, end - 1) catch { e => fail blob_error(e.value) }
+    defer wasi.blobstore.types.IncomingValue.close(move v)
+    v.incoming_value_consume_sync() catch { e => fail blob_error(e.value) }
+}
+
+/// Deletes an object. A missing one is fine.
+pub fn Container.delete(c: Container, name: str) needs { golem.Api } fails { StorageError } {
+    c.raw.delete_object(name) catch { e => fail blob_error(e.value) }
+}
+
+// --- Many objects ---
+
+/// The names of all objects, sorted. Golem's local server leaves out names with
+/// a slash.
+pub fn Container.names(c: Container, mut io: golem.Io) -> Vec<str>
+    needs { golem.Api }
+    fails { golem.Cancelled, StorageError }
+{
+    let names = c.raw.list_objects() catch { e => fail blob_error(e.value) }
+    defer golem.StrStream.close(move names)
+
+    let out: Vec<str> = []
+    while names.next(mut io)? is .Some(name) { out.push(name.clone()) }
+    out.sort()
+    out
+}
+
+pub fn Container.delete_many(c: Container, names: [str]) needs { golem.Api } fails { StorageError } {
+    c.raw.delete_objects(names) catch { e => fail blob_error(e.value) }
+}
+
+/// Deletes all objects.
+pub fn Container.clear(c: Container) needs { golem.Api } fails { StorageError } {
+    c.raw.clear() catch { e => fail blob_error(e.value) }
+}
+
+/// Copies an object to a container, which may be the same one.
+pub fn Container.copy_to(c: Container, name: str, to: Container, new_name: str)
+    needs { golem.Api }
+    fails { StorageError }
+{
+    let from = object_id(c, name)?
+    let target = object_id(to, new_name)?
+    wasi.blobstore.blobstore.copy_object(from, target) catch { e => fail blob_error(e.value) }
+}
+
+/// Moves an object to a container, which may be the same one.
+pub fn Container.move_to(c: Container, name: str, to: Container, new_name: str)
+    needs { golem.Api }
+    fails { StorageError }
+{
+    let from = object_id(c, name)?
+    let target = object_id(to, new_name)?
+    wasi.blobstore.blobstore.move_object(from, target) catch { e => fail blob_error(e.value) }
+}
+
+fn object_id(c: Container, name: str) -> wasi.blobstore.types.ObjectId needs { golem.Api } fails { StorageError } {
+    wasi.blobstore.types.ObjectId { container: c.name()?, object: name.clone() }
+}

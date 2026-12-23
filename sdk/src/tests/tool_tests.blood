@@ -1,0 +1,97 @@
+/// `@derive(golem.Tool)`: what a service becomes. What a command does with its
+/// input is tested on a server, by the tool `Grep` of the example.
+namespace golem.tests;
+
+/// The input that nobody can search for.
+@derive(golem.Schema, Eq, Show)
+pub struct BadPattern { pub why: str }
+
+@derive(golem.Schema, Eq, Show)
+pub struct NoMatch {}
+
+pub type Depth = u32 where self <= 9
+
+/// Searches files.
+/// In many ways.
+@golem.Tool(version: "2.1.0", groups: "index (ix, i): Prepares searches.")
+@derive(golem.Tool)
+service FindText {
+    /// Prints the lines that match.
+    @golem.command(formatter: "long", read_only: true, examples: "Finds apples: find-text apple\nIn color: find-text a: --color Always")
+    @golem.formatters(short: "", long: "With numbers.")
+    @golem.arg.doc(pattern: "What to look for.")
+    @golem.arg.short(ignore_case: "c", max_count: "n")
+    @golem.arg.default(max_count: 10, color: "Auto")
+    @golem.arg.global(color: "")
+    @golem.arg.tail(files: true)
+    @golem.arg.separator(files: "--")
+    @golem.rules(exclusive: "ignore_case, exact", implies: "exact -> color=Never; since -> exact | max_count=3")
+    @golem.exit_codes(NoMatch: 3)
+    @golem.usage_errors(BadPattern: true)
+    fn run(
+        mut io: golem.Io,
+        pattern: str,
+        ignore_case: bool,
+        exact: bool,
+        max_count: u32,
+        since: Option<std.time.Timestamp>,
+        color: When,
+        files: Vec<str>,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+    ) -> Vec<str> fails { golem.Cancelled, BadPattern, NoMatch }
+
+    @golem.command(path: "index add", aliases: "a")
+    @golem.arg.global(color: "")
+    @golem.arg.default(color: "Auto")
+    @golem.arg.count(verbose: true)
+    fn index_add(who: golem.agent.common.Principal, path: str, depth: Depth, weight: Map<str, u32>, verbose: u32, color: When)
+
+    fn list_all(tag: Vec<str>) -> u32
+}
+
+test "a derived tool has nothing that Golem refuses" { assert FindText.describe().problems() == [] }
+
+test "types decide what parameters become" {
+    let d = FindText.describe()
+    assert d.name() == "find-text"
+    assert input_fields(d, "") == [
+        "color:enum",
+        "pattern:text", "files:list", "max-count:count", "since:option",
+        "ignore-case:bool", "exact:bool",
+    ]
+    // The caller is no argument.
+    assert input_fields(d, "index add") == [
+        "color:enum", "path:text", "depth:count", "weight:map", "verbose:count",
+    ]
+    // It does not mention `color`, but gets it all the same.
+    assert input_fields(d, "list-all") == ["color:enum", "tag:list"]
+}
+
+test "commands are found by all of their names" {
+    let d = FindText.describe()
+    assert d.real_path([]) == .Some("")
+    assert d.real_path(["index", "add"]) == .Some("index add")
+    assert d.real_path(["ix", "a"]) == .Some("index add")
+    assert d.real_path(["i", "add"]) == .Some("index add")
+    // A group does nothing by itself.
+    assert d.real_path(["index"]) == .None
+    assert d.real_path(["add"]) == .None
+    assert d.real_path(["index", "add", "more"]) == .None
+}
+
+test "names of failures" {
+    assert golem.failure_name("BadPattern") == "bad-pattern"
+    assert golem.failure_name("Broken") == "broken"
+    assert golem.failure_name("HTTPError") == "httperror"
+    assert golem.failure_name("Error2Big") == "error2-big"
+}
+
+test "one global in two forms is a problem" {
+    let d = grep_tool()
+    d.command("index add", "", "")
+    // `color` is an enum, and has a default.
+    d.global<str>("", "color", .Single, true, "", no_limits(), golem.ArgOptions.new())
+    assert d.problems().len() == 1
+    assert d.problems()[0].contains("in different ways")
+}

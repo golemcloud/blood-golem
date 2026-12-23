@@ -1,0 +1,475 @@
+/// Values that agents exchange: how a Blood type is described to Golem, and how
+/// its values travel.
+namespace golem;
+
+/// A value from a caller that does not have the expected shape.
+pub struct BadValue { pub reason: str }
+
+/// Collects the types that an agent, tool or config mentions.
+pub struct TypeGraph {
+    priv nodes: Vec<golem.core.types.SchemaTypeNode> = []
+    priv defs: Vec<golem.core.types.SchemaTypeDef> = []
+}
+
+/// A type that can be a parameter, a result, or a part of one. Derive it for
+/// structs and enums.
+@deriver(golem.derive_schema, attrs: golem.SchemaOptions, uses: [
+    golem.TypeGraph.find, golem.TypeGraph.begin, golem.TypeGraph.about,
+    golem.TypeGraph.end_record, golem.TypeGraph.end_variant, golem.TypeGraph.end_union,
+    golem.with_arg, golem.SchemaOptions, golem.SchemaOptions.new, golem.describe_with,
+    golem.no_fields, golem.add_field, golem.add_field_with, golem.add_record, golem.add_tuple,
+    golem.no_cases, golem.add_case, golem.add_case_with, golem.no_payload,
+    golem.no_branches, golem.add_branch,
+    golem.no_items, golem.add_part, golem.encode_rich, golem.put_record, golem.put_tuple,
+    golem.put_case, golem.put_unit_case, golem.put_branch,
+    golem.take_record, golem.take_tuple, golem.take_case, golem.take_branch, golem.take_payload,
+    golem.take_nothing, golem.decode_exactly, golem.bad_case, golem.expected,
+    std.Vec, golem.core.types.NamedFieldType, golem.core.types.VariantCaseType, golem.core.types.UnionBranch,
+])
+pub trait Schema {
+    /// Names the type, and with it the types it is made of. Types with the same
+    /// id are the same to Golem. It does not look into the fields, which may
+    /// lead back to the type itself.
+    fn type_id() -> str
+
+    /// Adds the type to `g` and returns its index.
+    fn describe(mut g: golem.TypeGraph) -> i32
+
+    /// Adds `v` to `t` and returns its index.
+    ///
+    /// A handle, such as a permission card, is in both places afterwards. One of
+    /// them has to be forgotten: see `golem.pack` and `golem.unpack`.
+    fn encode(v: Self, mut t: golem.core.types.SchemaValueTree) -> i32
+
+    /// Reads the value at `at`. Its handles stay in `t` as well.
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Self fails { golem.BadValue }
+
+    /// Drops a value without closing its handles, because they live on
+    /// elsewhere. Most types hold none, and have nothing to do.
+    fn forget(move v: Self)
+}
+
+// ---- building types
+
+pub fn metadata(doc: str) -> golem.core.types.MetadataEnvelope {
+    golem.core.types.MetadataEnvelope {
+        doc: if doc.is_empty() { .None } else { .Some(doc.clone()) },
+        aliases: [],
+        examples: [],
+        deprecated: .None,
+        role: .None,
+    }
+}
+
+pub fn TypeGraph.new() -> TypeGraph { TypeGraph {} }
+
+pub fn TypeGraph.add(mut g: TypeGraph, move body: golem.core.types.SchemaTypeBody) -> i32 {
+    g.nodes.push(golem.core.types.SchemaTypeNode { body, metadata: metadata("") })
+    g.nodes.len().to_i32() - 1
+}
+
+/// A reference to the named type, or -1 when it is new.
+pub fn TypeGraph.find(mut g: TypeGraph, id: str) -> i32 {
+    for i in 0..g.defs.len() { if g.defs[i].id == id { return g.add(.RefType(i.to_i32())) } }
+    -1
+}
+
+/// The id of a generic type with one more of its arguments, so that
+/// `Page<User>` and `Page<Order>` stay different types.
+pub fn with_arg<T: Schema + ?Discard>(id: str) -> str { "${id}<${Schema.type_id<T>()}>" }
+
+/// The id of a type with several parts, such as `tuple<u8,str>`.
+fn type_id_of(kind: str, parts: [str]) -> str { "${kind}<${std.text.join(parts.to_vec(), ",")}>" }
+
+/// Reserves a named type, so that its own fields can refer to it.
+pub fn TypeGraph.begin(mut g: TypeGraph, id: str, name: str) -> u64 {
+    g.defs.push(golem.core.types.SchemaTypeDef { id: id.clone(), name: .Some(name.clone()), body: -1 })
+    g.defs.len() - 1
+}
+
+fn TypeGraph.end(mut g: TypeGraph, def: u64, doc: str, move body: golem.core.types.SchemaTypeBody) -> i32 {
+    g.nodes.push(golem.core.types.SchemaTypeNode { body, metadata: metadata(doc) })
+    g.defs[def].body = g.nodes.len().to_i32() - 1
+    g.add(.RefType(def.to_i32()))
+}
+
+pub fn TypeGraph.end_record(
+    mut g: TypeGraph,
+    def: u64,
+    doc: str,
+    move fields: Vec<golem.core.types.NamedFieldType>,
+) -> i32 {
+    g.end(def, doc, .RecordType(move fields))
+}
+
+/// An enum without payloads becomes a Golem `enum`, any other one a `variant`.
+pub fn TypeGraph.end_variant(
+    mut g: TypeGraph,
+    def: u64,
+    doc: str,
+    move cases: Vec<golem.core.types.VariantCaseType>,
+) -> i32 {
+    let plain = true
+    for c in cases { if c.payload.is_some() { plain = false } }
+    if plain { return g.end(def, doc, .EnumType([c.name.clone() for c in cases])) }
+    g.end(def, doc, .VariantType(move cases))
+}
+
+/// A union, whose cases are told apart by their value.
+pub fn TypeGraph.end_union(
+    mut g: TypeGraph,
+    def: u64,
+    doc: str,
+    move branches: Vec<golem.core.types.UnionBranch>,
+) -> i32 {
+    g.end(def, doc, .UnionType(golem.core.types.UnionSpec { branches }))
+}
+
+/// Adds options to the named type that `at` refers to.
+pub fn TypeGraph.about(mut g: TypeGraph, at: i32, doc: str, o: SchemaOptions) -> i32 {
+    if g.nodes[at.to_u64()].body is .RefType(d) {
+        let body = g.defs[d.to_u64()].body.to_u64()
+        g.nodes[body].metadata = metadata_with(doc, o)
+    }
+    at
+}
+
+/// The finished graph. Golem wants the named types sorted.
+pub fn TypeGraph.finish(move g: TypeGraph, root: i32) -> golem.core.types.SchemaGraph {
+    let TypeGraph { nodes, defs } = move g
+    let order: Vec<u64> = [i for i in 0..defs.len()]
+    order.sort_by { a, b => defs[a].id.cmp(defs[b].id) }
+    let moved: Vec<i32> = [0i32 for i in 0..defs.len()]
+    for i in 0..order.len() { moved[order[i]] = i.to_i32() }
+    for i in 0..nodes.len() {
+        if nodes[i].body is .RefType(d) { let to = moved[d.to_u64()]; nodes[i].body = .RefType(to) }
+    }
+    golem.core.types.SchemaGraph { type_nodes: move nodes, defs: [defs[i].clone() for i in order], root }
+}
+
+/// The graph of a single type.
+pub fn graph_of<T: Schema + ?Discard>() -> golem.core.types.SchemaGraph {
+    let g = TypeGraph.new()
+    let root = Schema.describe<T>(mut g)
+    g.finish(root)
+}
+
+// ---- values
+
+pub fn new_tree() -> golem.core.types.SchemaValueTree {
+    golem.core.types.SchemaValueTree {
+        value_nodes: Vec.new_linear<golem.core.types.SchemaValueNode>(),
+        root: 0,
+    }
+}
+
+pub fn put(mut t: golem.core.types.SchemaValueTree, move n: golem.core.types.SchemaValueNode) -> i32 {
+    t.value_nodes.push_linear(move n)
+    t.value_nodes.len().to_i32() - 1
+}
+
+pub fn to_tree<T: Schema + ?Discard>(v: T) -> golem.core.types.SchemaValueTree {
+    let t = new_tree()
+    t.root = Schema.encode(v, mut t)
+    t
+}
+
+pub fn from_tree<T: Schema + ?Discard>(t: golem.core.types.SchemaValueTree) -> T fails { BadValue } {
+    check_depth(t, t.root)?
+    Schema.decode<T>(t, t.root)?
+}
+
+/// How deep a value may be, where an option or a list counts as one.
+///
+/// The functions that read and write a value call each other once for each level.
+/// Inside of an agent they have a stack of 256 KB, and a value can come from
+/// anybody. The ones for JSON take at most 1.5 KB for a level, which
+/// `sdk/frames.py` can measure. So this leaves a quarter of the stack to the rest.
+const MOST_LEVELS: u32 = 128
+
+fn too_deep() -> BadValue { BadValue { reason: "the value is nested too deeply" } }
+
+/// Refuses a value at `from` that is deeper than `MOST_LEVELS`, or has the same
+/// part in two places, which could make it endlessly large. This does not call
+/// itself.
+fn check_depth(t: golem.core.types.SchemaValueTree, from: i32) fails { BadValue } {
+    let level = [from].to_vec()
+    let seen = 0u64
+    for _ in 0..MOST_LEVELS {
+        if level.is_empty() { return }
+
+        seen = seen + level.len()
+        if seen > t.value_nodes.len() { fail BadValue { reason: "a value uses a part twice" } }
+
+        let next: Vec<i32> = []
+        for at in level {
+            // `decode` finds out about parts that are missing.
+            if at < 0 || at.to_u64() >= t.value_nodes.len() { continue }
+            push_parts(t.value_nodes[at.to_u64()], mut next)
+        }
+        level = next
+    }
+    if !level.is_empty() { fail too_deep() }
+}
+
+/// Adds the places of the parts of `v`.
+fn push_parts(v: golem.core.types.SchemaValueNode, mut to: Vec<i32>) {
+    match v {
+        .RecordValue(items) | .TupleValue(items) | .ListValue(items) | .FixedListValue(items) => {
+            for x in items { to.push(x) }
+        },
+        .VariantValue(x) => if x.payload is .Some(at) { to.push(at) },
+        .UnionValue(x) => to.push(x.body),
+        .MapValue(entries) => for e in entries { to.push(e.key); to.push(e.value) },
+        .OptionValue(x) => if x is .Some(at) { to.push(at) },
+        .ResultValue(r) => {
+            let part = match r { .OkValue(x) => x, .ErrValue(x) => x }
+            if part is .Some(at) { to.push(at) }
+        },
+        _ => (),
+    }
+}
+
+/// Turns a value into a tree, which owns its handles from then on.
+pub fn pack<T: Schema + ?Discard>(move v: T) -> golem.core.types.SchemaValueTree {
+    let t = to_tree(v)
+    Schema.forget(move v)
+    t
+}
+
+/// Turns a tree into a value, which owns its handles from then on. A tree that
+/// does not fit is closed.
+pub fn unpack<T: Schema + ?Discard>(
+    move t: golem.core.types.SchemaValueTree,
+) -> T needs { golem.Api } fails { BadValue } {
+    errdefer golem.core.types.SchemaValueTree.close(move t)
+    let v = from_tree<T>(t)?
+    forget_tree(move t)
+    v
+}
+
+/// Drops a tree without closing its handles, because a value has them now.
+pub fn forget_tree(move t: golem.core.types.SchemaValueTree) {
+    let golem.core.types.SchemaValueTree { value_nodes, .. } = move t
+    Vec.drain_with(move value_nodes) { move n =>
+        match move n {
+            .SecretValue(h) => { let _ = h.into_raw() },
+            .QuotaTokenHandle(h) => { let _ = h.into_raw() },
+            .PermissionCardHandle(h) => { let _ = h.into_raw() },
+            .StreamValue(h) => { let _ = h.into_raw() },
+            .BoolValue(_) | .S8Value(_) | .S16Value(_) | .S32Value(_) | .S64Value(_)
+            | .U8Value(_) | .U16Value(_) | .U32Value(_) | .U64Value(_) | .F32Value(_) | .F64Value(_)
+            | .CharValue(_) | .StringValue(_) | .RecordValue(_) | .VariantValue(_) | .EnumValue(_)
+            | .FlagsValue(_) | .TupleValue(_) | .ListValue(_) | .FixedListValue(_) | .MapValue(_)
+            | .OptionValue(_) | .ResultValue(_) | .TextValue(_) | .BinaryValue(_) | .PathValue(_)
+            | .UrlValue(_) | .UuidValue(_) | .DatetimeValue(_) | .DurationValue(_)
+            | .QuantityValueNode(_) | .UnionValue(_) => (),
+        }
+    }
+}
+
+pub fn node(
+    t: golem.core.types.SchemaValueTree,
+    at: i32,
+) -> view golem.core.types.SchemaValueNode fails { BadValue } {
+    if at < 0 || at.to_u64() >= t.value_nodes.len() {
+        fail BadValue { reason: "a value refers to a missing part" }
+    }
+    t.value_nodes[at.to_u64()]
+}
+
+pub fn expected(what: str) -> BadValue { BadValue { reason: "expected ${what}" } }
+
+// ---- called by derived code
+
+pub fn no_fields() -> Vec<golem.core.types.NamedFieldType> { [] }
+
+pub fn add_field<T: Schema + ?Discard>(
+    mut g: TypeGraph,
+    mut fields: Vec<golem.core.types.NamedFieldType>,
+    name: str,
+    doc: str,
+) {
+    let body = Schema.describe<T>(mut g)
+    fields.push(golem.core.types.NamedFieldType { name: name.clone(), body, metadata: metadata(doc) })
+}
+
+/// A field with a refined type, whose rule is `rule`, or with options.
+pub fn add_field_with<T: Schema + ?Discard>(
+    mut g: TypeGraph,
+    mut fields: Vec<golem.core.types.NamedFieldType>,
+    name: str,
+    doc: str,
+    rule: str,
+    o: SchemaOptions,
+) {
+    let body = describe_with<T>(mut g, rule, o)
+    fields.push(golem.core.types.NamedFieldType { name: name.clone(), body, metadata: metadata_with(doc, o) })
+}
+
+pub fn add_tuple(mut g: TypeGraph, move items: Vec<i32>) -> i32 { g.add(.TupleType(move items)) }
+
+pub fn add_record(mut g: TypeGraph, move fields: Vec<golem.core.types.NamedFieldType>) -> i32 {
+    g.add(.RecordType(move fields))
+}
+
+pub fn no_cases() -> Vec<golem.core.types.VariantCaseType> { [] }
+pub fn no_payload(mut g: TypeGraph) -> i32 { -1 }
+
+pub fn add_case(mut cases: Vec<golem.core.types.VariantCaseType>, name: str, doc: str, payload: i32) {
+    cases.push(
+        golem.core.types.VariantCaseType {
+            name: name.clone(),
+            payload: if payload < 0 { .None } else { .Some(payload) },
+            metadata: metadata(doc),
+        },
+    )
+}
+
+pub fn add_case_with(
+    mut cases: Vec<golem.core.types.VariantCaseType>,
+    name: str,
+    doc: str,
+    payload: i32,
+    o: SchemaOptions,
+) {
+    add_case(mut cases, name, doc, payload)
+    let last = cases.len() - 1
+    cases[last].metadata = metadata_with(doc, o)
+}
+
+pub fn no_branches() -> Vec<golem.core.types.UnionBranch> { [] }
+
+/// Adds a case of a union. The deriver made sure that it has one rule.
+pub fn add_branch(
+    mut branches: Vec<golem.core.types.UnionBranch>,
+    name: str,
+    doc: str,
+    body: i32,
+    o: SchemaOptions,
+) {
+    let discriminator: golem.core.types.DiscriminatorRule = if !o.prefix.is_empty() {
+        .Prefix(o.prefix.clone())
+    } else if !o.suffix.is_empty() {
+        .Suffix(o.suffix.clone())
+    } else if !o.contains.is_empty() {
+        .Contains(o.contains.clone())
+    } else if !o.regex.is_empty() {
+        .Regex(o.regex.clone())
+    } else if !o.without.is_empty() {
+        .FieldAbsent(o.without.clone())
+    } else {
+        .FieldEquals(
+            golem.core.types.FieldDiscriminator {
+                field_name: o.field.clone(),
+                literal: if o.equals.is_empty() { .None } else { .Some(o.equals.clone()) },
+            },
+        )
+    }
+    branches.push(
+        golem.core.types.UnionBranch {
+            tag: name.clone(), body, discriminator, metadata: metadata_with(doc, o),
+        },
+    )
+}
+
+pub fn no_items() -> Vec<i32> { [] }
+pub fn add_part(mut items: Vec<i32>, at: i32) { items.push(at) }
+
+pub fn add_item<T: Schema + ?Discard>(mut t: golem.core.types.SchemaValueTree, mut items: Vec<i32>, v: T) {
+    items.push(Schema.encode(v, mut t))
+}
+
+pub fn put_record(mut t: golem.core.types.SchemaValueTree, move items: Vec<i32>) -> i32 {
+    put(mut t, .RecordValue(move items))
+}
+
+pub fn put_tuple(mut t: golem.core.types.SchemaValueTree, move items: Vec<i32>) -> i32 {
+    put(mut t, .TupleValue(move items))
+}
+
+pub fn put_branch(mut t: golem.core.types.SchemaValueTree, tag: str, body: i32) -> i32 {
+    put(mut t, .UnionValue(golem.core.types.UnionValuePayload { tag: tag.clone(), body }))
+}
+
+pub fn put_case(mut t: golem.core.types.SchemaValueTree, case: u32, payload: i32) -> i32 {
+    put(mut t, .VariantValue(golem.core.types.VariantValuePayload { case, payload: .Some(payload) }))
+}
+
+/// `plain` tells whether no variant of the enum has a payload.
+pub fn put_unit_case(mut t: golem.core.types.SchemaValueTree, case: u32, plain: bool) -> i32 {
+    put(
+        mut t,
+        if plain {
+            .EnumValue(case)
+        } else {
+            .VariantValue(golem.core.types.VariantValuePayload { case, payload: .None })
+        },
+    )
+}
+
+pub fn take_record(
+    t: golem.core.types.SchemaValueTree,
+    at: i32,
+    what: str,
+    n: u64,
+) -> Vec<i32> fails { BadValue } {
+    match node(t, at)? {
+        .RecordValue(items) => if items.len() == n {
+            items.clone()
+        } else {
+            fail expected("${what} with ${n} fields, found ${items.len()}")
+        },
+        _ => fail expected(what),
+    }
+}
+
+pub fn item_at<T: Schema + ?Discard>(
+    t: golem.core.types.SchemaValueTree,
+    items: Vec<i32>,
+    i: u64,
+) -> T fails { BadValue } {
+    Schema.decode<T>(t, items[i])?
+}
+
+/// `plain` tells whether no variant of the enum has a payload.
+pub fn take_case(
+    t: golem.core.types.SchemaValueTree,
+    at: i32,
+    what: str,
+    plain: bool,
+) -> u32 fails { BadValue } {
+    match node(t, at)? {
+        .VariantValue(v) if !plain => v.case,
+        .EnumValue(c) if plain => c,
+        _ => fail expected(what),
+    }
+}
+
+/// Which case of a union was found. `names` has one on each line.
+pub fn take_branch(
+    t: golem.core.types.SchemaValueTree,
+    at: i32,
+    what: str,
+    names: str,
+) -> u32 fails { BadValue } {
+    let .UnionValue(v) = node(t, at)? else { fail expected(what) }
+    let found = 0u32
+    for name in names.split("\n") { if name == v.tag { return found }; found = found + 1 }
+    fail bad_case(what)
+}
+
+/// Checks that a variant without a payload came without one.
+pub fn take_nothing(t: golem.core.types.SchemaValueTree, at: i32) fails { BadValue } {
+    if node(t, at)? is .VariantValue(v) && v.payload.is_some() { fail expected("no payload") }
+}
+
+pub fn take_payload(t: golem.core.types.SchemaValueTree, at: i32) -> i32 fails { BadValue } {
+    match node(t, at)? {
+        .VariantValue(v) => match v.payload { .Some(p) => p, .None => fail expected("a payload") },
+        .UnionValue(v) => v.body,
+        _ => fail expected("a payload"),
+    }
+}
+
+pub fn bad_case(what: str) -> BadValue { BadValue { reason: "unknown case of ${what}" } }

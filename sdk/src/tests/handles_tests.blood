@@ -1,0 +1,108 @@
+/// Handles inside of values: each one has exactly one owner, before and after
+/// it travels, and also when a value turns out to be bad.
+namespace golem.tests;
+
+@derive(golem.Schema)
+pub struct Bundle {
+    pub label: str,
+    pub quota: golem.Quota,
+    pub spare: Vec<golem.Quota>,
+    pub card: Option<golem.Card<golem.Concrete>>,
+    pub count: u32,
+}
+
+/// The same shape, except that the last field is a text.
+@derive(golem.Schema)
+pub struct WrongBundle {
+    pub label: str,
+    pub quota: golem.Quota,
+    pub spare: Vec<golem.Quota>,
+    pub card: Option<golem.Card<golem.Concrete>>,
+    pub count: str,
+}
+
+@derive(golem.Schema)
+pub enum Gift { Empty, Right(golem.Quota), Both { secret: golem.SecretHandle<str>, note: str } }
+
+fn quota(h: u32) -> golem.Quota { golem.Quota.from_raw(golem.core.types.QuotaToken.from_raw(h)) }
+fn number(move q: golem.Quota) -> u32 { golem.core.types.QuotaToken.into_raw(q.into_raw()) }
+
+/// The numbers of all handles in a tree, in order.
+fn handles_in(t: golem.core.types.SchemaValueTree) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in t.value_nodes {
+        match n {
+            .SecretValue(h) => out.push(h.raw()),
+            .QuotaTokenHandle(h) => out.push(h.raw()),
+            .PermissionCardHandle(h) => out.push(h.raw()),
+            _ => (),
+        }
+    }
+    out
+}
+
+fn bundle(n: u32) -> Bundle {
+    let spare = Vec.new_linear<golem.Quota>()
+    for i in 0u32..n { spare.push_linear(quota(100 + i)) }
+    Bundle { label: "b", quota: quota(7), spare: move spare, card: .None, count: n }
+}
+
+test "a struct keeps its handles in order" {
+    for n in 0u32..5 {
+        let t = golem.pack(bundle(n))
+        let want = [7u32].to_vec()
+        for i in 0u32..n { want.push(100 + i) }
+        assert handles_in(t) == want
+
+        let back = {
+            defer golem.forget_tree(move t)
+            golem.from_tree<Bundle>(t)?
+        }
+        assert back.label == "b" && back.count == n && back.spare.len() == n.to_u64()
+
+        let again = golem.pack(move back)
+        assert handles_in(again) == want
+        golem.forget_tree(move again)
+    }
+}
+
+test "a bad last field leaves all handles in the tree" {
+    let t = golem.pack(bundle(3))
+    let why = try {
+        let v = golem.from_tree<WrongBundle>(t)?
+        golem.Schema.forget(move v)
+        "accepted"
+    } catch { golem.BadValue { reason } => reason }
+
+    assert why == "expected a string"
+    assert handles_in(t) == [7u32, 100, 101, 102].to_vec()
+    golem.forget_tree(move t)
+}
+
+test "cases of an enum hold handles" {
+    let t = golem.pack(Gift.Right(quota(3)))
+    let back = {
+        defer golem.forget_tree(move t)
+        golem.from_tree<Gift>(t)?
+    }
+    match move back {
+        .Right(q) => assert number(move q) == 3,
+        other => { golem.Schema.forget(move other); assert false },
+    }
+
+    let secret = golem.SecretHandle.from_raw<str>(golem.core.types.Secret.from_raw(9))
+    let t = golem.pack(Gift.Both { secret: move secret, note: "n" })
+    assert handles_in(t) == [9u32].to_vec()
+    golem.forget_tree(move t)
+}
+
+test "a handle of another kind is refused" {
+    let t = golem.pack(quota(3))
+    let why = try {
+        let c = golem.from_tree<golem.Card<golem.Concrete>>(t)?
+        golem.Schema.forget(move c)
+        "accepted"
+    } catch { golem.BadValue { reason } => reason }
+    golem.forget_tree(move t)
+    assert why == "expected a permission card"
+}

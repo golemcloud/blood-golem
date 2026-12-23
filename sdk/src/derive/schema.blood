@@ -1,0 +1,741 @@
+/// `@derive(golem.Schema)`: how a struct or enum looks to Golem.
+///
+/// A struct becomes a record. An enum becomes a variant, or a plain enum when
+/// none of its cases holds a value. With `@golem.Schema(union: true)` it becomes
+/// a union, whose cases Golem recognizes by their value.
+///
+/// A case such as `Until(u64)` holds the value itself, `Between(u64, u64)` holds
+/// a tuple, and a case with named fields holds a record.
+///
+/// Five functions are written, one for each function of the trait. Names that
+/// end in `_` are variables of the written code.
+namespace golem;
+
+/// The code under construction, with the types that it uses often.
+struct SchemaPlan {
+    b: std.meta.Builder,
+    s: std.meta.Schema,
+    /// The name in Golem.
+    name: str,
+    i32_ty: std.meta.Ty,
+    u32_ty: std.meta.Ty,
+    u64_ty: std.meta.Ty,
+    /// `Vec<i32>`: where the parts of a record are.
+    items_ty: std.meta.Ty,
+    /// The arguments of the target, when it is generic.
+    args: Vec<std.meta.Ty>,
+}
+
+/// A call of the SDK function `golem.<helper>`.
+fn SchemaPlan.call(
+    mut p: SchemaPlan,
+    helper: str,
+    move types: Vec<std.meta.Ty>,
+    move args: Vec<std.meta.CallArg>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let f = std.meta.declared_use(p.s, "golem.${helper}")?
+    golem.derive.call(mut p.b, f, move types, move args)
+}
+
+/// The name in Golem: `@golem.Schema(name: "..")`, or the name in Blood.
+fn golem_name(attrs: Vec<std.meta.AttrArg>, blood: str) -> str fails { std.meta.Refused } {
+    std.meta.attr_str(attrs, "name", blood)?
+}
+
+// ---- describe
+
+/// Adds the generic parameters that `t` mentions to `found`.
+fn mentioned_params(s: std.meta.Schema, t: std.meta.Ty, mut found: Vec<std.meta.Ty>) {
+    match std.meta.ty_node(s, t) {
+        .Param { index } => {
+            for f in found {
+                if std.meta.ty_node(s, f) is .Param { index: known } && known == index { return }
+            }
+            found.push(t)
+        },
+        .Named { args, .. } => for a in args { mentioned_params(s, a, mut found) },
+        .Slice { elem } => mentioned_params(s, elem, mut found),
+        .Tuple { items } => for e in items { mentioned_params(s, e, mut found) },
+        _ => (),
+    }
+}
+
+/// The generic parameters that shape the type. One that no field mentions
+/// makes no difference to Golem.
+fn shape_params(s: std.meta.Schema, info: std.meta.DefInfo) -> Vec<std.meta.Ty> {
+    let found: Vec<std.meta.Ty> = []
+    match info.shape {
+        .Struct { fields, .. } => for f in fields { mentioned_params(s, f.ty, mut found) },
+        .Enum { variants, .. } => for v in variants {
+            for f in v.fields { mentioned_params(s, f.ty, mut found) }
+        },
+        _ => (),
+    }
+    found
+}
+
+/// `Vec<T>`, where `T` is the type at `path`.
+fn SchemaPlan.list_of(mut p: SchemaPlan, path: str) -> std.meta.Ty fails { std.meta.Refused } {
+    let item = golem.derive.named(mut p.b, std.meta.declared_use(p.s, path)?, [])
+    golem.derive.named(mut p.b, std.meta.declared_use(p.s, "std.Vec")?, [item])
+}
+
+/// The type of a part: `Schema.describe<T>(mut g)`, or with limits
+/// `describe_with<T>(mut g, "self <= 100", options)`.
+fn SchemaPlan.part_type(mut p: SchemaPlan, q: SchemaPart) -> std.meta.Expr fails { std.meta.Refused } {
+    let g = std.meta.param(mut p.b, 0)
+    if !q.has_limits() {
+        return golem.derive.member(
+            mut p.b,
+            p.s.trait_def,
+            "describe",
+            [q.ty],
+            [golem.derive.inout(g)],
+        )
+    }
+    let rule = golem.derive.text(mut p.b, q.rule())
+    let options = options_code(mut p.b, p.s, q.attrs)?
+    p.call(
+        "describe_with",
+        [q.ty],
+        [golem.derive.inout(g), golem.derive.read(rule), golem.derive.read(options)],
+    )?
+}
+
+/// `{ let fields = no_fields(); add_field(..)..; <end>(g, def?, doc?, move fields) }`
+fn SchemaPlan.fields(
+    mut p: SchemaPlan,
+    fields: Vec<std.meta.Field>,
+    tail: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let g = std.meta.param(mut p.b, 0)
+    let list = golem.derive.local(mut p.b, "fields_")
+    let steps: Vec<std.meta.Expr> = []
+    let seen: Vec<str> = []
+    for f in fields {
+        let q = schema_part(p.s, f)?
+        check_twice(mut seen, q.name, f.name)?
+        let name = golem.derive.text(mut p.b, q.name)
+        let doc = golem.derive.text(mut p.b, q.doc)
+        if !q.has_limits() {
+            steps.push(
+                p.call(
+                    "add_field",
+                    [q.ty],
+                    [
+                        golem.derive.inout(g),
+                        golem.derive.inout(list),
+                        golem.derive.read(name),
+                        golem.derive.read(doc),
+                    ],
+                )?,
+            )
+            continue
+        }
+
+        let rule = golem.derive.text(mut p.b, q.rule())
+        let options = options_code(mut p.b, p.s, q.attrs)?
+        steps.push(
+            p.call(
+                "add_field_with",
+                [q.ty],
+                [
+                    golem.derive.inout(g),
+                    golem.derive.inout(list),
+                    golem.derive.read(name),
+                    golem.derive.read(doc),
+                    golem.derive.read(rule),
+                    golem.derive.read(options),
+                ],
+            )?,
+        )
+    }
+    let ty = p.list_of("golem.core.types.NamedFieldType")?
+    let empty = p.call("no_fields", [], [])?
+    let body = golem.derive.block(mut p.b, move steps, tail)
+    golem.derive.bind(mut p.b, "fields_", ty, empty, body)
+}
+
+/// The type of what a case holds, or -1.
+fn SchemaPlan.payload_type(
+    mut p: SchemaPlan,
+    v: std.meta.Variant,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let g = std.meta.param(mut p.b, 0)
+    if v.fields.is_empty() { return p.call("no_payload", [], [golem.derive.inout(g)])? }
+    if v.positional && v.fields.len() == 1 { return p.part_type(schema_part(p.s, v.fields[0])?)? }
+
+    if !v.positional {
+        let list = golem.derive.local(mut p.b, "fields_")
+        let end = p.call("add_record", [], [golem.derive.inout(g), golem.derive.moved(list)])?
+        return p.fields(v.fields, end)?
+    }
+
+    // A tuple: `let items_ = no_items(); add_part(mut items_, <type>)..; add_tuple(mut g, move items_)`
+    let items = golem.derive.local(mut p.b, "items_")
+    let steps: Vec<std.meta.Expr> = []
+    for f in v.fields {
+        let part = p.part_type(schema_part(p.s, f)?)?
+        steps.push(p.call("add_part", [], [golem.derive.inout(items), golem.derive.read(part)])?)
+    }
+    let end = p.call("add_tuple", [], [golem.derive.inout(g), golem.derive.moved(items)])?
+    let body = golem.derive.block(mut p.b, move steps, end)
+    let empty = p.call("no_items", [], [])?
+    golem.derive.bind(mut p.b, "items_", p.items_ty, empty, body)
+}
+
+/// Whether Golem has to recognize the cases by their value.
+fn SchemaPlan.is_union(p: SchemaPlan) -> bool fails { std.meta.Refused } {
+    std.meta.attr_bool(std.meta.def_attrs(p.s, p.s.target), "union")?
+}
+
+/// Checks the options of a case. In a union it needs exactly one rule.
+fn check_case(v: std.meta.Variant, in_union: bool) fails { std.meta.Refused } {
+    if !in_union {
+        only_keys(v.attrs, ABOUT_KEYS, v.name)?
+        return
+    }
+
+    only_keys(v.attrs, "${ABOUT_KEYS} ${CASE_KEYS}", v.name)?
+    let rules = 0u64
+    for key in ["prefix", "suffix", "contains", "regex", "field", "without"] {
+        if std.meta.has_attr(v.attrs, key)? { rules = rules + 1 }
+    }
+    if rules != 1 || v.fields.is_empty() {
+        fail golem.derive.refuse(
+            v.name,
+            "a case of a union needs a value and one of prefix, suffix, contains, regex, field or without",
+        )
+    }
+    if std.meta.has_attr(v.attrs, "equals")? && !std.meta.has_attr(v.attrs, "field")? {
+        fail golem.derive.refuse(v.name, "`equals` needs `field`")
+    }
+}
+
+/// `{ let cases_ = no_cases(); add_case(..)..; <end> }`
+fn SchemaPlan.cases(
+    mut p: SchemaPlan,
+    variants: Vec<std.meta.Variant>,
+    tail: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let in_union = p.is_union()?
+    let cases = golem.derive.local(mut p.b, "cases_")
+    let steps: Vec<std.meta.Expr> = []
+    let seen: Vec<str> = []
+    for v in variants {
+        check_case(v, in_union)?
+        check_twice(mut seen, golem_name(v.attrs, v.name)?, v.name)?
+        let payload = p.payload_type(v)?
+        let name = golem.derive.text(mut p.b, golem_name(v.attrs, v.name)?)
+        let doc = golem.derive.text(mut p.b, v.doc)
+        let at = golem.derive.local(mut p.b, "at_")
+        let args = [
+            golem.derive.inout(cases),
+            golem.derive.read(name),
+            golem.derive.read(doc),
+            golem.derive.read(at),
+        ].to_vec()
+        if has_options(v.attrs) { args.push(golem.derive.read(options_code(mut p.b, p.s, v.attrs)?)) }
+
+        let helper = if in_union { "add_branch" } else if has_options(v.attrs) { "add_case_with" } else { "add_case" }
+        let add = p.call(helper, [], move args)?
+        steps.push(golem.derive.bind(mut p.b, "at_", p.i32_ty, payload, add))
+    }
+
+    let (item, start) = if in_union {
+        ("golem.core.types.UnionBranch", "no_branches")
+    } else {
+        ("golem.core.types.VariantCaseType", "no_cases")
+    }
+    let ty = p.list_of(item)?
+    let empty = p.call(start, [], [])?
+    let body = golem.derive.block(mut p.b, move steps, tail)
+    golem.derive.bind(mut p.b, "cases_", ty, empty, body)
+}
+
+/// Writes `type_id`: the path of the type, and the ids of its arguments.
+///
+/// ```
+/// with_arg<T>("shop.Page")
+/// ```
+fn SchemaPlan.type_id(mut p: SchemaPlan, info: std.meta.DefInfo) -> std.meta.Expr fails { std.meta.Refused } {
+    let id = golem.derive.text(mut p.b, info.path)
+    for arg in shape_params(p.s, info) { id = p.call("with_arg", [arg], [golem.derive.read(id)])? }
+    id
+}
+
+/// Writes `describe`. Each type is added to the graph once, so a type can
+/// contain itself:
+///
+/// ```
+/// let id_ = Schema.type_id<Item>()
+/// let found_ = g.find(id_)
+/// if found_ >= 0 {
+///     found_
+/// } else {
+///     let def_ = g.begin(id_, "Item")
+///     let fields_ = no_fields()
+///     add_field<str>(mut g, mut fields_, "title", "")
+///     add_field_with<u8>(mut g, mut fields_, "discount", "", "self <= 100", options)
+///     g.end_record(def_, "", move fields_)
+/// }
+/// ```
+///
+/// For an enum, `cases_`, `add_case` and `end_variant` take the place of
+/// `fields_`, `add_field` and `end_record`; for a union, `add_branch` and
+/// `end_union`.
+fn SchemaPlan.describe(
+    mut p: SchemaPlan,
+    info: std.meta.DefInfo,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let attrs = std.meta.def_attrs(p.s, p.s.target)
+    only_keys(attrs, "${ABOUT_KEYS}${if info.shape is .Enum { .. } { " union" } else { "" }}", "")?
+
+    let g = std.meta.param(mut p.b, 0)
+    let id = golem.derive.local(mut p.b, "id_")
+    let me = golem.derive.named(mut p.b, p.s.target, p.args.clone())
+    let whole_id = golem.derive.member(mut p.b, p.s.trait_def, "type_id", [me], [])
+    let name = golem.derive.text(mut p.b, p.name)
+    let doc = golem.derive.text(mut p.b, info.doc)
+    let def = golem.derive.local(mut p.b, "def_")
+
+    let (end, parts) = match info.shape {
+        .Struct { .. } => ("TypeGraph.end_record", "fields_"),
+        .Enum { .. } => (if p.is_union()? { "TypeGraph.end_union" } else { "TypeGraph.end_variant" }, "cases_"),
+        _ => fail golem.derive.refuse("", "golem.Schema can be derived for structs and enums"),
+    }
+    let list = golem.derive.local(mut p.b, parts)
+    let end = p.call(
+        end,
+        [],
+        [
+            golem.derive.inout(g),
+            golem.derive.read(def),
+            golem.derive.read(doc),
+            golem.derive.moved(list),
+        ],
+    )?
+    if has_options(attrs) {
+        // `about(mut g, <end>, doc, options)` adds the options to the finished type.
+        let options = options_code(mut p.b, p.s, attrs)?
+        end = p.call(
+            "TypeGraph.about",
+            [],
+            [golem.derive.inout(g), golem.derive.read(end), golem.derive.read(doc), golem.derive.read(options)],
+        )?
+    }
+    let fresh = match info.shape {
+        .Struct { fields, .. } => p.fields(fields, end)?,
+        .Enum { variants, .. } => p.cases(variants, end)?,
+        _ => end,
+    }
+
+    // From the inside out: begin, compare, look up, and name the type.
+    let begin = p.call(
+        "TypeGraph.begin",
+        [],
+        [golem.derive.inout(g), golem.derive.read(id), golem.derive.read(name)],
+    )?
+    let body = golem.derive.bind(mut p.b, "def_", p.u64_ty, begin, fresh)
+    let found = golem.derive.local(mut p.b, "found_")
+    let zero = std.meta.push_expr(mut p.b, .Lit { lit: .I32 { value: 0 } })
+    let known = std.meta.bin(mut p.b, .Ge, found, zero)
+    let pick = std.meta.if_expr(mut p.b, known, found, body)
+    let find = p.call("TypeGraph.find", [], [golem.derive.inout(g), golem.derive.read(id)])?
+    let looked = golem.derive.bind(mut p.b, "found_", p.i32_ty, find, pick)
+    let text = std.meta.push_ty(mut p.b, .Str)
+    golem.derive.bind(mut p.b, "id_", text, whole_id, looked)
+}
+
+// ---- encode
+
+/// `Schema.encode<T>(value, mut t)`, or `encode_rich` for a richer form.
+fn SchemaPlan.put_part(
+    mut p: SchemaPlan,
+    q: SchemaPart,
+    value: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let t = std.meta.param(mut p.b, 1)
+    let args: Vec<std.meta.CallArg> = [golem.derive.read(value), golem.derive.inout(t)]
+    if q.rich { return p.call("encode_rich", [q.ty], move args)? }
+    golem.derive.member(mut p.b, p.s.trait_def, "encode", [q.ty], move args)
+}
+
+/// Encodes several parts, and returns the index of the record or tuple:
+/// `let items_ = no_items(); add_part(mut items_, <part>)..; put_record(mut t, move items_)`
+fn SchemaPlan.put_parts(
+    mut p: SchemaPlan,
+    fields: Vec<std.meta.Field>,
+    values: Vec<std.meta.Expr>,
+    helper: str,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let t = std.meta.param(mut p.b, 1)
+    let items = golem.derive.local(mut p.b, "items_")
+    let steps: Vec<std.meta.Expr> = []
+    for i in 0..fields.len() {
+        let part = p.put_part(schema_part(p.s, fields[i])?, values[i])?
+        steps.push(p.call("add_part", [], [golem.derive.inout(items), golem.derive.read(part)])?)
+    }
+    let end = p.call(helper, [], [golem.derive.inout(t), golem.derive.moved(items)])?
+    let body = golem.derive.block(mut p.b, move steps, end)
+    let empty = p.call("no_items", [], [])?
+    golem.derive.bind(mut p.b, "items_", p.items_ty, empty, body)
+}
+
+/// Writes `encode`. An enum becomes a `match` with an arm for each case:
+///
+/// ```
+/// match v {
+///     .Always => put_unit_case(mut t, 0, false),
+///     .Until(part_0) => {
+///         let at_ = Schema.encode<u64>(part_0, mut t)
+///         put_case(mut t, 1, at_)               // or `put_branch(mut t, "Until", at_)`
+///     },
+/// }
+/// ```
+fn SchemaPlan.encode(mut p: SchemaPlan, info: std.meta.DefInfo) -> std.meta.Expr fails { std.meta.Refused } {
+    let v = std.meta.param(mut p.b, 0)
+    let t = std.meta.param(mut p.b, 1)
+    match info.shape {
+        .Struct { fields, .. } => {
+            let values: Vec<std.meta.Expr> = []
+            for f in fields { values.push(std.meta.field_expr(mut p.b, v, f.name)) }
+            p.put_parts(fields, values, "put_record")?
+        },
+        .Enum { variants, .. } => {
+            let in_union = p.is_union()?
+            // Golem tells an enum without values apart from a variant.
+            let plain = true
+            for x in variants { if !x.fields.is_empty() { plain = false } }
+            let arms: Vec<std.meta.MatchArm> = []
+            for i in 0..variants.len() {
+                let x = variants[i]
+                let pats: Vec<std.meta.PatField> = []
+                let values: Vec<std.meta.Expr> = []
+                for f in x.fields {
+                    let pat = std.meta.push_pat(mut p.b, .Bind { name: "part_${f.name}" })
+                    pats.push(std.meta.PatField { name: f.name.clone(), pat })
+                    values.push(golem.derive.local(mut p.b, "part_${f.name}"))
+                }
+                let case = if in_union {
+                    golem.derive.text(mut p.b, golem_name(x.attrs, x.name)?)
+                } else {
+                    golem.derive.num32(mut p.b, i.to_u32())
+                }
+                let body = if x.fields.is_empty() {
+                    let is_plain = golem.derive.flag(mut p.b, plain)
+                    p.call(
+                        "put_unit_case",
+                        [],
+                        [golem.derive.inout(t), golem.derive.read(case), golem.derive.read(is_plain)],
+                    )?
+                } else {
+                    let payload = if !x.positional {
+                        p.put_parts(x.fields, values, "put_record")?
+                    } else if x.fields.len() == 1 {
+                        p.put_part(schema_part(p.s, x.fields[0])?, values[0])?
+                    } else {
+                        p.put_parts(x.fields, values, "put_tuple")?
+                    }
+                    let at = golem.derive.local(mut p.b, "at_")
+                    let end = p.call(
+                        if in_union { "put_branch" } else { "put_case" },
+                        [],
+                        [golem.derive.inout(t), golem.derive.read(case), golem.derive.read(at)],
+                    )?
+                    golem.derive.bind(mut p.b, "at_", p.i32_ty, payload, end)
+                }
+                let pat = std.meta.push_pat(
+                    mut p.b,
+                    .Variant { ty: p.s.target, variant: x.name.clone(), fields: move pats },
+                )
+                arms.push(golem.derive.arm(mut p.b, pat, body))
+            }
+            golem.derive.choose(mut p.b, v, move arms)
+        },
+        _ => fail golem.derive.refuse("", "golem.Schema can be derived for structs and enums"),
+    }
+}
+
+// ---- decode
+
+/// Reads the part at `at`: `Schema.decode<T>(t, at)?`. A refined type then checks
+/// its rule, whether or not Golem already did:
+///
+/// ```
+/// let raw_ = Schema.decode<u8>(t, at)?
+/// if !holds(raw_) { fail broken_rule("Percent (self <= 100)") } else { Percent(raw_) }
+/// ```
+fn SchemaPlan.take_part(
+    mut p: SchemaPlan,
+    q: SchemaPart,
+    at: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let t = std.meta.param(mut p.b, 0)
+    let got = if q.length > 0 {
+        let n = golem.derive.num64(mut p.b, q.length)
+        p.call(
+            "decode_exactly",
+            [q.ty],
+            [golem.derive.read(t), golem.derive.read(at), golem.derive.read(n)],
+        )?
+    } else {
+        golem.derive.member(
+            mut p.b,
+            p.s.trait_def,
+            "decode",
+            [q.ty],
+            [golem.derive.read(t), golem.derive.read(at)],
+        )
+    }
+    let value = golem.derive.ask(mut p.b, got)
+    let .Some((def, rule)) = q.refined else { return value }
+
+    let what = golem.derive.text(mut p.b, std.meta.refined_what(rule))
+    let broken = p.call("expected", [], [golem.derive.read(what)])?
+    let stop = golem.derive.failing(mut p.b, broken)
+    std.meta.refine_guard(mut p.b, "raw_", def, rule, value, stop)
+}
+
+/// Reads the record or tuple at `at` and builds the target, or one of its
+/// variants, from it.
+fn SchemaPlan.take_parts(
+    mut p: SchemaPlan,
+    fields: Vec<std.meta.Field>,
+    variant: Option<str>,
+    helper: str,
+    at: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let t = std.meta.param(mut p.b, 0)
+    let items = golem.derive.local(mut p.b, "items_")
+    let inits: Vec<std.meta.FieldInit> = []
+    for f in fields {
+        let part = golem.derive.local(mut p.b, "part_${f.name}")
+        let value = std.meta.push_expr(mut p.b, .Move { value: part })
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value })
+    }
+    let made = golem.derive.build(mut p.b, p.s.target, p.args.clone(), variant, move inits)
+
+    // From the last part to the first. When a later part is bad, the parts that
+    // were already read are forgotten: their handles are still in the tree.
+    let i = fields.len()
+    while i > 0 {
+        i = i - 1
+        let q = schema_part(p.s, fields[i])?
+        let name = "part_${fields[i].name}"
+        if i + 1 < fields.len() && q.refined.is_none() {
+            let part = golem.derive.local(mut p.b, name)
+            let action = golem.derive.member(
+                mut p.b,
+                p.s.trait_def,
+                "forget",
+                [q.ty],
+                [golem.derive.moved(part)],
+            )
+            made = std.meta.push_expr(mut p.b, .Errdefer { action, body: made })
+        }
+        let n = golem.derive.num64(mut p.b, i)
+        let here = std.meta.push_expr(mut p.b, .Index { base: items, index: n })
+        let value = p.take_part(q, here)?
+        made = golem.derive.bind(mut p.b, name, fields[i].ty, value, made)
+    }
+    let what = golem.derive.text(mut p.b, p.name)
+    let n = golem.derive.num64(mut p.b, fields.len())
+    let args: Vec<std.meta.CallArg> = [golem.derive.read(t), golem.derive.read(at)]
+    if helper == "take_record" { args.push(golem.derive.read(what)) }
+    args.push(golem.derive.read(n))
+    let got = golem.derive.ask(mut p.b, p.call(helper, [], move args)?)
+    golem.derive.bind(mut p.b, "items_", p.items_ty, got, made)
+}
+
+/// Writes `decode`. For an enum it picks the variant by its number:
+///
+/// ```
+/// let case_ = take_case(t, at, "Blocked", false)?      // or `take_branch(t, at, "Blocked", "Always Until")?`
+/// match case_ {
+///     0 => { take_nothing(t, at)?; Blocked.Always },
+///     1 => {
+///         let payload_ = take_payload(t, at)?
+///         Blocked.Until(Schema.decode<u64>(t, payload_)?)
+///     },
+///     _ => fail bad_case("Blocked"),
+/// }
+/// ```
+fn SchemaPlan.decode(mut p: SchemaPlan, info: std.meta.DefInfo) -> std.meta.Expr fails { std.meta.Refused } {
+    let t = std.meta.param(mut p.b, 0)
+    let at = std.meta.param(mut p.b, 1)
+    match info.shape {
+        .Struct { fields, .. } => p.take_parts(fields, .None, "take_record", at)?,
+        .Enum { variants, .. } => {
+            let what = golem.derive.text(mut p.b, p.name)
+            // Golem tells an enum without values apart from a variant.
+            let plain = true
+            for x in variants { if !x.fields.is_empty() { plain = false } }
+            let arms: Vec<std.meta.MatchArm> = []
+            for i in 0..variants.len() {
+                let x = variants[i]
+                let variant: Option<str> = .Some(x.name.clone())
+                let body = if x.fields.is_empty() {
+                    let made = golem.derive.build(mut p.b, p.s.target, p.args.clone(), variant, [])
+                    let nothing = p.call("take_nothing", [], [golem.derive.read(t), golem.derive.read(at)])?
+                    golem.derive.block(mut p.b, [golem.derive.ask(mut p.b, nothing)], made)
+                } else {
+                    let payload = golem.derive.local(mut p.b, "payload_")
+                    let made = if !x.positional {
+                        p.take_parts(x.fields, variant, "take_record", payload)?
+                    } else if x.fields.len() == 1 {
+                        let value = p.take_part(schema_part(p.s, x.fields[0])?, payload)?
+                        golem.derive.build(
+                            mut p.b,
+                            p.s.target,
+                            p.args.clone(),
+                            variant,
+                            [std.meta.FieldInit { name: x.fields[0].name.clone(), value }],
+                        )
+                    } else {
+                        p.take_parts(x.fields, variant, "take_tuple", payload)?
+                    }
+                    let take = p.call("take_payload", [], [golem.derive.read(t), golem.derive.read(at)])?
+                    let got = golem.derive.ask(mut p.b, take)
+                    golem.derive.bind(mut p.b, "payload_", p.i32_ty, got, made)
+                }
+                let pat = std.meta.push_pat(mut p.b, .Lit { lit: .U32 { value: i.to_u32() } })
+                arms.push(golem.derive.arm(mut p.b, pat, body))
+            }
+
+            // Numbers that no case has.
+            let bad = p.call("bad_case", [], [golem.derive.read(what)])?
+            let other = std.meta.push_pat(mut p.b, .Wildcard)
+            let refuse = golem.derive.failing(mut p.b, bad)
+            arms.push(golem.derive.arm(mut p.b, other, refuse))
+            let case = golem.derive.local(mut p.b, "case_")
+            let pick = golem.derive.choose(mut p.b, case, move arms)
+
+            let (helper, last) = if p.is_union()? {
+                let names: Vec<str> = []
+                for x in variants { names.push(golem_name(x.attrs, x.name)?) }
+                ("take_branch", golem.derive.text(mut p.b, std.text.join(names, "\n")))
+            } else {
+                ("take_case", golem.derive.flag(mut p.b, plain))
+            }
+            let take = p.call(
+                helper,
+                [],
+                [
+                    golem.derive.read(t),
+                    golem.derive.read(at),
+                    golem.derive.read(what),
+                    golem.derive.read(last),
+                ],
+            )?
+            let got = golem.derive.ask(mut p.b, take)
+            golem.derive.bind(mut p.b, "case_", p.u32_ty, got, pick)
+        },
+        _ => fail golem.derive.refuse("", "golem.Schema can be derived for structs and enums"),
+    }
+}
+
+// ---- forget
+
+/// Forgets the parts of `v` that `pat` binds to `part_<name>`.
+fn SchemaPlan.forget_parts(
+    mut p: SchemaPlan,
+    fields: Vec<std.meta.Field>,
+) -> (Vec<std.meta.PatField>, std.meta.Expr) fails { std.meta.Refused } {
+    let pats: Vec<std.meta.PatField> = []
+    let steps: Vec<std.meta.Expr> = []
+    for f in fields {
+        let q = schema_part(p.s, f)?
+
+        // The base of a refined type is a number or a text, without handles.
+        if q.refined.is_some() {
+            pats.push(std.meta.PatField { name: f.name.clone(), pat: std.meta.push_pat(mut p.b, .Wildcard) })
+            continue
+        }
+
+        let pat = std.meta.push_pat(mut p.b, .Bind { name: "part_${f.name}" })
+        pats.push(std.meta.PatField { name: f.name.clone(), pat })
+        let part = golem.derive.local(mut p.b, "part_${f.name}")
+        steps.push(
+            golem.derive.member(mut p.b, p.s.trait_def, "forget", [q.ty], [golem.derive.moved(part)]),
+        )
+    }
+    let nothing = std.meta.unit(mut p.b)
+    (move pats, golem.derive.block(mut p.b, move steps, nothing))
+}
+
+/// Writes `forget`, which takes the value apart:
+///
+/// ```
+/// match move v { Parcel { label: part_label, card: part_card } => {
+///     Schema.forget<str>(move part_label)
+///     Schema.forget<Card<Concrete>>(move part_card)
+/// } }
+/// ```
+fn SchemaPlan.forget(mut p: SchemaPlan, info: std.meta.DefInfo) -> std.meta.Expr fails { std.meta.Refused } {
+    let arms: Vec<std.meta.MatchArm> = []
+    match info.shape {
+        .Struct { fields, .. } => {
+            let (pats, body) = p.forget_parts(fields)?
+            let pat = std.meta.push_pat(mut p.b, .Struct { ty: p.s.target, fields: move pats })
+            arms.push(golem.derive.arm(mut p.b, pat, body))
+        },
+        .Enum { variants, .. } => for x in variants {
+            let (pats, body) = p.forget_parts(x.fields)?
+            let pat = std.meta.push_pat(
+                mut p.b,
+                .Variant { ty: p.s.target, variant: x.name.clone(), fields: move pats },
+            )
+            arms.push(golem.derive.arm(mut p.b, pat, body))
+        },
+        _ => fail golem.derive.refuse("", "golem.Schema can be derived for structs and enums"),
+    }
+    let v = std.meta.param(mut p.b, 0)
+    let whole = std.meta.push_expr(mut p.b, .Move { value: v })
+    golem.derive.choose(mut p.b, whole, move arms)
+}
+
+// ---- the deriver
+
+fn plan_schema(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let b = std.meta.builder(s)
+    let i32_ty = golem.derive.scalar(mut b, .I32)
+    let u32_ty = golem.derive.scalar(mut b, .U32)
+    let u64_ty = golem.derive.scalar(mut b, .U64)
+    let items_ty = golem.derive.named(mut b, std.meta.declared_use(s, "std.Vec")?, [i32_ty])
+
+    let p = SchemaPlan {
+        b,
+        s: s.clone(),
+        name: golem_name(std.meta.def_attrs(s, s.target), info.name)?,
+        i32_ty,
+        u32_ty,
+        u64_ty,
+        items_ty,
+        args: info.type_args.clone(),
+    }
+
+    let type_id = p.type_id(info)?
+    let describe = p.describe(info)?
+    let encode = p.encode(info)?
+    let decode = p.decode(info)?
+    let forget = p.forget(info)?
+
+    std.meta.emit(p.b, [
+        std.meta.ImplFn { name: "type_id", overflow: .Default, body: type_id },
+        std.meta.ImplFn { name: "describe", overflow: .Default, body: describe },
+        std.meta.ImplFn { name: "encode", overflow: .Default, body: encode },
+        std.meta.ImplFn { name: "decode", overflow: .Default, body: decode },
+        std.meta.ImplFn { name: "forget", overflow: .Default, body: forget },
+    ])
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_schema(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        plan_schema(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}

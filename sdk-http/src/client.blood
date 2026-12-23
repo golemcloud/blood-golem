@@ -1,0 +1,333 @@
+/// `http.Client` on Golem. Provide it next to `golem.Machine`:
+///
+/// ```
+/// provide { golem.Machine, golem.http.Live(golem.http.Config {}), Shop.Live, App } { .. }
+/// ```
+///
+/// Agents and libraries then use `http.Client.get(url)?` and the rest of
+/// Blood's client, together with its layers for retries, redirects and cookies.
+///
+/// `http.Client` has no `golem.Io`, so it stops the whole agent while it waits.
+/// `golem.HttpRequest` lets other invocations run in the meantime.
+namespace golem.http;
+
+/// What the client may do. Golem's permissions apply in any case.
+pub struct Config {
+    /// Allows `http://` as well as `https://`.
+    pub allow_http: bool = false,
+}
+
+pub layer golem.http.Live(config: Config): http.Client needs { golem.Api } {
+    /// Marks the bodies that belong to this layer.
+    let cap: http.BodyMintCap = http.next_client_issuer()
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        open_answer(config, cap, req)?
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let .Some(parts) = http.BodyHandle.parts(cap, handle) else { fail foreign_body() }
+        read_answer(box_of(parts), max_bytes)?
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let .Some(parts) = http.BodyHandle.unpack(cap, move handle) else { fail foreign_body() }
+        Answer.close(std.hot.box_into_inner<Answer>(box_of(parts)))
+    }
+
+    fn execute_all(
+        reqs: [http.ClientRequest],
+        max_in_flight: u64,
+    ) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        answer_all(config, reqs, max_in_flight)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Answers that are being read
+// ---------------------------------------------------------------------------
+
+/// An answer whose body somebody is reading. The handle of the body holds the
+/// address of the box that it is in.
+linear struct Answer {
+    raw: golem.HttpResponse,
+    /// The time for the request as a whole.
+    timer: Option<golem.Timer>,
+    /// What arrived but did not fit into the last part.
+    rest: Vec<u8>,
+    ended: bool,
+    method: http.Method,
+    url: str,
+}
+
+fn Answer.close(move a: Answer) needs { golem.Api } {
+    let Answer { raw, timer, .. } = move a
+    golem.HttpResponse.close(move raw)
+    close_timer(move timer)
+}
+
+fn close_timer(move timer: Option<golem.Timer>) needs { golem.Api } {
+    match move timer { .Some(t) => golem.Timer.close(move t), .None => () }
+}
+
+/// A box has a 64-bit address, and the handle of a body has room for two halves.
+fn box_of(parts: (u32, u32)) -> u64 { (parts.1.to_u64() << 32) | parts.0.to_u64() }
+
+fn foreign_body() -> http.ClientError {
+    http.invalid_body_handle_error(.Get, "", "the body belongs to another http.Client")
+}
+
+// ---------------------------------------------------------------------------
+// Requests and errors
+// ---------------------------------------------------------------------------
+
+fn failed(req: http.ClientRequest, move kind: http.RequestError) -> http.ClientError {
+    .Request { method: req.method, url: req.url.clone(), kind }
+}
+
+/// `waiting_for` is the phase that a timeout belongs to.
+fn problem(e: golem.HttpError, waiting_for: http.TimeoutPhase) -> http.RequestError {
+    match e {
+        .BadUrl(url) => .InvalidUrl { detail: url.clone() },
+        // Only the connection has a limit of its own. The others depend on what
+        // the caller is waiting for.
+        .TimedOut(phase) => .Timeout { phase: if phase is .Connection { .Connect } else { waiting_for } },
+        .NoConnection(why) => .Connect { detail: why.clone() },
+        .Untrusted(why) => .Tls { kind: .Handshake, detail: why.clone() },
+        .BadRequest(why) | .Failed(why) => .Transport { detail: why.clone() },
+        .Denied => .Transport { detail: "the agent may not talk to this server" },
+        .BadResponse(why) => match waiting_for {
+            .Idle => .BodyRead { detail: why.clone() },
+            _ => .Transport { detail: why.clone() },
+        },
+    }
+}
+
+/// Zero means that there is no limit.
+fn limit(ms: u64) -> Option<std.time.Duration> {
+    // About 290 years are the longest time that a duration can hold.
+    let most = 9223372036854u64
+    if ms == 0 { .None } else { .Some(std.time.Duration { ns: (if ms > most { most } else { ms }).to_i64() * 1000000 }) }
+}
+
+/// The same request for Golem.
+pub fn golem_request(req: http.ClientRequest) -> golem.HttpRequest {
+    let out = golem.HttpRequest.new(http.method_name(req.method), req.url)
+    for h in req.headers.entries() { out.raw_headers.push((h.name.clone(), h.value.clone())) }
+
+    if req.body.default_content_type() is .Some(kind) && !req.headers.contains("content-type") {
+        out.headers.push(("Content-Type", kind.clone()))
+    }
+    out.body = match req.body {
+        .Empty => [],
+        .Bytes { data } => data.clone(),
+        .Text { data } | .Json { data } => std.bytes.of_str(data),
+    }
+    out.limits = golem.HttpLimits {
+        connect: limit(req.timeout.connect_ms),
+        answer: limit(req.timeout.headers_ms),
+        part: limit(req.timeout.idle_ms),
+    }
+    out
+}
+
+pub fn blood_headers(list: Vec<(str, Vec<u8>)>) -> http.ClientHeaders fails { http.InvalidHeader } {
+    let out = http.ClientHeaders.new()
+    for (name, value) in list { out.append_bytes(name, value)? }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// One request
+// ---------------------------------------------------------------------------
+
+/// A request that is on its way.
+linear struct Sent { call: golem.HttpCall, timer: Option<golem.Timer> }
+
+fn Sent.close(move s: Sent) needs { golem.Api } {
+    let Sent { call, timer } = move s
+    golem.HttpCall.close(move call)
+    close_timer(move timer)
+}
+
+fn send(config: Config, req: http.ClientRequest) -> Sent needs { golem.Api } fails { http.ClientError } {
+    if !config.allow_http {
+        let (scheme, _, _) = golem.http_target(req.url) catch { e => fail failed(req, problem(e, .Connect)) }
+        if scheme == "http" { fail failed(req, .Insecure) }
+    }
+    let call = golem_request(req).start() catch { e => fail failed(req, problem(e, .Connect)) }
+    let timer: Option<golem.Timer> = match limit(req.timeout.total_ms) {
+        .Some(t) => .Some(golem.Timer.after(t)),
+        .None => .None,
+    }
+    Sent { call: move call, timer: move timer }
+}
+
+/// Waits for `op`, and returns false when the time of the request runs out.
+fn in_time(
+    mut io: golem.Io,
+    op: view golem.Op,
+    timer: Option<golem.Timer>,
+) -> bool needs { golem.Api } fails { golem.Cancelled } {
+    match timer { .Some(t) => io.any([op, t.op()])? == 0, .None => { io.wait(op)?; true } }
+}
+
+/// Waits for the head of the answer.
+fn head_in_time(
+    mut io: golem.Io,
+    mut s: Sent,
+) -> golem.HttpResponse needs { golem.Api } fails { http.RequestError } {
+    let ready = in_time(mut io, s.call.op(), s.timer) catch { _ => fail http.RequestError.Cancelled }
+    if !ready { fail http.RequestError.Timeout { phase: .Total } }
+
+    s.call.wait(mut io) catch {
+        golem.Cancelled {} => fail http.RequestError.Cancelled,
+        e => fail problem(e, .Header),
+    }
+}
+
+/// Waits for the head of the answer and puts the rest of it into a box.
+fn accept(
+    move sent: Sent,
+    req: http.ClientRequest,
+) -> (u64, u16, http.ClientHeaders) needs { golem.Api } fails { http.ClientError } {
+    let raw: golem.HttpResponse = {
+        errdefer Sent.close(move sent)
+        golem.blocking { mut io => head_in_time(mut io, mut sent)? } catch { e => fail failed(req, e.clone()) }
+    }
+    let Sent { call, timer } = move sent
+    golem.HttpCall.close(move call)
+
+    let status = raw.status
+    let headers = blood_headers(raw.raw_headers) catch { e => {
+        golem.HttpResponse.close(move raw)
+        close_timer(move timer)
+        fail failed(req, .InvalidHeader { err: e.clone() })
+    } }
+    let answer = Answer {
+        raw: move raw,
+        timer: move timer,
+        rest: [],
+        ended: false,
+        method: req.method,
+        url: req.url.clone(),
+    }
+    (keep(move answer), status, headers)
+}
+
+fn open_answer(
+    config: Config,
+    cap: http.BodyMintCap,
+    req: http.ClientRequest,
+) -> http.OpenedResponse needs { golem.Api } fails { http.ClientError } {
+    let (at, status, headers) = accept(send(config, req)?, req)?
+    let body = http.BodyHandle.mint(cap, (at & 0xFFFFFFFF).to_u32(), (at >> 32).to_u32())
+    http.OpenedResponse.new(status, move headers, move body)
+}
+
+fn keep(move a: Answer) -> u64 {
+    match std.hot.try_box_new<Answer>(move a) { .Ok(at) => at, .Err(a) => { golem.trap(); keep(move a) } }
+}
+
+/// Waits for the next part of the body, or returns nothing at its end.
+fn part_in_time(
+    mut io: golem.Io,
+    mut a: Answer,
+) -> Option<Vec<u8>> needs { golem.Api } fails { http.RequestError } {
+    let ready = in_time(mut io, a.raw.op(), a.timer) catch { _ => fail http.RequestError.Cancelled }
+    if !ready { fail http.RequestError.Timeout { phase: .Total } }
+
+    a.raw.next(mut io) catch {
+        golem.Cancelled {} => fail http.RequestError.Cancelled,
+        e => fail problem(e, .Idle),
+    }
+}
+
+fn read_answer(at: u64, max_bytes: u64) -> http.ClientBodyChunk needs { golem.Api } fails { http.ClientError } {
+    let a = std.hot.box_take<Answer>(at)
+    defer std.hot.box_put(at, move a)
+    if max_bytes == 0 { return http.ClientBodyChunk { data: [], done: a.ended && a.rest.is_empty() } }
+
+    if a.rest.is_empty() && !a.ended {
+        let next = golem.blocking { mut io => part_in_time(mut io, mut a)? } catch {
+            kind => fail http.ClientError.Request { method: a.method, url: a.url.clone(), kind: kind.clone() }
+        }
+        match next { .Some(part) => { a.rest = part.clone() }, .None => { a.ended = true } }
+    }
+
+    if a.rest.len() <= max_bytes {
+        return http.ClientBodyChunk { data: std.mem.replace(mut a.rest, []), done: a.ended }
+    }
+    let data = a.rest[..max_bytes].to_vec()
+    a.rest = a.rest[max_bytes..].to_vec()
+    http.ClientBodyChunk { data, done: false }
+}
+
+// ---------------------------------------------------------------------------
+// Many requests
+// ---------------------------------------------------------------------------
+
+/// One request of a batch. Those that are `Running` overlap.
+enum Slot { Running(Sent), Failed(http.ClientError), Done }
+
+/// Sends up to `max_in_flight` requests at a time, and reads the answers in
+/// the order of the requests.
+fn answer_all(
+    config: Config,
+    reqs: [http.ClientRequest],
+    max_in_flight: u64,
+) -> Vec<Result<http.ClientResponse, http.ClientError>> needs { golem.Api } {
+    let window = if max_in_flight == 0 { http.CLIENT_DEFAULT_BATCH_MAX_IN_FLIGHT } else { max_in_flight }
+    let slots = Vec.new_linear<Slot>()
+    let out: Vec<Result<http.ClientResponse, http.ClientError>> = []
+    // The bytes of all answers so far, which are limited as well.
+    let kept = 0u64
+
+    for i in 0..reqs.len() {
+        while slots.len() < reqs.len() && slots.len() - i < window {
+            let slot: Slot = match move try_send(config, reqs[slots.len()]) {
+                .Ok(sent) => .Running(move sent),
+                .Err(e) => .Failed(move e),
+            }
+            slots.push_linear(move slot)
+        }
+
+        let result: Result<http.ClientResponse, http.ClientError> = match move std.mem.replace(mut slots[i], .Done) {
+            .Running(sent) => try read_all(move sent, reqs[i], kept),
+            .Failed(e) => .Err(move e),
+            .Done => .Err(failed(reqs[i], .Cancelled)),
+        }
+        if result is .Ok(answer) { kept = kept + answer.body.len() }
+        out.push(move result)
+    }
+
+    // Every slot is done by now.
+    Vec.drain_with(move slots) { move s => match move s {
+        .Running(sent) => Sent.close(move sent),
+        .Failed(_) | .Done => (),
+    } }
+    out
+}
+
+fn try_send(config: Config, req: http.ClientRequest) -> Result<Sent, http.ClientError> needs { golem.Api } {
+    try send(config, req)
+}
+
+/// `kept` counts the bytes of the other answers of the batch.
+fn read_all(
+    move sent: Sent,
+    req: http.ClientRequest,
+    kept: u64,
+) -> http.ClientResponse needs { golem.Api } fails { http.ClientError } {
+    let (at, status, headers) = accept(move sent, req)?
+    defer Answer.close(std.hot.box_into_inner<Answer>(at))
+
+    let body: Vec<u8> = []
+    loop {
+        let budget = http.client_batch_budget(req, body.len(), kept)
+        let part = read_answer(at, http.client_batch_next_read(budget))?
+        http.client_batch_append(req, status, headers, kept, mut body, part.data)?
+        if part.done { break }
+    }
+    http.ClientResponse { status, headers, body, method: req.method, url: req.url.clone() }
+}

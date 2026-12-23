@@ -1,0 +1,480 @@
+/// Limits on values: the options of `@golem.Schema(..)` and the rules of refined
+/// types, translated to what Golem checks before a value reaches an agent.
+///
+/// ```
+/// pub type Percent = u8 where self <= 100
+///
+/// @derive(golem.Schema)
+/// pub struct Offer {
+///     @golem.Schema(unit: "%") pub discount: Percent,
+///     @golem.Schema(regex: "^[A-Z]{3}$") pub currency: str,
+/// }
+/// ```
+///
+/// The limits hold for answers, too, and there a mistake is expensive: when a method
+/// returns a value outside of its limits, Golem 1.6 fails the invocation, and the agent
+/// takes no more calls until somebody reverts it. Check a value that may not fit before
+/// you return it, and `fail` with a failure that the method declares.
+///
+/// A field or parameter can have a refined type as it is. To use one anywhere
+/// else, as in `Vec<Percent>` or as a result, it needs a schema of its own, which
+/// Blood cannot derive for a refined type:
+///
+/// ```
+/// impl golem.Schema for Percent {
+///     fn type_id() -> str { "shop.Percent" }
+///
+///     fn describe(mut g: golem.TypeGraph) -> i32 {
+///         golem.describe_with<u8>(mut g, "self <= 100", golem.SchemaOptions { unit: "%" })
+///     }
+///
+///     fn encode(v: Percent, mut t: golem.core.types.SchemaValueTree) -> i32 {
+///         golem.Schema.encode<u8>(v, mut t)
+///     }
+///
+///     fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Percent fails { golem.BadValue } {
+///         let n = golem.Schema.decode<u8>(t, at)?
+///         if n <= 100 { Percent(n) } else { fail golem.expected("a percentage") }
+///     }
+///
+///     fn forget(move v: Percent) {}
+/// }
+/// ```
+namespace golem;
+
+/// Settings of `@golem.Schema(..)` on a type, field or variant. Lists are
+/// written with commas: `languages: "en, de"`.
+@derive(Eq)
+pub struct SchemaOptions {
+    /// The name in Golem, when it differs from the Blood name.
+    pub name: str = "",
+
+    // For people and tools that read the schema.
+
+    /// Other names, with commas between them.
+    pub aliases: str = "",
+    /// Example values in JSON, one on each line.
+    pub examples: str = "",
+    /// What to use instead, when this is deprecated.
+    pub deprecated: str = "",
+    /// What the type is for, in a word that a tool understands.
+    pub role: str = "",
+
+    // For numbers and `golem.Quantity`.
+
+    /// The unit of a number, or the unit that quantities are compared in.
+    pub unit: str = "",
+    /// The units that a quantity may have. Without them, only `unit`.
+    pub units: str = "",
+    /// The smallest quantity, such as `"0.5 kg"`. For numbers, use a refined type.
+    pub min: str = "",
+    /// The largest quantity.
+    pub max: str = "",
+
+    // For `str`, `golem.Text` and `golem.Binary`. Golem has these limits only for
+    // its richer text type, so a `str` with one of them is `{"text": ".."}` in JSON.
+
+    /// The fewest characters, or bytes of a `golem.Binary`.
+    pub min_length: u32 = 0,
+    /// The most characters, or bytes of a `golem.Binary`. 0 means no limit.
+    pub max_length: u32 = 0,
+    /// What a text has to match. Write `^` and `$` to match all of it. For a
+    /// union, what a text of this case matches.
+    pub regex: str = "",
+    /// Languages of a text, such as `"en, de"`.
+    pub languages: str = "",
+    /// Media types of a binary or a file, such as `"image/png, image/jpeg"`.
+    pub mime_types: str = "",
+
+    // For `golem.Path` and `std.url.Url`.
+
+    /// `input`, `output` or `inout`: whether the file is read or written.
+    pub direction: str = "",
+    /// `file`, `directory` or `any`.
+    pub kind: str = "",
+    /// File name extensions, such as `"csv, tsv"`.
+    pub extensions: str = "",
+    /// Schemes of a URL, such as `"https"`.
+    pub schemes: str = "",
+    /// Hosts of a URL.
+    pub hosts: str = "",
+
+    // For lists.
+
+    /// The exact number of items.
+    pub length: u32 = 0,
+
+    // For enums that travel without the name of their case.
+
+    /// On an enum: Golem recognizes the case by the value itself. Each case
+    /// then needs one of the rules below, or `regex`.
+    pub union: bool = false,
+    /// The case is a text that starts with this.
+    pub prefix: str = "",
+    /// The case is a text that ends with this.
+    pub suffix: str = "",
+    /// The case is a text that contains this.
+    pub contains: str = "",
+    /// The case is a record that has this field.
+    pub field: str = "",
+    /// The text that `field` has to hold.
+    pub equals: str = "",
+    /// The case is a record that does not have this field.
+    pub without: str = "",
+}
+
+pub fn SchemaOptions.new() -> SchemaOptions { SchemaOptions {} }
+
+/// The parts of `text` between commas.
+pub fn listed(text: str) -> Vec<str> {
+    [part.trim() for part in text.split(",") if !part.trim().is_empty()]
+}
+
+/// A list where "empty" means "anything goes".
+fn some_listed(text: str) -> Option<Vec<str>> {
+    let items = listed(text)
+    if items.is_empty() { .None } else { .Some(items) }
+}
+
+fn some_text(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+fn some_length(n: u32) -> Option<u32> { if n == 0 { .None } else { .Some(n) } }
+
+/// The documentation of a type, field or case.
+pub fn metadata_with(doc: str, o: SchemaOptions) -> golem.core.types.MetadataEnvelope {
+    let m = metadata(doc)
+    m.aliases = listed(o.aliases)
+    m.examples = [line.trim() for line in o.examples.split("\n") if !line.trim().is_empty()]
+    m.deprecated = some_text(o.deprecated)
+    m.role = if o.role.is_empty() { .None } else { .Some(.Other(o.role.clone())) }
+    m
+}
+
+// ---- the rules of refined types
+
+/// How the numbers of a type are written down, and the range that they have.
+enum NumberKind { Signed { least: i64, most: i64 }, Unsigned { most: u64 }, Float { single: bool } }
+
+/// Reads a number of a rule: `100`, `100u8`, `1_000`, `0xff` or `0.5`.
+fn rule_number(text: str, kind: NumberKind) -> Option<golem.core.types.NumericBound> {
+    let digits = std.text.join(text.trim().split("_"), "")
+    let hex = digits.starts_with("0x")
+
+    for suffix in ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64"] {
+        // `0xf32` is a number and not an `0x` of type `f32`.
+        let in_hex = hex && suffix.starts_with("f")
+        if digits.ends_with(suffix) && !in_hex {
+            digits = digits[0..digits.len() - suffix.len()].clone()
+            break
+        }
+    }
+
+    match kind {
+        .Unsigned { .. } => {
+            let n = if hex {
+                std.num.parse_u64_radix(digits[2..], 16) catch { _ => return .None }
+            } else {
+                std.num.parse_u64(digits) catch { _ => return .None }
+            }
+            .Some(.Unsigned(n))
+        },
+        .Signed { .. } => {
+            let n = if hex {
+                std.num.parse_i64_radix(digits[2..], 16) catch { _ => return .None }
+            } else {
+                std.num.parse_i64(digits) catch { _ => return .None }
+            }
+            .Some(.Signed(n))
+        },
+        .Float { single } => {
+            let x = std.num.parse_f64(digits) catch { _ => return .None }
+            // Golem takes only bounds that the type can hold exactly.
+            let exact = !single || x.to_f32().to_f64() == x
+            if x.is_finite() && exact { .Some(.FloatBits(x.to_bits())) } else { .None }
+        },
+    }
+}
+
+/// Whether `a` is less than `b`. Both are of the same kind.
+fn bound_less(a: golem.core.types.NumericBound, b: golem.core.types.NumericBound) -> bool {
+    match a {
+        .Signed(x) => if b is .Signed(y) { x < y } else { false },
+        .Unsigned(x) => if b is .Unsigned(y) { x < y } else { false },
+        .FloatBits(x) => if b is .FloatBits(y) { f64.from_bits(x) < f64.from_bits(y) } else { false },
+    }
+}
+
+/// The next whole number above `b`. Golem has only inclusive limits, so a limit
+/// on fractions stays where it is; the agent still checks the exact rule.
+fn above(b: golem.core.types.NumericBound) -> Option<golem.core.types.NumericBound> {
+    match b {
+        .Signed(x) => if x == 9223372036854775807 { .None } else { .Some(.Signed(x + 1)) },
+        .Unsigned(x) => if x == 18446744073709551615 { .None } else { .Some(.Unsigned(x + 1)) },
+        .FloatBits(x) => .Some(.FloatBits(x)),
+    }
+}
+
+/// The next whole number below `b`.
+fn below(b: golem.core.types.NumericBound) -> Option<golem.core.types.NumericBound> {
+    match b {
+        .Signed(x) => if x == -9223372036854775807 - 1 { .None } else { .Some(.Signed(x - 1)) },
+        .Unsigned(x) => if x == 0 { .None } else { .Some(.Unsigned(x - 1)) },
+        .FloatBits(x) => .Some(.FloatBits(x)),
+    }
+}
+
+/// Golem refuses limits that the type cannot reach. They limit nothing.
+fn in_range(b: golem.core.types.NumericBound, kind: NumberKind) -> bool {
+    match kind {
+        .Signed { least, most } => if b is .Signed(x) { x >= least && x <= most } else { false },
+        .Unsigned { most } => if b is .Unsigned(x) { x <= most } else { false },
+        .Float { .. } => true,
+    }
+}
+
+/// The limits in a rule such as `1 <= self && self <= 100`. Parts that Golem has
+/// no words for, such as `self != 0`, are left out: a limit that is found holds
+/// for every value of the type, but there can be values that only the agent
+/// refuses.
+fn rule_limits(
+    rule: str,
+    kind: NumberKind,
+) -> (Option<golem.core.types.NumericBound>, Option<golem.core.types.NumericBound>) {
+    let least: Option<golem.core.types.NumericBound> = .None
+    let most: Option<golem.core.types.NumericBound> = .None
+
+    // With an `or`, a `not`, a call or an `if {..}`, a part alone says nothing.
+    if rule.contains("||") || rule.contains("(") || rule.contains("{") { return (least, most) }
+
+    for part in rule.split("&&") {
+        for op in ["<=", ">=", "==", "<", ">"] {
+            let sides = part.split(op)
+            if sides.len() != 2 { continue }
+
+            // Turn `100 >= self` around to `self <= 100`.
+            let turned = sides[1].trim() == "self"
+            if !turned && sides[0].trim() != "self" { break }
+            let Option.Some(n) = rule_number(if turned { sides[0] } else { sides[1] }, kind) else { break }
+
+            let up = op.starts_with(">") != turned
+            let low: Option<golem.core.types.NumericBound> = if op == "==" { .Some(n.clone()) }
+                else if !up { .None }
+                else if op.ends_with("=") { .Some(n.clone()) }
+                else { above(n) }
+            let high: Option<golem.core.types.NumericBound> = if op == "==" { .Some(n.clone()) }
+                else if up { .None }
+                else if op.ends_with("=") { .Some(n.clone()) }
+                else { below(n) }
+
+            // The tighter one of several limits counts.
+            if low is .Some(x) && in_range(x, kind) {
+                let tighter = match least { .Some(old) => bound_less(old, x), .None => true }
+                if tighter { least = .Some(x.clone()) }
+            }
+            if high is .Some(x) && in_range(x, kind) {
+                let tighter = match most { .Some(old) => bound_less(x, old), .None => true }
+                if tighter { most = .Some(x.clone()) }
+            }
+            break
+        }
+    }
+
+    // A rule that nothing can keep is no description of a type.
+    if least is .Some(a) && most is .Some(b) && bound_less(b, a) { return (.None, .None) }
+    (least, most)
+}
+
+/// The limits of a number, together with the ones it has already: a refined type
+/// can be the base of another one. Golem wants no limits at all rather than
+/// empty ones.
+fn number_limits(
+    old: Option<golem.core.types.NumericRestrictions>,
+    rule: str,
+    o: SchemaOptions,
+    kind: NumberKind,
+) -> Option<golem.core.types.NumericRestrictions> {
+    let (min, max) = rule_limits(rule, kind)
+    let unit = some_text(o.unit)
+
+    if old is .Some(r) {
+        if r.min is .Some(x) { if min.is_none() || (min is .Some(y) && bound_less(y, x)) { min = .Some(x.clone()) } }
+        if r.max is .Some(x) { if max.is_none() || (max is .Some(y) && bound_less(x, y)) { max = .Some(x.clone()) } }
+        if unit.is_none() { unit = r.unit.clone() }
+    }
+    // Two rules that exclude each other describe nothing.
+    if min is .Some(a) && max is .Some(b) && bound_less(b, a) { min = .None; max = .None }
+
+    if min.is_none() && max.is_none() && unit.is_none() { return .None }
+    .Some(golem.core.types.NumericRestrictions { min, max, unit })
+}
+
+// ---- types with limits
+
+fn text_limits(o: SchemaOptions) -> golem.core.types.TextRestrictions {
+    golem.core.types.TextRestrictions {
+        languages: some_listed(o.languages),
+        min_length: some_length(o.min_length),
+        max_length: some_length(o.max_length),
+        regex: some_text(o.regex),
+    }
+}
+
+fn binary_limits(o: SchemaOptions) -> golem.core.types.BinaryRestrictions {
+    golem.core.types.BinaryRestrictions {
+        mime_types: some_listed(o.mime_types),
+        min_bytes: some_length(o.min_length),
+        max_bytes: some_length(o.max_length),
+    }
+}
+
+/// A limit of a quantity. The deriver has checked its form.
+fn quantity_limit(text: str) -> Option<golem.core.types.QuantityValue> {
+    if text.is_empty() { return .None }
+    let q = Quantity.parse(text) catch { _ => return .None }
+    .Some(golem.core.types.QuantityValue { mantissa: q.mantissa, scale: q.scale, unit: q.unit.clone() })
+}
+
+/// The type at `at` with limits.
+fn limited(
+    body: golem.core.types.SchemaTypeBody,
+    rule: str,
+    o: SchemaOptions,
+) -> golem.core.types.SchemaTypeBody {
+    match body {
+        .U8Type(r) => .U8Type(number_limits(r, rule, o, .Unsigned { most: 255 })),
+        .U16Type(r) => .U16Type(number_limits(r, rule, o, .Unsigned { most: 65535 })),
+        .U32Type(r) => .U32Type(number_limits(r, rule, o, .Unsigned { most: 4294967295 })),
+        .U64Type(r) => .U64Type(number_limits(r, rule, o, .Unsigned { most: 18446744073709551615 })),
+        .S8Type(r) => .S8Type(number_limits(r, rule, o, .Signed { least: -128, most: 127 })),
+        .S16Type(r) => .S16Type(number_limits(r, rule, o, .Signed { least: -32768, most: 32767 })),
+        .S32Type(r) => .S32Type(number_limits(r, rule, o, .Signed { least: -2147483648, most: 2147483647 })),
+        .S64Type(r) => .S64Type(
+            number_limits(
+                r,
+                rule,
+                o,
+                .Signed { least: -9223372036854775807 - 1, most: 9223372036854775807 },
+            ),
+        ),
+        .F32Type(r) => .F32Type(number_limits(r, rule, o, .Float { single: true })),
+        .F64Type(r) => .F64Type(number_limits(r, rule, o, .Float { single: false })),
+
+        // Golem has limits only for its richer text type.
+        .StringType => if has_text_limits(o) { .TextType(text_limits(o)) } else { .StringType },
+        .TextType(_) => .TextType(text_limits(o)),
+        .BinaryType(_) => .BinaryType(binary_limits(o)),
+
+        .PathType(_) => .PathType(
+            golem.core.types.PathSpec {
+                direction: match o.direction { "output" => .Output, "inout" => .InOut, _ => .Input },
+                kind: match o.kind { "file" => .File, "directory" => .Directory, _ => .Any },
+                allowed_mime_types: some_listed(o.mime_types),
+                allowed_extensions: some_listed(o.extensions),
+            },
+        ),
+        .UrlType(_) => .UrlType(
+            golem.core.types.UrlRestrictions {
+                allowed_schemes: some_listed(o.schemes),
+                allowed_hosts: some_listed(o.hosts),
+            },
+        ),
+        .QuantityType(_) => .QuantityType(
+            golem.core.types.QuantitySpec {
+                base_unit: o.unit.clone(),
+                allowed_suffixes: listed(o.units),
+                min: quantity_limit(o.min),
+                max: quantity_limit(o.max),
+            },
+        ),
+        .ListType(of) => if o.length > 0 {
+            .FixedListType(golem.core.types.FixedListSpec { element: of, length: o.length })
+        } else {
+            .ListType(of)
+        },
+        other => other.clone(),
+    }
+}
+
+/// Whether an option limits the type, and does not only describe it.
+fn has_limits(o: SchemaOptions) -> bool {
+    for text in [o.unit.clone(), o.units.clone(), o.min.clone(), o.max.clone(), o.mime_types.clone(),
+                 o.direction.clone(), o.kind.clone(), o.extensions.clone(), o.schemes.clone(), o.hosts.clone()] {
+        if !text.is_empty() { return true }
+    }
+    has_text_limits(o) || o.length > 0
+}
+
+fn has_text_limits(o: SchemaOptions) -> bool {
+    o.min_length > 0 || o.max_length > 0 || !o.regex.is_empty() || !o.languages.is_empty()
+}
+
+/// Describes `T` with the rule of a refined type, or an empty one, and options.
+/// The limits of an `Option<T>` are those of its value.
+pub fn describe_with<T: Schema + ?Discard>(mut g: TypeGraph, rule: str, o: SchemaOptions) -> i32 {
+    let at = Schema.describe<T>(mut g)
+    if !rule.is_empty() || has_limits(o) { limit(mut g, at, rule, o) }
+    at
+}
+
+fn limit(mut g: TypeGraph, at: i32, rule: str, o: SchemaOptions) {
+    let i = at.to_u64()
+    match g.nodes[i].body.clone() {
+        .OptionType(of) => limit(mut g, of, rule, o),
+
+        // A text or a link to one: the limits are for the text.
+        .VariantType(cases) if g.nodes[i].metadata.role.is_some() => {
+            if cases[0].payload is .Some(of) { limit(mut g, of, rule, o) }
+        },
+        body => g.nodes[i].body = limited(body, rule, o),
+    }
+}
+
+// ---- values of types with limits
+
+/// Turns the string or list that was added last into the richer form that a
+/// type with limits has.
+fn enrich_last(mut t: golem.core.types.SchemaValueTree) {
+    let last = t.value_nodes.pop_linear() catch { _ => return }
+
+    let _ = match move last {
+        .StringValue(text) => put(
+            mut t,
+            .TextValue(golem.core.types.TextValuePayload { text, language: .None }),
+        ),
+        .ListValue(items) => put(mut t, .FixedListValue(items)),
+
+        // The value of an option was added right before it.
+        .OptionValue(of) => {
+            if of.is_some() { enrich_last(mut t) }
+            put(mut t, .OptionValue(of))
+        },
+        other => put(mut t, move other),
+    }
+}
+
+/// Encodes a `str` with limits, or a list of a fixed length.
+pub fn encode_rich<T: Schema + ?Discard>(v: T, mut t: golem.core.types.SchemaValueTree) -> i32 {
+    let at = Schema.encode(v, mut t)
+    enrich_last(mut t)
+    at
+}
+
+/// Decodes a list of exactly `n` items, or an option of one.
+pub fn decode_exactly<T: Schema + ?Discard>(
+    t: golem.core.types.SchemaValueTree,
+    at: i32,
+    n: u64,
+) -> T fails { BadValue } {
+    check_length(t, at, n)?
+    Schema.decode<T>(t, at)?
+}
+
+/// Refuses a list that does not have `n` items.
+fn check_length(t: golem.core.types.SchemaValueTree, at: i32, n: u64) fails { BadValue } {
+    match node(t, at)? {
+        .OptionValue(o) => if o is .Some(of) { check_length(t, of, n)? },
+        .FixedListValue(items) | .ListValue(items) => if items.len() != n {
+            fail expected("a list of ${n}, found ${items.len()}")
+        },
+        _ => fail expected("a list of ${n}"),
+    }
+}

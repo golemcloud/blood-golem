@@ -1,0 +1,7 @@
+namespace features.main;
+
+test "Golem takes this component" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Everything } { assert golem.problems() == [] }
+    }
+}

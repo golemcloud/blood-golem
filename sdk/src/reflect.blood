@@ -1,0 +1,311 @@
+/// Agents that the code does not know when it is compiled: which types there are,
+/// what their methods take, and calls with JSON.
+///
+/// ```
+/// let kind = golem.agent_type("Counter") else { .. }
+/// let add = kind.method("add") else { .. }
+///
+/// let counter = kind.open(std.json.Value.parse("{\"name\": \"main\"}")?, golem.NewOptions.new())?
+/// defer golem.Remote.close(move counter)
+/// let total = add.fetch(counter, mut cx.io, std.json.Value.parse("{\"by\": 5}")?)?
+/// ```
+///
+/// To hand methods to a language model as its tools, `MethodType.params` and
+/// `golem.json_schema_of` describe their input.
+///
+/// When the methods are known, but the agent is in another language or another
+/// project, there is a typed way: write a service with the same methods, derive
+/// `golem.Agent` with the name of the agent, and use only its `Client`.
+namespace golem;
+
+/// An agent type as it is deployed now.
+pub struct AgentType { priv found: golem.agent.common.RegisteredAgentType }
+
+/// A method of an agent type.
+pub struct MethodType {
+    pub name: str,
+    pub doc: str,
+    /// A hint for models that pick methods.
+    pub prompt: Option<str>,
+    /// An object with the parameters that a caller passes.
+    pub params: golem.core.types.SchemaGraph,
+    /// `.None` for a method that returns nothing. A method that can fail returns
+    /// `{"ok": ..}` or `{"err": ..}`.
+    pub result: Option<golem.core.types.SchemaGraph>,
+    pub read_only: bool,
+}
+
+// ---- finding types
+
+/// All agent types of the environment.
+pub fn agent_types() -> Vec<AgentType> needs { golem.Api } {
+    [AgentType { found: t.clone() } for t in golem.agent.host.get_all_agent_types()]
+}
+
+pub fn agent_type(name: str) -> Option<AgentType> needs { golem.Api } {
+    match golem.agent.host.get_agent_type(name) { .Some(t) => .Some(AgentType { found: t.clone() }), .None => .None }
+}
+
+/// The type of an agent such as `Counter("main")`.
+pub fn agent_type_of(agent: str) -> Option<AgentType> needs { golem.Api } {
+    match golem.agent.host.get_agent_type_by_agent_id(agent) {
+        .Some(t) => .Some(AgentType { found: t.clone() }),
+        .None => .None,
+    }
+}
+
+/// For descriptions from another source.
+pub fn AgentType.from_raw(found: golem.agent.common.RegisteredAgentType) -> AgentType {
+    AgentType { found: found.clone() }
+}
+
+/// Everything that Golem knows about the type, such as its endpoints and settings.
+pub fn AgentType.raw(t: AgentType) -> view golem.agent.common.RegisteredAgentType { t.found }
+
+pub fn AgentType.name(t: AgentType) -> str { t.found.agent_type.type_name.clone() }
+pub fn AgentType.doc(t: AgentType) -> str { t.found.agent_type.description.clone() }
+
+/// Whether every call gets a fresh agent.
+pub fn AgentType.is_ephemeral(t: AgentType) -> bool { t.found.agent_type.mode is .Ephemeral }
+
+/// The component that implements it.
+pub fn AgentType.component(t: AgentType) -> golem.core.types.ComponentId { t.found.implemented_by.clone() }
+
+/// The parameters of `new`, as an object.
+pub fn AgentType.new_params(t: AgentType) -> golem.core.types.SchemaGraph {
+    params_graph(t.found.agent_type.schema, t.found.agent_type.constructor.input_schema)
+}
+
+pub fn AgentType.method_names(t: AgentType) -> Vec<str> { [m.name.clone() for m in t.found.agent_type.methods] }
+
+pub fn AgentType.methods(t: AgentType) -> Vec<MethodType> {
+    [method_type(t.found.agent_type.schema, m) for m in t.found.agent_type.methods]
+}
+
+pub fn AgentType.method(t: AgentType, name: str) -> Option<MethodType> {
+    for m in t.found.agent_type.methods { if m.name == name { return .Some(method_type(t.found.agent_type.schema, m)) } }
+    .None
+}
+
+fn method_type(g: golem.core.types.SchemaGraph, m: golem.agent.common.AgentMethod) -> MethodType {
+    MethodType {
+        name: m.name.clone(),
+        doc: m.description.clone(),
+        prompt: m.prompt_hint.clone(),
+        params: params_graph(g, m.input_schema),
+        result: match m.output_schema { .Unit => .None, .Single(at) => .Some(graph_at(g, at)) },
+        read_only: m.read_only.is_some(),
+    }
+}
+
+/// The same types, seen from another one.
+fn graph_at(g: golem.core.types.SchemaGraph, root: i32) -> golem.core.types.SchemaGraph {
+    golem.core.types.SchemaGraph { type_nodes: g.type_nodes.clone(), defs: g.defs.clone(), root }
+}
+
+/// A record of the parameters. Golem itself fills in the others.
+fn params_graph(
+    g: golem.core.types.SchemaGraph,
+    input: golem.agent.common.InputSchema,
+) -> golem.core.types.SchemaGraph {
+    let .Parameters(all) = input
+    let fields = [
+        golem.core.types.NamedFieldType {
+            name: p.name.clone(),
+            body: p.schema,
+            metadata: p.metadata.clone(),
+        } for p in all if p.source is .UserSupplied
+    ]
+
+    let out = graph_at(g, g.type_nodes.len().to_i32())
+    out.type_nodes.push(golem.core.types.SchemaTypeNode { body: .RecordType(move fields), metadata: metadata("") })
+    out
+}
+
+// ---- which agent
+
+/// Opens an agent. `params` is an object with the parameters of `new`.
+pub fn AgentType.open(
+    t: AgentType,
+    params: std.json.Value,
+    move options: NewOptions,
+) -> Remote needs { golem.Api } fails { BadValue, RemoteError } {
+    let args = {
+        errdefer NewOptions.close(move options)
+        json_to_tree(t.new_params(), params)?
+    }
+    Remote.open_tree(t.found.agent_type.type_name, move args, move options)?
+}
+
+/// Adds a setting for `open`, like `NewOptions.set`, but with a value in JSON.
+pub fn AgentType.set(
+    t: AgentType,
+    move options: NewOptions,
+    setting: str,
+    value: std.json.Value,
+) -> NewOptions needs { golem.Api } fails { BadValue } {
+    let typed = {
+        errdefer NewOptions.close(move options)
+        t.setting_value(setting, value)?
+    }
+    options.set_typed(setting, move typed)
+}
+
+fn AgentType.setting_value(
+    t: AgentType,
+    setting: str,
+    value: std.json.Value,
+) -> golem.core.types.TypedSchemaValue fails { BadValue } {
+    for c in t.found.agent_type.config {
+        if std.text.join(c.path, ".") != setting { continue }
+        if c.source is .Secret { fail BadValue { reason: "`${setting}` is a secret, which only Golem can set" } }
+
+        let graph = graph_at(t.found.agent_type.schema, c.value_type)
+        let value = json_to_tree(graph, value) catch { e => fail within(".${setting}", e) }
+        return golem.core.types.TypedSchemaValue { graph, value: move value }
+    }
+    fail BadValue { reason: "`${t.name()}` has no setting `${setting}`" }
+}
+
+/// The id of an agent, such as `Counter("main")`, whether or not it exists.
+pub fn AgentType.agent_id(
+    t: AgentType,
+    params: std.json.Value,
+    phantom: Option<std.Uuid>,
+) -> str needs { golem.Api } fails { BadValue } {
+    let args = json_to_tree(t.new_params(), params)?
+    let id: Option<golem.core.types.Uuid> = match phantom { .Some(u) => .Some(to_uuid(u)), .None => .None }
+    match golem.agent.host.make_agent_id(t.found.agent_type.type_name, move args, id) {
+        .Ok(id) => id.clone(),
+        .Err(e) => { let why = agent_error(move e); fail BadValue { reason: why } },
+    }
+}
+
+/// The parts of an agent's id.
+pub struct AgentIdParts {
+    /// The name of its type.
+    pub agent: str,
+    /// The parameters of `new`, as an object. This is `.Null` when they have no
+    /// JSON form.
+    pub params: std.json.Value,
+    pub phantom: Option<std.Uuid>,
+}
+
+/// Takes an id such as `Counter("main")` apart.
+pub fn parse_agent_id(id: str) -> AgentIdParts needs { golem.Api } fails { BadValue } {
+    match golem.agent.host.parse_agent_id(id) {
+        .Ok(parts) => {
+            let (agent, params, phantom) = move parts
+            defer golem.core.types.TypedSchemaValue.close(move params)
+            AgentIdParts {
+                agent,
+                params: tree_to_json(params.graph, params.value) catch { _ => .Null },
+                phantom: match phantom { .Some(u) => .Some(from_uuid(u)), .None => .None },
+            }
+        },
+        .Err(e) => { let why = agent_error(move e); fail BadValue { reason: why } },
+    }
+}
+
+fn agent_error_text(e: golem.agent.common.AgentError) -> str {
+    match e {
+        .InvalidInput(s) | .InvalidMethod(s) | .InvalidType(s) | .InvalidAgentId(s) => s.clone(),
+        .CustomError(v) => show_value(v.graph, v.value),
+    }
+}
+
+fn agent_error(move e: golem.agent.common.AgentError) -> str needs { golem.Api } {
+    let out = agent_error_text(e)
+    golem.agent.common.AgentError.close(move e)
+    out
+}
+
+// ---- calls
+
+/// Prepares a call. `params` is an object with the parameters. What comes back
+/// from `start` has to be waited for with `MethodType.wait`.
+pub fn MethodType.call(
+    m: MethodType,
+    agent: Remote,
+    params: std.json.Value,
+) -> Invocation<std.json.Value> fails { BadValue } {
+    Invocation.of_tree<std.json.Value>(agent, m.name, json_to_tree(m.params, params)?)
+}
+
+/// Waits for the result, which can be taken once. A method that returns nothing
+/// gives `null`.
+pub fn MethodType.wait(
+    m: MethodType,
+    mut call: Pending<std.json.Value>,
+    mut io: golem.Io,
+) -> std.json.Value needs { golem.Api } fails { Cancelled, RemoteError } {
+    match move call.wait_tree(mut io)? {
+        .Some(tree) => {
+            defer golem.core.types.SchemaValueTree.close(move tree)
+            let .Some(g) = m.result else { fail RemoteError.Unexpected("a result, but `${m.name}` returns nothing") }
+            tree_to_json(g, tree) catch { BadValue { reason } => fail RemoteError.Unexpected(reason.clone()) }
+        },
+        .None => {
+            if m.result.is_some() { fail RemoteError.Unexpected("`${m.name}` came back without its result") }
+            .Null
+        },
+    }
+}
+
+/// What in this type has no JSON form, such as `a stream`.
+fn json_obstacle(g: golem.core.types.SchemaGraph) -> Option<str> {
+    for at in parts_of(g) {
+        match g.type_nodes[at.to_u64()].body {
+            .StreamType(_) => return .Some("a stream"),
+            .FutureType(_) => return .Some("a future"),
+            .SecretType(_) => return .Some("a secret"),
+            .QuotaTokenType(_) => return .Some("a quota"),
+            .PermissionCardType(_) => return .Some("a permission card"),
+            _ => (),
+        }
+    }
+    .None
+}
+
+/// The places of all types that the root of `g` is made of, and of the root.
+fn parts_of(g: golem.core.types.SchemaGraph) -> Vec<i32> {
+    let left = [g.root].to_vec()
+    let seen: Vec<i32> = []
+    loop {
+        let at = left.pop() catch { _ => return seen }
+        if at < 0 || at.to_u64() >= g.type_nodes.len() || seen.contains(at) { continue }
+        seen.push(at)
+
+        match g.type_nodes[at.to_u64()].body {
+            .RefType(d) => if d >= 0 && d.to_u64() < g.defs.len() { left.push(g.defs[d.to_u64()].body) },
+            .RecordType(fields) => for f in fields { left.push(f.body) },
+            .VariantType(cases) => for c in cases { if c.payload is .Some(x) { left.push(x) } },
+            .UnionType(of) => for b in of.branches { left.push(b.body) },
+            .TupleType(of) => for x in of { left.push(x) },
+            .ListType(x) | .OptionType(x) => left.push(x),
+            .FixedListType(of) => left.push(of.element),
+            .MapType(of) => { left.push(of.key); left.push(of.value) },
+            .ResultType(of) => {
+                if of.ok is .Some(x) { left.push(x) }
+                if of.err is .Some(x) { left.push(x) }
+            },
+            _ => (),
+        }
+    }
+}
+
+/// A call from start to result. A method whose result has no JSON form is not
+/// called at all.
+pub fn MethodType.fetch(
+    m: MethodType,
+    agent: Remote,
+    mut io: golem.Io,
+    params: std.json.Value,
+) -> std.json.Value needs { golem.Api } fails { Cancelled, BadValue, RemoteError } {
+    if m.result is .Some(g) && json_obstacle(g) is .Some(what) {
+        fail BadValue { reason: "`${m.name}` returns ${what}, which has no JSON form" }
+    }
+    let call = m.call(agent, params)?.start()
+    defer Pending.close<std.json.Value>(move call)
+    m.wait(mut call, mut io)?
+}

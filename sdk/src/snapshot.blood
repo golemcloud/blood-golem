@@ -1,0 +1,146 @@
+/// The envelope around a saved state: who created the agent, and the state.
+namespace golem;
+
+/// A state that brings its own snapshot format.
+/// Use it with `@golem.Agent(custom_snapshot: true)`.
+pub trait Snapshot {
+    fn save(state: Self) -> Vec<u8>
+    fn load(bytes: [u8]) -> Self fails { golem.BadValue }
+}
+
+pub struct OpenedSnapshot { pub json: bool, pub principal: golem.agent.common.Principal, pub state: Vec<u8> }
+
+@derive(std.Json)
+struct SavedPrincipal {
+    tag: str,
+    sub: str = "", issuer: str = "", claims: str = "",
+    email: Option<str> = .None,
+    name: Option<str> = .None,
+    email_verified: Option<bool> = .None,
+    given_name: Option<str> = .None,
+    family_name: Option<str> = .None, picture: Option<str> = .None, preferred_username: Option<str> = .None,
+    /// A component or account id and an agent id.
+    high: str = "", low: str = "", agent: str = "",
+}
+
+fn save_principal(p: golem.agent.common.Principal) -> SavedPrincipal {
+    match p {
+        .Anonymous => SavedPrincipal { tag: "anonymous" },
+        .GolemUser(u) => SavedPrincipal {
+            tag: "golem-user",
+            high: "${u.account_id.uuid.high_bits}",
+            low: "${u.account_id.uuid.low_bits}",
+        },
+        .Agent(a) => SavedPrincipal {
+            tag: "agent",
+            high: "${a.agent_id.component_id.uuid.high_bits}",
+            low: "${a.agent_id.component_id.uuid.low_bits}",
+            agent: a.agent_id.agent_id.clone(),
+        },
+        .Oidc(o) => SavedPrincipal {
+            tag: "oidc",
+            sub: o.sub.clone(),
+            issuer: o.issuer.clone(),
+            claims: o.claims.clone(),
+            email: o.email.clone(),
+            name: o.name.clone(),
+            email_verified: o.email_verified,
+            given_name: o.given_name.clone(),
+            family_name: o.family_name.clone(),
+            picture: o.picture.clone(),
+            preferred_username: o.preferred_username.clone(),
+        },
+    }
+}
+
+fn load_principal(p: SavedPrincipal) -> golem.agent.common.Principal fails { BadValue } {
+    let uuid = golem.core.types.Uuid { high_bits: 0, low_bits: 0 }
+    if p.tag == "agent" || p.tag == "golem-user" {
+        uuid.high_bits = std.num.parse_u64(p.high) catch { _ => fail expected("a principal's id") }
+        uuid.low_bits = std.num.parse_u64(p.low) catch { _ => fail expected("a principal's id") }
+    }
+    match p.tag {
+        "anonymous" => .Anonymous,
+        "golem-user" => .GolemUser(
+            golem.agent.common.GolemUserPrincipal { account_id: golem.core.types.AccountId { uuid } },
+        ),
+        "agent" => .Agent(
+            golem.agent.common.AgentPrincipal {
+                agent_id: golem.core.types.AgentId {
+                    component_id: golem.core.types.ComponentId { uuid },
+                    agent_id: p.agent.clone(),
+                }
+            },
+        ),
+        "oidc" => .Oidc(golem.agent.common.OidcPrincipal {
+            sub: p.sub.clone(),
+            issuer: p.issuer.clone(),
+            claims: p.claims.clone(),
+            email: p.email.clone(),
+            name: p.name.clone(),
+            email_verified: p.email_verified,
+            given_name: p.given_name.clone(),
+            family_name: p.family_name.clone(),
+            picture: p.picture.clone(),
+            preferred_username: p.preferred_username.clone(),
+        }),
+        _ => fail expected("a known principal"),
+    }
+}
+
+/// JSON states stay readable: `{"version":1,"principal":..,"state":..}`. Other
+/// states follow a version byte and the length and JSON of the principal.
+pub fn wrap_snapshot(
+    json: bool,
+    principal: golem.agent.common.Principal,
+    state: [u8],
+) -> golem.api.host.Snapshot {
+    let who = std.json.encode(save_principal(principal))
+    let out = std.bytes.Bytes.new()
+    if json {
+        out.push_str("{\"version\":1,\"principal\":${who},\"state\":")
+        out.push_bytes(state)
+        out.push_str("}")
+        return golem.api.host.Snapshot {
+            payload: std.bytes.Bytes.into_vec(move out),
+            mime_type: "application/json",
+        }
+    }
+    out.push_byte(2)
+    out.push_u32_be(who.len().to_u32())
+    out.push_str(who)
+    out.push_bytes(state)
+    golem.api.host.Snapshot {
+        payload: std.bytes.Bytes.into_vec(move out),
+        mime_type: "application/octet-stream",
+    }
+}
+
+fn open_json(bytes: [u8]) -> OpenedSnapshot fails { std.json.Bad, BadValue } {
+    let c = std.json.Cursor.new(bytes)
+    // Reading a field stops there, so a document that was cut off later would go unnoticed.
+    let whole = std.json.Cursor.new(bytes)
+    whole.skip_value()?
+    if !whole.at_end() { fail expected("nothing after the snapshot") }
+    if c.field("version")?.as_u64()? != 1 { fail expected("a snapshot of version 1") }
+    let who = c.field("principal")?.decode<SavedPrincipal>()?
+    OpenedSnapshot { json: true, principal: load_principal(who)?, state: c.field("state")?.raw()?.to_vec() }
+}
+
+pub fn unwrap_snapshot(s: golem.api.host.Snapshot) -> OpenedSnapshot fails { BadValue } {
+    if s.mime_type == "application/json" {
+        return open_json(s.payload) catch {
+            std.json.Bad { .. } => fail expected("a JSON snapshot with version, principal and state"),
+            BadValue { reason } => fail BadValue { reason },
+        }
+    }
+    let b = s.payload
+    if b.len() < 5 || b[0] != 2 { fail expected("a snapshot of version 2") }
+    let n = b[1].to_u64() * 16777216 + b[2].to_u64() * 65536 + b[3].to_u64() * 256 + b[4].to_u64()
+    if n > b.len() - 5 { fail expected("a complete snapshot") }
+    let who = std.text.from_utf8_slice(b.view_of()[5..5 + n]) catch { _ =>
+        fail expected("a principal in UTF-8")
+    }
+    let saved = std.json.decode<SavedPrincipal>(who) catch { _ => fail expected("a principal") }
+    OpenedSnapshot { json: false, principal: load_principal(saved)?, state: b.view_of()[5 + n..].to_vec() }
+}

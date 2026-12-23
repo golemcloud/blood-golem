@@ -1,0 +1,116 @@
+/// Logs of agents: reading and searching them, and going back in time.
+namespace features;
+
+/// Counts, and is the agent that a `Historian` works on.
+@derive(golem.Agent)
+pub service Tally {
+    fn new(name: str) -> u64
+
+    /// Counts up by one, and mentions it in the log.
+    fn count(mut state: u64) -> u64
+    fn total(state: u64) -> u64
+}
+
+pub layer Tally.Live: Tally needs { golem.Api, std.Log } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn count(mut state: u64) -> u64 {
+        state = state + 1
+        std.Log.info("counted ${state}")
+        state
+    }
+
+    fn total(state: u64) -> u64 { state }
+}
+
+/// Looks into the past of a tally.
+@derive(golem.Agent)
+pub service Historian {
+    fn new(name: str) -> str
+
+    /// The calls that a tally answered, with the numbers of their log entries.
+    fn calls(state: str, tally: str) -> Vec<(u64, str)> fails { Broken }
+
+    /// The log messages that match a search, at most `limit`.
+    fn search(state: str, tally: str, text: str, limit: u64) -> Vec<(u64, str)> fails { Broken }
+
+    /// Takes back the last `n` calls.
+    fn undo(state: str, tally: str, n: u64) fails { Broken }
+
+    /// Goes back to a log entry.
+    fn return_to(state: str, tally: str, entry: u64) fails { Broken }
+
+    /// Makes a second tally that remembers everything up to a log entry.
+    fn split(state: str, tally: str, other: str, entry: u64) fails { Broken }
+
+    /// The entries of the historian's own log so far.
+    fn own_entries(state: str) -> u64 fails { Broken }
+}
+
+fn log_broken(e: golem.LogError) -> Broken { Broken { why: std.text.show(e) } }
+
+fn operation_broken(e: golem.api.host.AgentOperationError) -> Broken {
+    match e {
+        .PermissionDenied => Broken { why: "not allowed" },
+        .BackendError(why) => Broken { why: why.clone() },
+    }
+}
+
+fn tally_id(name: str) -> golem.core.types.AgentId needs { golem.Api } fails { Broken } {
+    match golem.agent_id("blood:features", "Tally(${std.json.encode(name)})") {
+        .Some(id) => id.clone(),
+        .None => fail Broken { why: "no such component" },
+    }
+}
+
+pub layer Historian.Live: Historian needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn calls(state: str, tally: str) -> Vec<(u64, str)> fails { Broken } {
+        let id = tally_id(tally)?
+        let found: Vec<(u64, str)> = []
+        golem.read_log(id, 1) { index, entry =>
+            if entry is .AgentInvocationFinished(done) && done.method_name is .Some(name) {
+                found.push((index, name.clone()))
+            }
+            true
+        } catch { e => fail log_broken(e) }
+        found
+    }
+
+    fn search(state: str, tally: str, text: str, limit: u64) -> Vec<(u64, str)> fails { Broken } {
+        let id = tally_id(tally)?
+        let found: Vec<(u64, str)> = []
+        golem.search_log(id, text) { index, entry =>
+            if entry is .Log(line) { found.push((index, line.message.clone())) }
+            found.len() < limit
+        } catch { e => fail log_broken(e) }
+        found
+    }
+
+    fn undo(state: str, tally: str, n: u64) fails { Broken } {
+        let id = tally_id(tally)?
+        golem.revert_last(id, n) catch { e => fail operation_broken(e) }
+    }
+
+    fn return_to(state: str, tally: str, entry: u64) fails { Broken } {
+        let id = tally_id(tally)?
+        golem.revert_to(id, entry) catch { e => fail operation_broken(e) }
+    }
+
+    fn split(state: str, tally: str, other: str, entry: u64) fails { Broken } {
+        let (from, to) = (tally_id(tally)?, tally_id(other)?)
+        golem.fork_agent(from, to, entry) catch { e => fail operation_broken(e) }
+    }
+
+    fn own_entries(state: str) -> u64 fails { Broken } {
+        let me = golem.self_id() catch { e => fail operation_broken(e) }
+        let last = 0u64
+        // Reading adds entries to this log, so there is always one more.
+        golem.read_log(me, 1) { index, entry =>
+            last = index
+            index < 1000 && !(entry is .AgentInvocationStarted(_))
+        } catch { e => fail log_broken(e) }
+        last
+    }
+}

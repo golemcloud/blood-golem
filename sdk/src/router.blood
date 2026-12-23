@@ -1,0 +1,194 @@
+/// Requests and responses of an HTTP router, just as they travel.
+///
+/// The methods of an agent get parameters that Golem took out of a request. A
+/// router gets the request itself, and answers with a response of its own:
+///
+/// ```
+/// @derive(golem.Router)
+/// @golem.Router(mount: "/web", files: "/=/site/index.html, /assets/*=/site/assets")
+/// pub service Site {
+///     fn new() -> ()
+///
+///     fn handle(mut cx: golem.Cx<()>, move request: golem.WebRequest) -> golem.WebResponse
+///         fails { golem.Cancelled }
+///
+///     /// An OpenAPI 3.1.0 document in JSON. Its paths start at the mount.
+///     fn openapi(state: ()) -> str
+/// }
+/// ```
+///
+/// Every request gets a fresh router, which has no parameters. It can call
+/// ordinary agents, but nobody can call it other than by HTTP.
+namespace golem;
+
+/// One header. A name can occur several times, and a value is not always UTF-8.
+@derive(golem.Schema, Eq, Show)
+pub struct WebHeader { pub name: str, pub value: Vec<u8> }
+
+/// A request as the client sent it. The body is there as soon as it arrives, so a
+/// router can answer before it has all of it.
+@derive(golem.Schema)
+pub linear struct WebRequest {
+    pub method: str,
+    /// `http` or `https`.
+    pub scheme: str,
+    /// The host, with a port if there is one.
+    pub authority: str,
+    /// The whole path with the mount, still with its `%` escapes.
+    pub path: str,
+    /// What follows the `?`. An empty query is not the same as none.
+    pub query: Option<str>,
+    pub headers: Vec<WebHeader>,
+    pub body: Stream<Vec<u8>>,
+}
+
+/// The answer of a router.
+///
+/// Golem answers with 502 instead when it cannot send this one: when the status is not
+/// between 200 and 599, a name or value cannot be in a header, or `content-length` is
+/// there twice. It takes care of `transfer-encoding` itself.
+@derive(golem.Schema)
+pub linear struct WebResponse {
+    pub status: u16,
+    pub headers: Vec<WebHeader>,
+    /// In parts of any size, but far below 3 MiB: Golem refuses larger items.
+    pub body: Stream<Vec<u8>>,
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+/// A request without its body, which can be kept and copied.
+@derive(Eq, Show)
+pub struct WebHead {
+    pub method: str,
+    pub scheme: str,
+    pub authority: str,
+    pub path: str,
+    pub query: Option<str>,
+    pub headers: Vec<WebHeader>,
+}
+
+/// Takes the body out of the request.
+pub fn WebRequest.split(move r: WebRequest) -> (WebHead, Stream<Vec<u8>>) {
+    let WebRequest { method, scheme, authority, path, query, headers, body } = move r
+    (WebHead { method, scheme, authority, path, query, headers }, move body)
+}
+
+/// The opposite of `split`. This is how a test makes a request.
+pub fn WebHead.with_body(h: WebHead, move body: Stream<Vec<u8>>) -> WebRequest {
+    WebRequest {
+        method: h.method.clone(),
+        scheme: h.scheme.clone(),
+        authority: h.authority.clone(),
+        path: h.path.clone(),
+        query: h.query.clone(),
+        headers: h.headers.clone(),
+        body: move body,
+    }
+}
+
+/// The first header with this name, in any case. Bytes that are no UTF-8 are
+/// replaced; `headers` has them all.
+pub fn WebHead.header(h: WebHead, name: str) -> Option<str> {
+    for x in h.headers {
+        if x.name.eq_ignore_ascii_case(name) { return .Some(std.text.from_utf8_lossy(x.value)) }
+    }
+    .None
+}
+
+/// A body that is longer than its reader wants.
+@derive(golem.Schema, Eq, Show)
+pub struct BodyTooLarge { pub limit: u64 }
+
+/// Reads a whole body of at most `limit` bytes.
+pub fn read_body(
+    move body: Stream<Vec<u8>>,
+    mut io: Io,
+    limit: u64,
+) -> Vec<u8> needs { golem.Api } fails { Cancelled, BadValue, BodyTooLarge } {
+    let input = Stream.open(move body, mut io)?
+    defer Reader.close(move input)
+
+    let out: Vec<u8> = []
+    while input.next(mut io)? is .Some(part) {
+        if out.len() + part.len() > limit { fail BodyTooLarge { limit } }
+        for b in part { out.push(b) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Responses
+// ---------------------------------------------------------------------------
+
+/// The header `name: value`.
+pub fn WebHeader.new(name: str, value: str) -> WebHeader {
+    WebHeader { name: std.text.lower(name), value: std.bytes.of_str(value) }
+}
+
+/// A response whose body is a stream that exists already, such as the body of the
+/// request or a result of another agent. `Answer.respond` is for a new stream.
+pub fn WebResponse.streaming(
+    status: u16,
+    headers: Vec<WebHeader>,
+    move body: Stream<Vec<u8>>,
+) -> WebResponse {
+    WebResponse { status, headers: headers.clone(), body: move body }
+}
+
+/// A response whose body is there already.
+pub fn WebResponse.new(
+    mut io: Io,
+    status: u16,
+    headers: Vec<WebHeader>,
+    move body: Vec<u8>,
+) -> WebResponse needs { golem.Api } fails { Cancelled } {
+    WebResponse { status, headers: headers.clone(), body: Stream.of(mut io, body_parts(body))? }
+}
+
+/// The size that Golem uses for the bodies of requests.
+const BODY_PART: u64 = 65536
+
+/// Cuts a body into parts that Golem takes as items of a stream.
+fn body_parts(body: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at = 0u64
+    while at < body.len() {
+        let end = std.num.min(at + BODY_PART, body.len())
+        out.push(body[at..end].to_vec())
+        at = end
+    }
+    out
+}
+
+/// A plain text.
+pub fn WebResponse.text(mut io: Io, status: u16, text: str) -> WebResponse needs { golem.Api } fails { Cancelled } {
+    let headers = [WebHeader.new("content-type", "text/plain; charset=utf-8")].to_vec()
+    WebResponse.new(mut io, status, headers, std.bytes.of_str(text))?
+}
+
+/// A value as JSON.
+pub fn WebResponse.json<T: std.Json>(
+    mut io: Io,
+    status: u16,
+    value: T,
+) -> WebResponse needs { golem.Api } fails { Cancelled } {
+    let headers = [WebHeader.new("content-type", "application/json")].to_vec()
+    WebResponse.new(mut io, status, headers, std.bytes.of_str(std.json.encode(value)))?
+}
+
+/// Sends the status and headers now, and returns the writer of the body. For a
+/// router that takes `mut answer: golem.Answer<golem.WebResponse>`. Write large bodies
+/// in parts, such as 64 KiB.
+pub fn Answer.respond(
+    mut a: Answer<WebResponse>,
+    mut io: Io,
+    status: u16,
+    headers: Vec<WebHeader>,
+) -> StreamWriter<Vec<u8>> needs { golem.Api } fails { Cancelled } {
+    let (writer, body) = golem.stream<Vec<u8>>(mut io)?
+    a.send(WebResponse { status, headers: headers.clone(), body: move body })
+    writer
+}

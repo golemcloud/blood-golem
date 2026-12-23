@@ -1,0 +1,186 @@
+/// Properties of retry policies. A policy is a tree in a list of nodes, so each
+/// test writes down what it builds and then reads the nodes back as text.
+namespace golem.tests;
+
+fn value_text(v: golem.api.retry.PredicateValue) -> str {
+    match v { .Text(s) => "'${s}'", .Integer(n) => "${n}", .Boolean(b) => "${b}" }
+}
+
+fn when_text(nodes: Vec<golem.api.retry.PredicateNode>, at: i32, mut seen: u64) -> str {
+    if at < 0 || at.to_u64() >= nodes.len() { return "missing" }
+    seen = seen + 1
+    match nodes[at.to_u64()] {
+        .PropEq(c) => "${c.property_name}=${value_text(c.value)}",
+        .PropNeq(c) => "${c.property_name}!=${value_text(c.value)}",
+        .PropGt(c) => "${c.property_name}>${value_text(c.value)}",
+        .PropGte(c) => "${c.property_name}>=${value_text(c.value)}",
+        .PropLt(c) => "${c.property_name}<${value_text(c.value)}",
+        .PropLte(c) => "${c.property_name}<=${value_text(c.value)}",
+        .PropExists(n) => "${n}?",
+        .PropIn(c) => "${c.property_name} in ${std.text.join([value_text(v) for v in c.values], ",")}",
+        .PropMatches(p) => "${p.property_name}~${p.pattern}",
+        .PropStartsWith(p) => "${p.property_name}^${p.pattern}",
+        .PropContains(p) => "${p.property_name}*${p.pattern}",
+        .PredAnd(x) => {
+            let a = when_text(nodes, x.0, mut seen)
+            let b = when_text(nodes, x.1, mut seen)
+            "(${a} and ${b})"
+        },
+        .PredOr(x) => {
+            let a = when_text(nodes, x.0, mut seen)
+            let b = when_text(nodes, x.1, mut seen)
+            "(${a} or ${b})"
+        },
+        .PredNot(x) => "not ${when_text(nodes, x, mut seen)}",
+        .PredTrue => "always",
+        .PredFalse => "never",
+    }
+}
+
+fn policy_text(nodes: Vec<golem.api.retry.PolicyNode>, at: i32, mut seen: u64) -> str {
+    if at < 0 || at.to_u64() >= nodes.len() { return "missing" }
+    seen = seen + 1
+    match nodes[at.to_u64()] {
+        .Periodic(d) => "every ${d}",
+        .Exponential(c) => "exp ${c.base_delay} ${c.factor}",
+        .Fibonacci(c) => "fib ${c.first} ${c.second}",
+        .Immediate => "now",
+        .Never => "never",
+        .CountBox(c) => "max ${c.max_retries} (${policy_text(nodes, c.inner, mut seen)})",
+        .TimeBox(c) => "within ${c.limit} (${policy_text(nodes, c.inner, mut seen)})",
+        .ClampDelay(c) => "clamp ${c.min_delay} ${c.max_delay} (${policy_text(nodes, c.inner, mut seen)})",
+        .AddDelay(c) => "add ${c.delay} (${policy_text(nodes, c.inner, mut seen)})",
+        .Jitter(c) => "jitter ${c.factor} (${policy_text(nodes, c.inner, mut seen)})",
+        .FilteredOn(c) => {
+            let inside = 0u64
+            "only ${when_text(c.predicate.nodes, 0, mut inside)} (${policy_text(nodes, c.inner, mut seen)})"
+        },
+        .AndThen(x) => {
+            let a = policy_text(nodes, x.0, mut seen)
+            let b = policy_text(nodes, x.1, mut seen)
+            "(${a} then ${b})"
+        },
+        .PolicyUnion(x) => {
+            let a = policy_text(nodes, x.0, mut seen)
+            let b = policy_text(nodes, x.1, mut seen)
+            "(${a} either ${b})"
+        },
+        .PolicyIntersect(x) => {
+            let a = policy_text(nodes, x.0, mut seen)
+            let b = policy_text(nodes, x.1, mut seen)
+            "(${a} both ${b})"
+        },
+    }
+}
+
+/// A condition from a few random steps, and how it should read.
+fn any_when(mut t: std.Tape) -> (golem.When, str) {
+    let made: Vec<(golem.When, str)> = [(golem.When.always(), "always")]
+    for _ in 0..t.pick(7) {
+        let last = made[made.len() - 1].clone()
+        let n = t.int_span(-9, 9)
+        let first = made[t.pick(made.len())].clone()
+        made.push(match t.pick(14) {
+            0 => (golem.When.is("a", .Integer(n)), "a=${n}"),
+            1 => (golem.When.is_not("b", .Text("x")), "b!='x'"),
+            2 => (golem.When.above("c", .Integer(n)), "c>${n}"),
+            3 => (golem.When.at_least("c", .Integer(n)), "c>=${n}"),
+            4 => (golem.When.below("c", .Integer(n)), "c<${n}"),
+            5 => (golem.When.at_most("c", .Integer(n)), "c<=${n}"),
+            6 => (
+                golem.When.one_of(
+                    "d",
+                    [golem.api.retry.PredicateValue.Integer(n), golem.api.retry.PredicateValue.Boolean(true)],
+                ),
+                "d in ${n},true",
+            ),
+            7 => (golem.When.known("e"), "e?"),
+            8 => (golem.When.matches("f", "*z"), "f~*z"),
+            9 => (golem.When.starts_with("f", "y"), "f^y"),
+            10 => (golem.When.contains("f", "w"), "f*w"),
+            11 => (first.0.and(last.0), "(${first.1} and ${last.1})"),
+            12 => (first.0.or(last.0), "(${first.1} or ${last.1})"),
+            _ => (last.0.not(), "not ${last.1}"),
+        })
+    }
+    made[made.len() - 1].clone()
+}
+
+test "conditions read as they were built" {
+    verify.property(seed: 51, trials: 500) { mut t =>
+        let (when, text) = any_when(mut t)
+        let nodes = golem.Retry.never().only(when).policy().nodes
+        let .FilteredOn(c) = nodes[0] else { return false }
+        let seen = 0u64
+        when_text(c.predicate.nodes, 0, mut seen) == text && seen == c.predicate.nodes.len()
+    }
+}
+
+test "policies read as they were built, and negative times count as none" {
+    verify.property(seed: 52, trials: 800) { mut t =>
+        let made: Vec<(golem.Retry, str)> = [(golem.Retry.never(), "never")]
+        for _ in 0..t.pick(8) {
+            let last = made[made.len() - 1].clone()
+            let first = made[t.pick(made.len())].clone()
+            let x = t.int_span(-3, 90)
+            let y = t.int_span(-3, 90)
+            let p = if x < 0 { 0i64 } else { x }
+            let q = if y < 0 { 0i64 } else { y }
+            let a = std.time.Duration { ns: x }
+            let b = std.time.Duration { ns: y }
+            made.push(match t.pick(13) {
+                0 => (golem.Retry.immediate(), "now"),
+                1 => (golem.Retry.every(a), "every ${p}"),
+                2 => (golem.Retry.exponential(a, 1.5), "exp ${p} ${1.5f64}"),
+                3 => (golem.Retry.fibonacci(a, b), "fib ${p} ${q}"),
+                4 => (last.0.max(p.to_u32()), "max ${p} (${last.1})"),
+                5 => (last.0.within(a), "within ${p} (${last.1})"),
+                6 => (last.0.clamp(a, b), "clamp ${p} ${q} (${last.1})"),
+                7 => (last.0.add_delay(a), "add ${p} (${last.1})"),
+                8 => (last.0.jitter(0.5), "jitter ${0.5f64} (${last.1})"),
+                9 => { let (w, s) = any_when(mut t); (last.0.only(w), "only ${s} (${last.1})") },
+                10 => (first.0.then(last.0), "(${first.1} then ${last.1})"),
+                11 => (first.0.either(last.0), "(${first.1} either ${last.1})"),
+                _ => (first.0.both(last.0), "(${first.1} both ${last.1})"),
+            })
+        }
+        let (policy, text) = made[made.len() - 1].clone()
+        let nodes = policy.policy().nodes
+        let seen = 0u64
+        // Counting the nodes shows that none is left over.
+        policy_text(nodes, 0, mut seen) == text && seen == nodes.len()
+    }
+}
+
+test "a rule that Golem gives back is the one that was set, and can be refined" {
+    verify.property(seed: 53, trials: 500) { mut t =>
+        let (when, when_reads) = any_when(mut t)
+        let priority = t.pick(1000).to_u32()
+
+        let given = golem.api.retry.NamedRetryPolicy {
+            name: "r",
+            priority,
+            predicate: golem.api.retry.RetryPredicate {
+                nodes: match golem.Retry.never().only(when).policy().nodes[0] {
+                    .FilteredOn(c) => c.predicate.nodes.clone(),
+                    _ => [],
+                },
+            },
+            policy: golem.Retry.immediate().max(3).then(golem.Retry.never()).policy(),
+        }
+        let rule = golem.rule_of(given)
+
+        // Wrapping moves every node, so it shows that the trees are whole.
+        let policy = rule.policy.max(9).policy().nodes
+        let condition = match golem.Retry.never().only(rule.when.not()).policy().nodes[0] {
+            .FilteredOn(c) => c.predicate.nodes.clone(),
+            _ => [],
+        }
+        let (a, b) = (0u64, 0u64)
+
+        rule.name == "r"
+            && rule.priority == priority
+            && policy_text(policy, 0, mut a) == "max 9 ((max 3 (now) then never))"
+            && when_text(condition, 0, mut b) == "not ${when_reads}"
+    }
+}

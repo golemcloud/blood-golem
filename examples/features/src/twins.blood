@@ -1,0 +1,79 @@
+/// Phantoms: agents with the same parameters, which only their ids tell apart.
+namespace features;
+
+/// Counts, and knows which one it is.
+@derive(golem.Agent)
+pub service Twin {
+    fn new(name: str) -> u32
+
+    /// Counts this call. Returns the count, and the phantom id.
+    fn count(mut state: u32) -> (u32, Option<std.Uuid>) fails { Broken }
+
+    /// Asks two twins with the same name, one of them again by its id, and the one
+    /// that is no phantom. Returns what differs from the expected, or nothing.
+    fn check(mut cx: golem.Cx<u32>, name: str) -> Vec<str> fails { golem.Cancelled, golem.RemoteError, Broken }
+}
+
+/// The same for one call only. Every call gets a new one.
+@derive(golem.Agent)
+@golem.Agent(ephemeral: true)
+pub service Moment {
+    fn new(name: str) -> u32
+    fn count(mut state: u32) -> (u32, Option<std.Uuid>) fails { Broken }
+}
+
+fn my_phantom_id() -> Option<std.Uuid> needs { golem.Api } fails { Broken } {
+    golem.phantom_id() catch { _ => fail Broken { why: "no id" } }
+}
+
+layer Twin.Live: Twin needs { golem.Api } {
+    fn new(name: str) -> u32 { 0 }
+
+    fn count(mut state: u32) -> (u32, Option<std.Uuid>) fails { Broken } {
+        state = state + 1
+        (state, my_phantom_id()?)
+    }
+
+    fn check(mut cx: golem.Cx<u32>, name: str) -> Vec<str> fails { golem.Cancelled, golem.RemoteError, Broken } {
+        let wrong: Vec<str> = []
+
+        let (a, b) = (golem.new_uuid(), golem.new_uuid())
+        expect(mut wrong, "first", ask_twin(mut cx.io, name, .Some(a))? == (1, .Some(a)))
+        expect(mut wrong, "other", ask_twin(mut cx.io, name, .Some(b))? == (1, .Some(b)))
+        // The id leads back to the same agent, through a new client.
+        expect(mut wrong, "again", ask_twin(mut cx.io, name, .Some(a))? == (2, .Some(a)))
+        expect(mut wrong, "plain", ask_twin(mut cx.io, name, .None)? == (1, .None))
+
+        // One client, but another agent for each call.
+        let moment = Moment.Client.new(name)?
+        defer Moment.Client.close(move moment)
+        let one = moment.count(mut cx.io)?
+        let two = moment.count(mut cx.io)?
+        expect(mut wrong, "moment starts anew", one.0 == 1 && two.0 == 1)
+        expect(mut wrong, "moment is a phantom", one.1.is_some() && one.1 != two.1)
+        wrong
+    }
+}
+
+fn expect(mut wrong: Vec<str>, what: str, right: bool) { if !right { wrong.push(what.clone()) } }
+
+fn ask_twin(
+    mut io: golem.Io,
+    name: str,
+    id: Option<std.Uuid>,
+) -> (u32, Option<std.Uuid>) needs { golem.Api } fails { golem.Cancelled, golem.RemoteError, Broken } {
+    let options = golem.NewOptions.new()
+    let chosen = match id { .Some(u) => options.phantom(u), .None => move options }
+    let twin = Twin.Client.new_call(move chosen, name)?
+    defer Twin.Client.close(move twin)
+    twin.count(mut io)?
+}
+
+layer Moment.Live: Moment needs { golem.Api } {
+    fn new(name: str) -> u32 { 0 }
+
+    fn count(mut state: u32) -> (u32, Option<std.Uuid>) fails { Broken } {
+        state = state + 1
+        (state, my_phantom_id()?)
+    }
+}

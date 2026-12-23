@@ -1,0 +1,182 @@
+/// Talks to agents that it knows nothing about, with JSON that comes from
+/// outside.
+namespace features;
+
+@derive(golem.Agent)
+pub service Explorer {
+    fn new(name: str) -> str
+
+    /// The names of all agent types.
+    fn kinds(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled }
+
+    /// What a method takes and returns, as JSON Schemas in a text.
+    fn explain(mut cx: golem.Cx<str>, agent: str, method: str) -> (str, str) fails { golem.Cancelled, Broken }
+
+    /// Calls a method. The parameters of `new` and of the method are JSON objects.
+    fn call(mut cx: golem.Cx<str>, agent: str, new: str, method: str, params: str) -> str
+        fails { golem.Cancelled, Broken }
+
+    /// The same for an agent with this id.
+    fn call_id(mut cx: golem.Cx<str>, id: str, method: str, params: str) -> str
+        fails { golem.Cancelled, Broken }
+
+    /// Makes an id and takes it apart again.
+    fn ids(mut cx: golem.Cx<str>, agent: str, new: str) -> Vec<str> fails { golem.Cancelled, Broken }
+
+    /// Opens a laboratory with a setting that is JSON.
+    fn greet(mut cx: golem.Cx<str>, name: str, setting: str, value: str) -> str fails { golem.Cancelled, Broken }
+
+    /// Uses the typed client for an agent that is only known by its id.
+    fn sent(mut cx: golem.Cx<str>, streamer: str) -> u64 fails { golem.Cancelled, golem.RemoteError }
+
+    /// Reads and writes a value with this many levels, once with its type and once
+    /// only with the description of it.
+    fn deep(mut cx: golem.Cx<str>, levels: u32) -> str fails { golem.Cancelled, Broken }
+}
+
+/// A value of any depth.
+@derive(golem.Schema)
+pub struct Doll { pub inside: Vec<Doll> }
+
+fn broken(why: str) -> Broken { Broken { why: why.clone() } }
+
+fn kind_of(name: str) -> golem.AgentType needs { golem.Api } fails { Broken } {
+    match golem.agent_type(name) { .Some(t) => t, .None => fail broken("no agent is called `${name}`") }
+}
+
+fn method_of(t: golem.AgentType, name: str) -> golem.MethodType fails { Broken } {
+    match t.method(name) { .Some(m) => m, .None => fail broken("`${t.name()}` has no method `${name}`") }
+}
+
+fn json(text: str) -> std.json.Value fails { Broken } {
+    std.json.Value.parse(text) catch { _ => fail broken("`${text}` is no JSON") }
+}
+
+fn call_it(
+    mut io: golem.Io,
+    m: golem.MethodType,
+    agent: golem.Remote,
+    params: std.json.Value,
+) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
+    let out = m.fetch(agent, mut io, params) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        golem.BadValue { reason } => fail broken(reason),
+        e => fail broken(std.text.show(e)),
+    }
+    out.encode()
+}
+
+fn open_it(
+    t: golem.AgentType,
+    new: std.json.Value,
+    move options: golem.NewOptions,
+) -> golem.Remote needs { golem.Api } fails { Broken } {
+    t.open(new, move options) catch {
+        golem.BadValue { reason } => fail broken(reason),
+        e => fail broken(std.text.show(e)),
+    }
+}
+
+fn known(t: golem.AgentType, new: std.json.Value) -> str needs { golem.Api } fails { Broken } {
+    t.agent_id(new, .None) catch { golem.BadValue { reason } => fail broken(reason) }
+}
+
+fn parts_of(id: str) -> golem.AgentIdParts needs { golem.Api } fails { Broken } {
+    golem.parse_agent_id(id) catch { golem.BadValue { reason } => fail broken(reason) }
+}
+
+fn with_setting(
+    t: golem.AgentType,
+    setting: str,
+    value: std.json.Value,
+) -> golem.NewOptions needs { golem.Api } fails { Broken } {
+    t.set(golem.NewOptions.new(), setting, value) catch { golem.BadValue { reason } => fail broken(reason) }
+}
+
+fn bind_it(id: str) -> golem.Remote needs { golem.Api } fails { Broken } {
+    golem.Remote.bind("", id) catch { e => fail broken(std.text.show(e)) }
+}
+
+pub layer Explorer.Live: Explorer needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn kinds(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled } {
+        [t.name() for t in golem.agent_types()]
+    }
+
+    fn explain(
+        mut cx: golem.Cx<str>,
+        agent: str,
+        method: str,
+    ) -> (str, str) fails { golem.Cancelled, Broken } {
+        let m = method_of(kind_of(agent)?, method)?
+        let result = match m.result { .Some(g) => golem.json_schema_of(g).encode(), .None => "nothing" }
+        (golem.json_schema_of(m.params).encode(), result)
+    }
+
+    fn call(
+        mut cx: golem.Cx<str>,
+        agent: str,
+        new: str,
+        method: str,
+        params: str,
+    ) -> str fails { golem.Cancelled, Broken } {
+        let kind = kind_of(agent)?
+        let m = method_of(kind, method)?
+        let remote = open_it(kind, json(new)?, golem.NewOptions.new())?
+        defer golem.Remote.close(move remote)
+        call_it(mut cx.io, m, remote, json(params)?)?
+    }
+
+    fn call_id(
+        mut cx: golem.Cx<str>,
+        id: str,
+        method: str,
+        params: str,
+    ) -> str fails { golem.Cancelled, Broken } {
+        let .Some(kind) = golem.agent_type_of(id) else { fail broken("there is no agent `${id}`") }
+        let m = method_of(kind, method)?
+        let remote = bind_it(id)?
+        defer golem.Remote.close(move remote)
+        call_it(mut cx.io, m, remote, json(params)?)?
+    }
+
+    fn ids(mut cx: golem.Cx<str>, agent: str, new: str) -> Vec<str> fails { golem.Cancelled, Broken } {
+        let id = known(kind_of(agent)?, json(new)?)?
+        let parts = parts_of(id)?
+        [id.clone(), parts.agent.clone(), parts.params.encode()]
+    }
+
+    fn greet(
+        mut cx: golem.Cx<str>,
+        name: str,
+        setting: str,
+        value: str,
+    ) -> str fails { golem.Cancelled, Broken } {
+        let kind = kind_of("Laboratory")?
+        let new = json("{\"name\": ${std.json.encode(name)}}")?
+        let options = with_setting(kind, setting, json(value)?)?
+        let remote = open_it(kind, new, move options)?
+        defer golem.Remote.close(move remote)
+        call_it(mut cx.io, method_of(kind, "read")?, remote, json("{}")?)?
+    }
+
+    fn sent(mut cx: golem.Cx<str>, streamer: str) -> u64 fails { golem.Cancelled, golem.RemoteError } {
+        let to = Streamer.Client.bind(streamer)?
+        defer Streamer.Client.close(move to)
+        to.sent(mut cx.io)?
+    }
+
+    fn deep(mut cx: golem.Cx<str>, levels: u32) -> str fails { golem.Cancelled, Broken } {
+        let doll = Doll { inside: [] }
+        for _ in 1..levels { doll = Doll { inside: [doll] } }
+
+        let there = golem.to_json(doll) catch { golem.BadValue { reason } => fail broken(reason) }
+        let back = golem.from_json<Doll>(there) catch { golem.BadValue { reason } => fail broken(reason) }
+        let again = golem.to_json(back) catch { golem.BadValue { reason } => fail broken(reason) }
+
+        // Waiting makes the runtime look at the stack.
+        golem.sleep(mut cx.io, millis(1))?
+        "${levels} levels, ${if there == again { "the same" } else { "different" }}"
+    }
+}

@@ -1,0 +1,20 @@
+/// The model that the answers of the agent are compared with. It runs natively:
+/// `blood run checks.model.main -- files SEED STEPS`.
+namespace checks.model;
+
+fn number(i: u64) -> u64 needs { std.sys.Env } {
+    match std.sys.Env.arg(i) {
+        .Some(s) => std.text.parse_u64(s) catch { _ => 0 },
+        .None => 0,
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } {
+    let seed = number(1)
+    let steps = number(2).to_u32()
+    let lines = match std.sys.Env.arg(0) {
+        .Some("files") => provide { std.sys.SystemFs } { checks.try_files(seed, steps) },
+        _ => ["unknown check"].to_vec(),
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(std.json.encode(lines))) catch { _ => () }
+}

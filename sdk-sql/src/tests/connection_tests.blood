@@ -1,0 +1,74 @@
+/// What a layer remembers: its transactions, and the answers that are read in parts.
+namespace golem.sql.tests;
+
+test "an open answer blocks its own transaction only" {
+    let c = golem.sql.new_connection()
+    golem.sql.set_connection(c, 9)
+    let a = golem.sql.add_transaction(c, 10)
+    let b = golem.sql.add_transaction(c, 11)
+    let s = golem.sql.add_stream(c, .In(a), 20)
+    let free = golem.sql.add_stream(c, .Auto, 21)
+
+    assert golem.sql.scope_of(c, s) is .In(1) && a == 1 && golem.sql.scope_of(c, free) is .Auto
+
+    assert (try golem.sql.target_of(c, .In(a))) is .Err(.StreamOpen)
+    assert (try golem.sql.target_of(c, .In(b))).is_ok()
+    assert (try golem.sql.target_of(c, .Auto)).is_ok()
+
+    assert golem.sql.leave_stream(c, s) == .Some(20)
+    assert (try golem.sql.target_of(c, .In(a))).is_ok()
+    assert golem.sql.leave_stream(c, free) == .Some(21)
+    let (streams, transactions, connection) = golem.sql.take_all(c)
+    assert streams.is_empty() && transactions == [10, 11] && connection == .Some(9)
+}
+
+test "an answer can outlive its transaction and its layer" {
+    let c = golem.sql.new_connection()
+    let a = golem.sql.add_transaction(c, 10)
+    let first = golem.sql.add_stream(c, .In(a), 20)
+    let second = golem.sql.add_stream(c, .Auto, 21)
+
+    // A rollback releases the handle, so nobody else may.
+    assert golem.sql.take_streams(c, a) == [20]
+    assert (try golem.sql.stream_of(c, first)) is .Err(.StreamLost(_))
+
+    let (streams, _, _) = golem.sql.take_all(c)
+    assert streams == [21]
+    assert (try golem.sql.stream_of(c, second)) is .Err(.StreamLost(_))
+    assert golem.sql.leave_stream(c, second) == .None
+    assert golem.sql.leave_stream(c, first) == .None
+}
+
+test "the box goes when the layer and its last answer have" {
+    let before = golem.sql.new_connection()
+    let _ = golem.sql.take_all(before)
+    // The place of a box that is gone is free for the next one.
+    let c = golem.sql.new_connection()
+    let reused = c.at == before.at
+
+    let s = golem.sql.add_stream(c, .Auto, 20)
+    let _ = golem.sql.take_all(c)
+    let other = golem.sql.new_connection()
+    assert other.at != c.at
+    let _ = golem.sql.leave_stream(c, s)
+    let last = golem.sql.new_connection()
+    assert !reused || last.at == c.at
+    let _ = golem.sql.take_all(other)
+    let _ = golem.sql.take_all(last)
+}
+
+test "a failed commit can be rolled back once" {
+    let c = golem.sql.new_connection()
+    let a = golem.sql.add_transaction(c, 10)
+    golem.sql.set_failed(c, .In(a), true)
+    assert golem.sql.has_failed(c, a)
+    golem.sql.set_failed(c, .In(a), false)
+    assert !golem.sql.has_failed(c, a)
+
+    golem.sql.remove_transaction(c, a)
+    golem.sql.add_undone(c, a)
+    assert (try golem.sql.transaction_of(c, a)) is .Err(.NoTransaction)
+    assert golem.sql.take_undone(c, a)
+    assert !golem.sql.take_undone(c, a)
+    let _ = golem.sql.take_all(c)
+}

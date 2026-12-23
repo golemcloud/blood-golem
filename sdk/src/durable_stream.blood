@@ -1,0 +1,643 @@
+/// Durable Streams at a URL: an HTTP protocol for streams that can be read again
+/// from any place, and written without gaps or repeats. The streams of an agent's
+/// endpoints are such streams, and so are those of other servers.
+///
+/// ```
+/// let input = golem.DurableReader.json(url, golem.DurableReadOptions {})
+/// defer golem.DurableReader.close(move input)
+/// while input.next_as<Order>(mut cx.io)? is .Some(order) { .. }
+///
+/// let output = golem.DurableWriter.json(url, golem.DurableWriteOptions {})
+/// defer golem.DurableWriter.close(move output)
+/// let _ = output.append_all(mut cx.io, orders)?
+/// let _ = output.finish(mut cx.io)?
+/// ```
+///
+/// Golem records each request, so an agent that recovers goes on where it was and
+/// sends nothing twice. Do not put these calls into a `golem.durable` step.
+///
+/// Requests that failed for a moment are repeated: see `DurableRetry`. A failure is
+/// never the end of a stream.
+namespace golem;
+
+// ---------------------------------------------------------------------------
+// Failures
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub enum DurableProblem {
+    InvalidRequest,
+    PermissionDenied,
+    NotFound,
+    /// The stream was there once, or the part of it that was asked for.
+    Gone,
+    Closed,
+    /// Another number was expected, or an append is still open: see
+    /// `DurableWriter.retry`.
+    SequenceConflict,
+    /// A writer with a higher epoch has taken over.
+    Fenced,
+    /// Another writer has used the same producer id.
+    ProducerDiverged,
+    /// The server does not keep to the protocol.
+    Protocol,
+    TooLarge,
+    TimedOut,
+    Transport,
+    RateLimited,
+    Unavailable,
+}
+
+@derive(Eq, Show)
+pub struct DurableError {
+    pub problem: DurableProblem,
+    pub message: str,
+    pub retry_after: Option<std.time.Duration> = .None,
+    pub producer_epoch: Option<u64> = .None,
+    pub expected_sequence: Option<u64> = .None,
+}
+
+fn durable_error(problem: DurableProblem, message: str) -> DurableError {
+    DurableError { problem, message: message.clone() }
+}
+
+fn from_host_error(e: golem.agent.durable_streams.DurableStreamError) -> DurableError {
+    DurableError {
+        problem: match e.kind {
+            .InvalidRequest => .InvalidRequest,
+            .PermissionDenied => .PermissionDenied,
+            .NotFound => .NotFound,
+            .Gone => .Gone,
+            .Closed => .Closed,
+            .SequenceConflict => .SequenceConflict,
+            .Fenced => .Fenced,
+            .ProducerDiverged => .ProducerDiverged,
+            .ProtocolError => .Protocol,
+            .PayloadTooLarge => .TooLarge,
+            .Timeout => .TimedOut,
+            .Transport => .Transport,
+            .RateLimited => .RateLimited,
+            .Unavailable => .Unavailable,
+        },
+        message: e.message.clone(),
+        retry_after: match e.retry_after_ms { .Some(ms) => .Some(durable_ms(ms)), .None => .None },
+        producer_epoch: e.producer_epoch,
+        expected_sequence: e.expected_sequence,
+    }
+}
+
+/// Milliseconds, up to the longest time that fits.
+fn durable_ms(ms: u64) -> std.time.Duration {
+    let most = 9223372036854u64
+    std.time.Duration { ns: (if ms > most { most } else { ms }).to_i64() * 1000000 }
+}
+
+/// How often to repeat a request that timed out or did not get through, or that
+/// the server had no time for. The wait doubles each time.
+pub struct DurableRetry {
+    /// After this many failures in a row, the last one is reported.
+    pub times: u32 = 8,
+    pub first: std.time.Duration = std.time.Duration { ns: 100000000 },
+    pub most: std.time.Duration = std.time.Duration { ns: 30000000000 },
+}
+
+/// The wait after `failures` earlier ones and this one, or `.None` to give up.
+fn DurableRetry.wait_for(r: DurableRetry, e: DurableError, failures: u32) -> Option<std.time.Duration> {
+    let passes = e.problem is .TimedOut | .Transport | .RateLimited | .Unavailable
+    if !passes || failures >= r.times { return .None }
+
+    let ns = r.first.ns
+    for _ in 0..failures {
+        if ns >= r.most.ns / 2 { ns = r.most.ns; break }
+        ns = ns * 2
+    }
+    if ns > r.most.ns { ns = r.most.ns }
+    // The server may ask for more time.
+    if e.retry_after is .Some(asked) && asked.ns > ns { ns = asked.ns }
+    .Some(std.time.Duration { ns })
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+/// A place in a stream. Only the server knows what these texts mean.
+@derive(golem.Schema, Eq, Show)
+pub struct DurablePlace { pub offset: str = "-1", pub cursor: Option<str> = .None }
+
+/// How to wait for new items after all the old ones were read.
+@derive(Copy, Eq, Show)
+pub enum DurableWait { LongPoll, Events }
+
+pub struct DurableReadOptions {
+    /// The start of the stream, unless this says something else.
+    pub from_: DurablePlace = DurablePlace {},
+    pub live: DurableWait = .LongPoll,
+    /// For one request, at most five minutes. This has to be longer than the server
+    /// holds a request when it has nothing new, which is 30 seconds in Golem.
+    /// Otherwise each quiet request counts as a failure.
+    pub timeout: std.time.Duration = std.time.Duration { ns: 60000000000 },
+    /// The pause after the server had nothing new.
+    pub pause: std.time.Duration = std.time.Duration { ns: 100000000 },
+    pub retry: DurableRetry = DurableRetry {},
+}
+
+/// What a reader knows, apart from the host.
+struct ReadState {
+    options: DurableReadOptions,
+    json: bool,
+    request: golem.agent.durable_streams.DurableStreamReadRequest,
+
+    /// The batch that is being handed out, and how much of it is gone.
+    batch: Option<golem.agent.durable_streams.DurableStreamBatch>,
+    items: Vec<std.json.Value>,
+    given: u64,
+
+    ended: bool,
+    failures: u32,
+    /// The time to wait before the next request.
+    delay: std.time.Duration,
+}
+
+/// What a reader does next.
+enum ReadStep { Item(std.json.Value), Bytes(Vec<u8>), End, Ask }
+
+fn ReadState.new(json: bool, options: DurableReadOptions) -> ReadState {
+    ReadState {
+        options: DurableReadOptions {
+            from_: options.from_.clone(), live: options.live, timeout: options.timeout,
+            pause: options.pause, retry: copy_retry(options.retry),
+        },
+        json,
+        request: golem.agent.durable_streams.DurableStreamReadRequest {
+            checkpoint: golem.agent.durable_streams.DurableStreamCheckpoint {
+                offset: options.from_.offset.clone(), cursor: options.from_.cursor.clone(),
+            },
+            transport: .CatchUp,
+            content_type: .None,
+        },
+        batch: .None,
+        items: [],
+        given: 0,
+        ended: false,
+        failures: 0,
+        delay: std.time.Duration { ns: 0 },
+    }
+}
+
+fn copy_retry(r: DurableRetry) -> DurableRetry { DurableRetry { times: r.times, first: r.first, most: r.most } }
+
+/// Hands out what is there. The place moves on only after all of a batch is gone.
+fn ReadState.step(mut s: ReadState) -> ReadStep {
+    if s.batch.is_some() && s.given < s.items.len() {
+        s.given = s.given + 1
+        return .Item(std.mem.replace(mut s.items[s.given - 1], .Null))
+    }
+
+    let batch = match s.batch { .Some(b) => b.clone(), .None => return if s.ended { .End } else { .Ask } }
+    if !s.json && s.given == 0 && !batch.payload.is_empty() {
+        s.given = 1
+        return .Bytes(batch.payload)
+    }
+
+    // The server sends old items in large parts, and new ones as they come.
+    s.request.checkpoint = batch.next.clone()
+    s.request.transport = if !batch.up_to_date {
+        .CatchUp
+    } else if s.options.live is .Events {
+        .Sse
+    } else {
+        .LongPoll
+    }
+    s.ended = batch.closed
+    // An empty batch of JSON is `[]`.
+    let nothing = if s.json { s.items.is_empty() } else { batch.payload.is_empty() }
+    if batch.up_to_date && nothing && !batch.closed { s.delay = s.options.pause }
+    s.batch = .None
+    if s.ended { .End } else { .Ask }
+}
+
+/// How many items of the batch are still to be handed out.
+fn ReadState.left(s: ReadState) -> u64 {
+    let .Some(batch) = s.batch else { return 0 }
+    let all = if s.json { s.items.len() } else if batch.payload.is_empty() { 0 } else { 1 }
+    all - s.given
+}
+
+/// Behind the batch as soon as all of it was handed out.
+fn ReadState.place(s: ReadState) -> DurablePlace {
+    if s.batch is .Some(batch) && s.left() == 0 {
+        return DurablePlace { offset: batch.next.offset.clone(), cursor: batch.next.cursor.clone() }
+    }
+    DurablePlace { offset: s.request.checkpoint.offset.clone(), cursor: s.request.checkpoint.cursor.clone() }
+}
+
+/// Takes an answer of the server.
+fn ReadState.took(
+    mut s: ReadState,
+    batch: golem.agent.durable_streams.DurableStreamBatch,
+) fails { DurableError } {
+    if batch.next.offset == "now" { fail durable_error(.Protocol, "the server did not say where `now` is") }
+
+    let items: Vec<std.json.Value> = []
+    if s.json && !batch.payload.is_empty() {
+        let text = std.bytes.to_str(batch.payload) catch { _ => fail durable_error(.Protocol, "a batch is no UTF-8") }
+        let parsed = std.json.Value.parse(text) catch { _ => fail durable_error(.Protocol, "a batch is no JSON") }
+        let .List { items: found } = parsed else { fail durable_error(.Protocol, "a batch is no list") }
+        for i in 0..found.len() { items.push(found[i].clone()) }
+    }
+
+    if s.request.content_type.is_none() { s.request.content_type = .Some(batch.content_type.clone()) }
+    s.items = move items
+    s.given = 0
+    s.batch = .Some(batch.clone())
+    s.failures = 0
+}
+
+/// Takes a failure, and fails with it when it is final.
+fn ReadState.failed(mut s: ReadState, e: DurableError) fails { DurableError } {
+    match s.options.retry.wait_for(e, s.failures) {
+        .Some(wait) => { s.failures = s.failures + 1; s.delay = wait },
+        .None => {
+            // Whoever asks again gets a new round of attempts.
+            s.failures = 0
+            fail copy_error(e)
+        },
+    }
+}
+
+fn copy_error(e: DurableError) -> DurableError {
+    DurableError {
+        problem: e.problem, message: e.message.clone(), retry_after: e.retry_after,
+        producer_epoch: e.producer_epoch, expected_sequence: e.expected_sequence,
+    }
+}
+
+/// Reads a stream. The items are JSON values or bytes, as the stream was opened.
+pub linear struct DurableReader { priv host: golem.agent.durable_streams.DurableStreamReader, priv s: ReadState }
+
+/// A stream of JSON values.
+pub fn DurableReader.json(url: str, options: DurableReadOptions) -> DurableReader needs { golem.Api } {
+    DurableReader.open(url, true, options, .None)
+}
+
+/// A stream of bytes.
+pub fn DurableReader.bytes(url: str, options: DurableReadOptions) -> DurableReader needs { golem.Api } {
+    DurableReader.open(url, false, options, .None)
+}
+
+/// `json` with a token for `Authorization: Bearer ..`. The agent never sees it.
+pub fn DurableReader.json_as(
+    url: str,
+    options: DurableReadOptions,
+    token: SecretHandle<str>,
+) -> DurableReader needs { golem.Api } {
+    DurableReader.open(url, true, options, .Some(token.raw))
+}
+
+pub fn DurableReader.bytes_as(
+    url: str,
+    options: DurableReadOptions,
+    token: SecretHandle<str>,
+) -> DurableReader needs { golem.Api } {
+    DurableReader.open(url, false, options, .Some(token.raw))
+}
+
+fn DurableReader.open(
+    url: str,
+    json: bool,
+    options: DurableReadOptions,
+    token: Option<view golem.core.types.Secret>,
+) -> DurableReader needs { golem.Api } {
+    let host = golem.agent.durable_streams.DurableStreamReader.new(
+        golem.agent.durable_streams.DurableStreamReaderOptions {
+            url: url.clone(), mode: if json { .Json } else { .Bytes }, timeout_ms: nanoseconds(options.timeout) / 1000000,
+        },
+        token,
+    )
+    DurableReader { host: move host, s: ReadState.new(json, options) }
+}
+
+/// The place to go on from, for `DurableReadOptions.from_`. The server only knows
+/// places between batches: when a batch has been read in part, this is the place
+/// before it, so its first items would come again.
+pub fn DurableReader.place(r: DurableReader) -> DurablePlace { r.s.place() }
+
+fn DurableReader.advance(
+    mut r: DurableReader,
+    mut io: Io,
+) -> ReadStep needs { golem.Api } fails { Cancelled, DurableError } {
+    loop {
+        match r.s.step() { .Ask => (), step => return step }
+
+        if r.s.delay.ns > 0 {
+            sleep(mut io, r.s.delay)?
+            r.s.delay = std.time.Duration { ns: 0 }
+        }
+        let request = r.s.request.clone()
+        let answer: Result<golem.agent.durable_streams.DurableStreamBatch, DurableError> = try {
+            .Ok(r.host.read(mut io, request)?)
+        } catch {
+            Cancelled {} => fail Cancelled {},
+            e => .Err(from_host_error(e)),
+        }
+        match answer { .Ok(batch) => r.s.took(batch)?, .Err(e) => r.s.failed(e)? }
+    }
+}
+
+/// The next value, or `.None` at the end of the stream. This waits until somebody
+/// writes one or closes the stream.
+pub fn DurableReader.next(
+    mut r: DurableReader,
+    mut io: Io,
+) -> Option<std.json.Value> needs { golem.Api } fails { Cancelled, DurableError } {
+    if !r.s.json { fail durable_error(.InvalidRequest, "this is a stream of bytes; use `next_bytes`") }
+    match r.advance(mut io)? { .Item(v) => .Some(v), _ => .None }
+}
+
+/// `next` for values in Golem's JSON form, which the streams of agents have. After a
+/// `golem.BadValue` the value is gone, and the ones after it can still be read.
+pub fn DurableReader.next_as<T: Schema>(
+    mut r: DurableReader,
+    mut io: Io,
+) -> Option<T> needs { golem.Api } fails { Cancelled, DurableError, BadValue } {
+    match r.next(mut io)? { .Some(v) => .Some(from_json<T>(v)?), .None => .None }
+}
+
+/// The next bytes, or `.None` at the end of the stream. They do not come in the
+/// parts in which they were written.
+pub fn DurableReader.next_bytes(
+    mut r: DurableReader,
+    mut io: Io,
+) -> Option<Vec<u8>> needs { golem.Api } fails { Cancelled, DurableError } {
+    if r.s.json { fail durable_error(.InvalidRequest, "this is a stream of JSON; use `next`") }
+    match r.advance(mut io)? { .Bytes(b) => .Some(b), _ => .None }
+}
+
+/// Sends the rest of the values to a stream of this agent. `false` means that the
+/// reader of `to` is gone. A method that returns a durable stream uses this with a
+/// `golem.Answer`.
+pub fn DurableReader.forward<T: Schema>(
+    mut r: DurableReader,
+    mut io: Io,
+    mut to: StreamWriter<T>,
+) -> bool needs { golem.Api } fails { Cancelled, DurableError, BadValue } {
+    loop {
+        let .Some(v) = r.next(mut io)? else { return true }
+        if !to.write(mut io, from_json<T>(v)?)? { return false }
+    }
+}
+
+/// `forward` for a stream of bytes.
+pub fn DurableReader.forward_bytes(
+    mut r: DurableReader,
+    mut io: Io,
+    mut to: StreamWriter<u8>,
+) -> bool needs { golem.Api } fails { Cancelled, DurableError } {
+    loop {
+        let .Some(data) = r.next_bytes(mut io)? else { return true }
+        if !to.write_all(mut io, move data)? { return false }
+    }
+}
+
+pub fn DurableReader.close(move r: DurableReader) needs { golem.Api } {
+    let DurableReader { host, .. } = move r
+    golem.agent.durable_streams.DurableStreamReader.close(move host)
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+pub struct DurableWriteOptions {
+    /// The server knows the writer by this name. A new one unless it is given.
+    ///
+    /// Every writer counts its appends from zero. So a new writer with a name that was
+    /// used before needs a higher `epoch`: otherwise the server takes its appends for
+    /// repeated ones, and **they are lost without an error**.
+    pub producer: Option<str> = .None,
+    /// A writer with a higher number shuts out the ones before it.
+    pub epoch: u64 = 0,
+    /// For one request, at most five minutes.
+    pub timeout: std.time.Duration = std.time.Duration { ns: 30000000000 },
+    pub retry: DurableRetry = DurableRetry {},
+}
+
+/// What the server says about an append.
+@derive(golem.Schema, Eq, Show)
+pub struct DurableReceipt {
+    /// The place after the new items. It may be missing when the server had them already.
+    pub next: Option<str>,
+    pub sequence: u64,
+    pub closed: bool,
+}
+
+/// The largest number that the protocol can carry.
+const MOST_SEQUENCE: u64 = 9007199254740991
+
+/// What a writer knows, apart from the host.
+struct WriteState {
+    epoch: u64,
+    /// The number of the next append.
+    sequence: u64,
+    retry: DurableRetry,
+    /// The append that the server has not confirmed yet.
+    open: Option<golem.agent.durable_streams.DurableStreamAppendRequest>,
+    failures: u32,
+    delay: std.time.Duration,
+    closed: bool,
+}
+
+fn WriteState.new(options: DurableWriteOptions) -> WriteState {
+    WriteState {
+        epoch: options.epoch, sequence: 0, retry: copy_retry(options.retry), open: .None,
+        failures: 0, delay: std.time.Duration { ns: 0 }, closed: false,
+    }
+}
+
+fn WriteState.begin(
+    mut s: WriteState,
+    move payload: golem.agent.durable_streams.DurableStreamAppendPayload,
+    close: bool,
+) fails { DurableError } {
+    if s.open.is_some() { fail durable_error(.SequenceConflict, "the last append is still open; call `retry`, or go on with a new writer") }
+    if s.closed { fail durable_error(.Closed, "the stream is closed") }
+    if s.epoch > MOST_SEQUENCE || s.sequence > MOST_SEQUENCE {
+        fail durable_error(.InvalidRequest, "the epoch or the number of appends is too large")
+    }
+    let empty = match payload { .Json(items) => items.is_empty(), .Bytes(b) => b.is_empty() }
+    if empty && !close { return }
+
+    s.open = .Some(golem.agent.durable_streams.DurableStreamAppendRequest { payload, sequence: s.sequence, close })
+}
+
+/// Checks what the server says about the open append.
+fn WriteState.confirmed(
+    mut s: WriteState,
+    r: golem.agent.durable_streams.DurableStreamAppendReceipt,
+) -> DurableReceipt fails { DurableError } {
+    let (sequence, close) = match s.open { .Some(q) => (q.sequence, q.close), .None => (0u64, false) }
+    if r.epoch != s.epoch || r.sequence < sequence {
+        fail durable_error(.Protocol, "the server confirmed another append")
+    }
+    if r.sequence > sequence { fail durable_error(.ProducerDiverged, "the server has a later append of this producer") }
+    if close && !r.closed { fail durable_error(.Protocol, "the server did not close the stream") }
+
+    s.sequence = sequence + 1
+    s.closed = r.closed
+    s.open = .None
+    s.failures = 0
+    DurableReceipt { next: r.next_offset.clone(), sequence, closed: r.closed }
+}
+
+fn WriteState.failed(mut s: WriteState, e: DurableError) fails { DurableError } {
+    match s.retry.wait_for(e, s.failures) {
+        .Some(wait) => { s.failures = s.failures + 1; s.delay = wait },
+        .None => { s.failures = 0; fail copy_error(e) },
+    }
+}
+
+/// Writes to a stream, one append after the other.
+///
+/// An append that fails stays open, because the server may have it all the same.
+/// `retry` sends it again, and the server takes it only once. Nothing else can be
+/// appended before that.
+///
+/// A server may refuse an append for good, with `.TooLarge` or `.InvalidRequest` for
+/// example. Golem takes at most 1 MiB and 4096 values at a time. To go on without the
+/// append, open a new writer with a higher `epoch`:
+///
+/// ```
+/// let options = golem.DurableWriteOptions { producer: .Some(old.producer()), epoch: 1 }
+/// ```
+pub linear struct DurableWriter {
+    priv host: golem.agent.durable_streams.DurableStreamWriter,
+    priv json: bool,
+    priv producer: str,
+    priv s: WriteState,
+}
+
+/// For a stream of JSON values.
+pub fn DurableWriter.json(url: str, options: DurableWriteOptions) -> DurableWriter needs { golem.Api } {
+    DurableWriter.open(url, "application/json", options, .None)
+}
+
+/// For a stream of bytes of this type, such as `application/octet-stream`. JSON needs
+/// `DurableWriter.json`, also when its type has parameters.
+pub fn DurableWriter.bytes(
+    url: str,
+    content_type: str,
+    options: DurableWriteOptions,
+) -> DurableWriter needs { golem.Api } {
+    DurableWriter.open(url, content_type, options, .None)
+}
+
+/// `json` with a token for `Authorization: Bearer ..`. The agent never sees it.
+pub fn DurableWriter.json_as(
+    url: str,
+    options: DurableWriteOptions,
+    token: SecretHandle<str>,
+) -> DurableWriter needs { golem.Api } {
+    DurableWriter.open(url, "application/json", options, .Some(token.raw))
+}
+
+pub fn DurableWriter.bytes_as(
+    url: str,
+    content_type: str,
+    options: DurableWriteOptions,
+    token: SecretHandle<str>,
+) -> DurableWriter needs { golem.Api } {
+    DurableWriter.open(url, content_type, options, .Some(token.raw))
+}
+
+fn DurableWriter.open(
+    url: str,
+    content_type: str,
+    options: DurableWriteOptions,
+    token: Option<view golem.core.types.Secret>,
+) -> DurableWriter needs { golem.Api } {
+    let producer = match options.producer { .Some(name) => name.clone(), .None => new_uuid().text() }
+    let host = golem.agent.durable_streams.DurableStreamWriter.new(
+        golem.agent.durable_streams.DurableStreamWriterOptions {
+            url: url.clone(), content_type: content_type.clone(), producer_id: producer.clone(),
+            producer_epoch: options.epoch, timeout_ms: nanoseconds(options.timeout) / 1000000,
+        },
+        token,
+    )
+    DurableWriter { host: move host, json: content_type == "application/json", producer, s: WriteState.new(options) }
+}
+
+/// The name by which the server knows this writer.
+pub fn DurableWriter.producer(w: DurableWriter) -> str { w.producer.clone() }
+
+/// Whether an append is open, so that `retry` has something to do.
+pub fn DurableWriter.is_open(w: DurableWriter) -> bool { w.s.open.is_some() }
+
+/// Sends the open append until the server confirms it. `.None` means that there
+/// was nothing to send.
+pub fn DurableWriter.retry(
+    mut w: DurableWriter,
+    mut io: Io,
+) -> Option<DurableReceipt> needs { golem.Api } fails { Cancelled, DurableError } {
+    loop {
+        let request = match w.s.open { .Some(q) => q.clone(), .None => return .None }
+        if w.s.delay.ns > 0 {
+            sleep(mut io, w.s.delay)?
+            w.s.delay = std.time.Duration { ns: 0 }
+        }
+        let answer: Result<golem.agent.durable_streams.DurableStreamAppendReceipt, DurableError> = try {
+            .Ok(w.host.append(mut io, request)?)
+        } catch {
+            Cancelled {} => fail Cancelled {},
+            e => .Err(from_host_error(e)),
+        }
+        match answer { .Ok(r) => return .Some(w.s.confirmed(r)?), .Err(e) => w.s.failed(e)? }
+    }
+}
+
+/// Appends values, each as an item of its own.
+pub fn DurableWriter.append(
+    mut w: DurableWriter,
+    mut io: Io,
+    values: Vec<std.json.Value>,
+) -> Option<DurableReceipt> needs { golem.Api } fails { Cancelled, DurableError } {
+    if !w.json { fail durable_error(.InvalidRequest, "this is a stream of bytes; use `append_bytes`") }
+    w.s.begin(.Json([v.encode() for v in values]), false)?
+    w.retry(mut io)?
+}
+
+/// `append` for values in Golem's JSON form, which the streams of agents have.
+pub fn DurableWriter.append_all<T: Schema>(
+    mut w: DurableWriter,
+    mut io: Io,
+    values: Vec<T>,
+) -> Option<DurableReceipt> needs { golem.Api } fails { Cancelled, DurableError, BadValue } {
+    let items: Vec<std.json.Value> = []
+    for v in values { items.push(to_json(v)?) }
+    w.append(mut io, items)?
+}
+
+pub fn DurableWriter.append_bytes(
+    mut w: DurableWriter,
+    mut io: Io,
+    data: [u8],
+) -> Option<DurableReceipt> needs { golem.Api } fails { Cancelled, DurableError } {
+    if w.json { fail durable_error(.InvalidRequest, "this is a stream of JSON; use `append`") }
+    w.s.begin(.Bytes(data.to_vec()), false)?
+    w.retry(mut io)?
+}
+
+/// Ends the stream for everybody. An open append has to be sent first.
+pub fn DurableWriter.finish(
+    mut w: DurableWriter,
+    mut io: Io,
+) -> Option<DurableReceipt> needs { golem.Api } fails { Cancelled, DurableError } {
+    w.s.begin(if w.json { .Json([]) } else { .Bytes([]) }, true)?
+    w.retry(mut io)?
+}
+
+/// Lets go of the writer. The stream stays open, unless `finish` has ended it.
+pub fn DurableWriter.close(move w: DurableWriter) needs { golem.Api } {
+    let DurableWriter { host, .. } = move w
+    golem.agent.durable_streams.DurableStreamWriter.close(move host)
+}

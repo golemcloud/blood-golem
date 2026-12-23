@@ -1,0 +1,310 @@
+/// Dates, values and answers, without a database.
+namespace golem.sql.tests;
+
+fn some_date(mut t: std.Tape) -> golem.sql.Date {
+    let year = t.uint_span(0, 9999).to_i32()
+    let month = t.uint_span(1, 12).to_u8()
+    let last = std.time.days_in_month(year, std.time.Month(month)).to_u64()
+    golem.sql.Date { year, month, day: t.uint_span(1, last).to_u8() }
+}
+
+fn some_time(mut t: std.Tape) -> golem.sql.Time {
+    // Fractions of every length, as well as none.
+    let nano = [0u64, 1, 250000000, 120, 999999999, t.uint_span(0, 999999999)][t.pick(6)]
+    golem.sql.Time {
+        hour: t.uint_span(0, 23).to_u8(),
+        minute: t.uint_span(0, 59).to_u8(),
+        second: t.uint_span(0, 59).to_u8(),
+        nano: nano.to_u32(),
+    }
+}
+
+fn some_timestamp(mut t: std.Tape) -> golem.sql.Timestamp {
+    golem.sql.Timestamp { date: some_date(mut t), time: some_time(mut t) }
+}
+
+test "dates and times read what they write" {
+    verify.property(seed: 81, trials: 2000) { mut t =>
+        let at = some_timestamp(mut t)
+        let back = golem.sql.Timestamp.parse(at.text()) catch { _ => return false }
+        back == at
+    }
+}
+
+test "dates and times have the form of Postgres" {
+    let date = golem.sql.Date { year: 2026, month: 2, day: 3 }
+    let time = golem.sql.Time { hour: 4, minute: 5, second: 6, nano: 70000000 }
+    assert date.text() == "2026-02-03"
+    assert time.text() == "04:05:06.07"
+    assert golem.sql.Timestamp { date, time }.text() == "2026-02-03 04:05:06.07"
+    // Astronomers have a year 0, and Postgres does not.
+    assert golem.sql.Date { year: 0, month: 1, day: 1 }.text() == "0001-01-01 BC"
+    assert golem.sql.Date { year: -43, month: 3, day: 15 }.text() == "0044-03-15 BC"
+    assert golem.sql.Date { year: 12026, month: 1, day: 1 }.text() == "12026-01-01"
+
+    assert golem.sql.offset_text(0) == "+00"
+    assert golem.sql.offset_text(-12600) == "-03:30"
+    assert golem.sql.offset_text(20700) == "+05:45"
+    assert golem.sql.offset_text(-1) == "-00:00:01"
+}
+
+test "wrong dates and times are refused" {
+    for s in ["", "2026-02-30 00:00:00", "2026-02-03", "2026-02-03 24:00:00", "2026-02-03 10:60:00",
+              "2026-02-03 10:00:60", "2026-02-03 10:00:00.", "2026-02-03 10:00:00.1234567890", "2026-02-03x10:00:00"] {
+        assert (try golem.sql.Timestamp.parse(s)).is_err()
+    }
+}
+
+test "offsets read what they write" {
+    verify.property(seed: 82, trials: 1000) { mut t =>
+        let offset = t.uint_span(0, 172798).to_i32() - 86399
+        let written = "12:00:00".concat(golem.sql.offset_text(offset))
+        let (time, back) = golem.sql.split_offset(written) catch { _ => return false }
+        time == "12:00:00" && back == offset
+    }
+}
+
+/// Ignite counts milliseconds. Blood's own calendar says what is right.
+test "milliseconds become the time that Blood says" {
+    verify.property(seed: 83, trials: 2000) { mut t =>
+        let ms = t.uint_span(0, 18000000000000).to_i64() - 9000000000000
+        let blood = golem.sql.Timestamp.of(std.time.Timestamp { ns: ms * 1000000 + 7 })
+        let ours = golem.sql.Timestamp.of_millis(ms, 7)
+        ours == blood && golem.sql.millis_of(ours) == ms
+    }
+}
+
+/// Every type that a parameter can keep.
+fn some_exact(mut t: std.Tape) -> golem.sql.PgValue {
+    match t.pick(17) {
+        0 => .Null,
+        1 => .Bool(t.bool()),
+        2 => .Int2((t.uint_span(0, 65535).to_i64() - 32768).to_i16()),
+        3 => .Int4((t.uint_span(0, 4294967295).to_i64() - 2147483648).to_i32()),
+        4 => .Int8(t.draw<i64>()),
+        5 => .Float4(t.uint_span(0, 1000000).to_f64().to_f32() / 7.0f32),
+        6 => .Float8(t.uint_span(0, 1000000).to_f64() / 7.0),
+        7 => .Text(t.utf8(9)),
+        8 => .Varchar(t.utf8(9)),
+        9 => .Jsonb("{\"a\":${t.pick(9)}}"),
+        10 => .Bytea(t.bytes(9)),
+        11 => .Uuid(std.Uuid { hi: t.draw<u64>(), lo: t.draw<u64>() }),
+        12 => .Date(some_date(mut t)),
+        13 => .Time(some_time(mut t)),
+        14 => .Timestamp(some_timestamp(mut t)),
+        15 => .TimestampTz { time: some_timestamp(mut t), offset: t.uint_span(0, 100000).to_i32() - 50000 },
+        _ => .Numeric("${t.draw<i64>()}.${t.pick(100)}"),
+    }
+}
+
+test "a parameter of Postgres keeps its type on the way through Blood's sql" {
+    verify.property(seed: 84, trials: 3000) { mut t =>
+        let v = some_exact(mut t)
+        let through = sql.ToVal.to_val(v) catch { _ => return false }
+        let back = golem.sql.PgValue.of(through) catch { _ => return false }
+        back == v
+    }
+}
+
+test "parameters for another database and wrong ones are refused" {
+    let foreign = sql.ext(.Mysql, 2950, false, [])
+    assert (try golem.sql.PgValue.of(foreign)).is_err()
+    assert (try golem.sql.MysqlValue.of(foreign)).is_err()
+    assert (try golem.sql.IgniteValue.of(foreign)).is_err()
+    for (oid, s) in [(2950u32, "no uuid"), (21, "32768"), (23, "-2147483649"), (1082, "2026-13-01"), (9999, "x")] {
+        assert (try golem.sql.PgValue.of(sql.ext(.Postgres, oid, false, std.bytes.of_str(s)))).is_err()
+    }
+}
+
+/// The expected texts come from the manual of Postgres.
+test "values look as Postgres writes them" {
+    let cases: Vec<(golem.sql.PgValue, str)> = [
+        (.Array([.Int4(1), .Null, .Int4(-3)]), "{1,NULL,-3}"),
+        (.Array([.Text("a b"), .Text(""), .Text("null"), .Text("x\"y\\z"), .Text("plain")]),
+            "{\"a b\",\"\",\"null\",\"x\\\"y\\\\z\",plain}"),
+        (.Array([.Array([.Int4(1)]), .Array([.Int4(2)])]), "{{1},{2}}"),
+        (.Composite { kind: "item", fields: [.Text("fuzzy dice"), .Int4(42), .Null, .Text("a\"b")] },
+            "(\"fuzzy dice\",42,,\"a\"\"b\")"),
+        (.Range { kind: .Int4, from: golem.sql.PgBound.including(.Int4(3)), to: golem.sql.PgBound.excluding(.Int4(7)) },
+            "[3,7)"),
+        (.Range { kind: .Int8, from: .Open, to: golem.sql.PgBound.including(.Int8(7)) }, "(,7]"),
+        (.Interval { months: 14, days: 3, microseconds: 14706789000 }, "1 year 2 mons 3 days 04:05:06.789"),
+        (.Interval { months: -1, days: 0, microseconds: 3600000000 }, "-1 mons +01:00:00"),
+        (.Interval { months: 0, days: 0, microseconds: 0 }, "00:00:00"),
+        (.Interval { months: 0, days: 0, microseconds: 360000000000 }, "100:00:00"),
+        (.Bytea([222, 173, 0]), "\\xdead00"),
+        (.Bit([true, false, true]), "101"),
+        (.Float8(1.0), "1"),
+        (.Float8(std.f64.NEG_INFINITY), "-Infinity"),
+        (.Macaddr([8, 0, 43, 1, 2, 3]), "08:00:2b:01:02:03"),
+        (.Money(-5), "-0.05"),
+        (.Sparsevec { size: 5, places: [0, 2], values: [1.0, 2.5] }, "{1:1,3:2.5}/5"),
+    ]
+    for (v, expected) in cases { assert v.text() == .Some(expected.clone()) }
+    assert golem.sql.PgValue.Null.text() == .None
+}
+
+test "a range needs ends of its own type" {
+    let one = golem.sql.PgBound.including(.Int4(1))
+    assert (try golem.sql.check_pg(.Range { kind: .Int4, from: one.clone(), to: .Open })).is_ok()
+    assert (try golem.sql.check_pg(.Range { kind: .Int8, from: one.clone(), to: .Open })).is_err()
+    assert (try golem.sql.check_pg(.Range { kind: .Int4, from: .Including([]), to: .Open })).is_err()
+    // It is found inside of other values, too.
+    assert (try golem.sql.check_pg(.Array([.Range { kind: .Num, from: one.clone(), to: .Open }]))).is_err()
+    assert (try golem.sql.check_pg(.Domain { kind: "d", value: [] })).is_err()
+}
+
+test "great unsigned numbers of MySQL are not cut" {
+    let most: sql.Val = .Int(9223372036854775807)
+    assert (try golem.sql.MysqlValue.to_sql(.UInt(9223372036854775807))) == .Ok(most)
+    assert (try golem.sql.MysqlValue.to_sql(.UInt(9223372036854775808))).is_err()
+    let five: sql.Val = .Int(5)
+    assert (try golem.sql.MysqlValue.to_sql(.Bit([true, false, true]))) == .Ok(five)
+}
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+@derive(sql.Row, Eq, Show)
+struct Visit { id: i64, day: golem.sql.Date, note: Option<str> }
+
+fn visits(kind: golem.sql.PgValue) -> golem.sql.Table<golem.sql.PgValue> {
+    let day = golem.sql.Date { year: 2026, month: 12, day: 23 }
+    // The columns are in another order than the fields.
+    golem.sql.Table<golem.sql.PgValue> {
+        columns: [golem.sql.Column { name: "note" }, golem.sql.Column { name: "id" }, golem.sql.Column { name: "day" }],
+        rows: [[.Null, .Int4(1), .Date(day)], [.Text("hi"), kind.clone(), .Date(day)]],
+    }
+}
+
+test "rows become structs, by the names of the columns" {
+    let day = golem.sql.Date { year: 2026, month: 12, day: 23 }
+    let rows = visits(.Int8(2)).read<golem.sql.PgValue, Visit>() catch { _ => [] }
+    assert rows == [Visit { id: 1, day, note: .None }, Visit { id: 2, day, note: .Some("hi") }]
+}
+
+test "a row that does not fit is a problem" {
+    assert (try visits(.Text("two")).read<golem.sql.PgValue, Visit>()).is_err()
+    let table = visits(.Int8(2))
+    table.columns[1].name = "number"
+    match (try table.read<golem.sql.PgValue, Visit>()) {
+        .Err(.BadAnswer(why)) => { assert why == "the columns note, number, day do not have all of id, day, note" },
+        _ => { assert false },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Problems
+// ---------------------------------------------------------------------------
+
+test "the words of the database become an error of Blood's sql" {
+    let cases: Vec<(str, sql.Error)> = [
+        ("error returned from database: duplicate key value violates unique constraint \"users_pkey\"", .UniqueViolation),
+        ("error returned from database: 1062 (23000): Duplicate entry 'a' for key 'users.PRIMARY'", .UniqueViolation),
+        ("error returned from database: 1452 (23000): Cannot add or update a child row", .ForeignKeyViolation),
+        ("error returned from database: null value in column \"id\" violates not-null constraint", .Constraint),
+        ("error returned from database: 1213 (40001): Deadlock found when trying to get lock", .Busy),
+        ("error returned from database: syntax error at or near \"selct\"", .Syntax { at: 0 }),
+        ("something else", .Internal),
+        ("error communicating with database: Connection reset by peer (os error 104)", .Connection),
+        // Ignite.
+        ("Server error 1: Duplicate key during INSERT [key=1]", .UniqueViolation),
+    ]
+    for (words, expected) in cases { assert golem.sql.Problem.Refused(words.clone()).kind() == expected }
+    assert golem.sql.Problem.NoConnection("pool timed out while waiting").kind() == .Timeout
+    assert golem.sql.Problem.NoConnection("Connection refused").kind() == .Connection
+
+    // What a crash undid can run again.
+    assert sql.is_retryable(golem.sql.Problem.Lost("lost during reconstruction").kind())
+    assert golem.sql.Problem.Denied("no card").kind() == .Usage
+}
+
+test "a message only counts from its beginning" {
+    let d = "error returned from database: "
+    let cases: Vec<(str, sql.Error)> = [
+        // Somebody else's words in a message that says something different.
+        ("job timed out", .Internal),
+        ("1644 (45000): job 7 timed out", .Internal),
+        ("1366 (22007): Incorrect date value: '1213 (x'", .Decode),
+        ("invalid input syntax for type integer: \"deadlock detected\"", .Decode),
+        ("1062 (23000): Duplicate entry 'syntax error at' for key 'a'", .UniqueViolation),
+
+        ("invalid input syntax for type integer: \"Duplicate key during INSERT\"", .Decode),
+
+        ("relation \"goods\" already exists", .Usage),
+        ("terminating connection due to administrator command", .Connection),
+        ("sorry, too many clients already", .Busy),
+        ("canceling statement due to lock timeout", .Busy),
+        ("canceling statement due to statement timeout", .Timeout),
+        ("column \"colour\" does not exist", .Usage),
+        ("relation \"goods\" does not exist", .Usage),
+        ("3572 (HY000): Statement aborted because lock(s) could not be acquired", .Busy),
+        ("current transaction is aborted, commands ignored until end of transaction block", .Transaction),
+        ("cannot execute INSERT in a read-only transaction", .Transaction),
+        ("insert or update on table \"a\" violates foreign key constraint \"b\"", .ForeignKeyViolation),
+    ]
+    for (words, expected) in cases { assert golem.sql.Problem.Refused("${d}${words}").kind() == expected }
+}
+
+test "the errors after which MySQL has undone everything" {
+    let d = "error returned from database: "
+    for s in ["1213 (40001): Deadlock found", "1205 (HY000): Lock wait timeout exceeded", "1206 (HY000): full"] {
+        assert golem.sql.undoes_transaction(.Refused("${d}${s}"))
+        // Not the words of a database.
+        assert !golem.sql.undoes_transaction(.Refused(s.clone())) && !golem.sql.undoes_transaction(.BadParameter("${d}${s}"))
+    }
+    for s in ["1062 (23000): Duplicate entry '1213 (' for key", "3572 (HY000): nowait", "deadlock detected"] {
+        assert !golem.sql.undoes_transaction(.Refused("${d}${s}"))
+    }
+}
+
+test "an answer that is lost must not run again" {
+    assert !sql.is_retryable(golem.sql.of_stream(.Lost("gone")).kind())
+    assert golem.sql.of_stream(.Denied("no")) == .Denied("no")
+}
+
+test "numbers with an exponent" {
+    let cases = [
+        ("1.00E-10", "0.0000000001"), ("1.50E-10", "0.00000000015"), ("1E-20", "0.00000000000000000001"),
+        ("-1.5E-7", "-0.00000015"), ("1e+20", "100000000000000000000"), ("1.25E+1", "12.5"), ("12.5e-1", "1.25"), ("5E-1", "0.5"), ("-12E-2", "-0.12"),
+        ("0E-10", "0"), ("1.5000", "1.5"), ("100", "100"), ("10.00", "10"), ("NaN", "NaN"), ("-Infinity", "-Infinity"),
+    ]
+    for (from, to) in cases { assert golem.sql.bare_number(from) == to }
+    // MySQL keeps the zeros that a column has.
+    assert golem.sql.plain_number("1.00E-10") == "0.000000000100"
+}
+
+test "an exponent moves the point, whatever the number is" {
+    verify.property(seed: 17, trials: 2000) { mut t =>
+        // The digits as they should stand in the end.
+        let front = if t.pick(3) == 0 { "0" } else { "${t.uint_span(1, 99999)}" }
+        let zeros = ""
+        for _ in 0..t.pick(30) { zeros.push("0") }
+        let back = "${zeros}${t.uint_span(1, 999)}7"
+        let expected = "${front}.${back}"
+
+        // `front.back` is `(front + back).0E-n`, for as many digits as `back` has.
+        let shift = back.len()
+        golem.sql.bare_number("${front}${back}E-${shift}") == (if front == "0" { "0.${back}" } else { expected })
+            && golem.sql.bare_number("-${front}${back}.0E-${shift}") == "-${expected}"
+    }
+}
+
+test "an empty array is refused at every depth" {
+    let empty = golem.sql.PgValue.Array([])
+    assert (try golem.sql.check_pg(empty)) is .Err(.BadParameter(_))
+    assert (try golem.sql.check_pg(.Composite { kind: "a", fields: [.Int4(1), empty.clone()] })) is .Err(.BadParameter(_))
+    assert (try golem.sql.check_pg(.Array([.Int4(1)]))).is_ok()
+}
+
+test "small values that are easy to get wrong" {
+    assert golem.sql.PgValue.Char(-1).text() == .Some("\\377")
+    assert golem.sql.PgValue.Char(-128).text() == .Some("\\200")
+    assert golem.sql.PgValue.Char(65).text() == .Some("A")
+    assert golem.sql.of_oid(16, "f")? == .Bool(false)
+    let word: Option<golem.sql.PgValue> = try golem.sql.of_oid(16, "on")
+    assert word.is_none()
+    let far = golem.sql.IgniteValue.Date(golem.sql.Date { year: 2147483647, month: 1, day: 1 })
+    assert (try golem.sql.check_ignite(far)) is .Err(.BadParameter(_))
+}

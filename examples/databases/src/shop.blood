@@ -1,0 +1,172 @@
+/// A shop that keeps its goods in Postgres, with Blood's own `sql` package.
+/// Nothing in this file is about Golem, except for the agent itself.
+namespace databases;
+
+@derive(golem.Schema, Eq, Show)
+pub enum ShopError {
+    /// There is a thing with this name already.
+    Taken,
+    Unknown,
+    NotEnough { left: i64 },
+    Trouble { why: str },
+}
+
+@derive(golem.Schema, sql.Table, Eq, Show)
+@sql.Table(name: "blood_goods")
+pub struct Goods {
+    pub id: i64,
+    @sql.Table(unique: true) pub name: str,
+    pub stock: i64,
+    pub note: Option<str>,
+}
+
+@derive(golem.Agent)
+pub service Shop {
+    fn new(name: str) -> u64
+
+    /// Creates the tables, and returns how many changes were new.
+    fn open(state: u64) -> u64 fails { ShopError }
+
+    fn add(state: u64, goods: Goods) fails { ShopError }
+    fn find(state: u64, name: str) -> Option<Goods> fails { ShopError }
+
+    /// Sells some pieces in one transaction, and returns how many are left.
+    fn sell(state: u64, name: str, pieces: i64) -> i64 fails { ShopError }
+
+    /// Sells one piece, and waits in the middle of the transaction.
+    fn sell_slowly(mut cx: golem.Cx<u64>, name: str, pause_ms: u64) -> i64 fails { golem.Cancelled, ShopError }
+
+    /// Does the same, and begins again when a crash undoes the transaction.
+    fn sell_surely(mut cx: golem.Cx<u64>, name: str, pause_ms: u64) -> i64 fails { golem.Cancelled, ShopError }
+
+    /// Tries to sell two things. The second one may fail without the first.
+    fn sell_both(state: u64, first: str, second: str) -> (bool, bool) fails { ShopError }
+
+    fn sales(state: u64, name: str) -> i64 fails { ShopError }
+}
+
+const CHANGES: [sql.Migration; 2] = [
+    sql.Migration {
+        version: 1,
+        name: "goods",
+        up: "create table blood_goods (id bigint primary key, name text not null unique, stock bigint not null check (stock >= 0), note text)",
+    },
+    sql.Migration {
+        version: 2,
+        name: "sales",
+        up: """
+            create table blood_sales (goods bigint not null references blood_goods (id), pieces bigint not null);
+            create index blood_sales_goods on blood_sales (goods); -- one for each thing
+        """,
+    },
+]
+
+/// The words of the database tell more than the error of the package.
+fn trouble(e: sql.Error) -> ShopError needs { golem.sql.Postgres } {
+    match e {
+        .UniqueViolation => .Taken,
+        .NotFound => .Unknown,
+        _ => .Trouble { why: match golem.sql.Postgres.last_problem() {
+            .Some(p) => "${std.text.show(e)}: ${p.text()}",
+            .None => std.text.show(e),
+        } },
+    }
+}
+
+/// This ends the transaction, so nothing of it stays.
+struct TooFew { left: i64 }
+
+fn take(mut tx: sql.Tx, name: str, pieces: i64) -> i64 needs { sql.Db } fails { sql.Error, TooFew } {
+    let goods = tx.query_one<Goods>(sql"select id, name, stock, note from blood_goods where name = ${name} for update")?
+    if goods.stock < pieces { fail TooFew { left: goods.stock } }
+
+    let _ = tx.exec(sql"insert into blood_sales (goods, pieces) values (${goods.id}, ${pieces})")?
+    tx.scalar<i64>(sql"update blood_goods set stock = stock - ${pieces} where id = ${goods.id} returning stock")?
+}
+
+/// One attempt of `sell_surely`. Failures of the database are a value here,
+/// because `sql.tx_retry` looks at them. The others end the transaction for good.
+fn take_slowly(
+    mut tx: sql.Tx,
+    mut io: golem.Io,
+    name: str,
+    pause_ms: u64,
+) -> Result<i64, sql.Error> needs { sql.Db, golem.Api } fails { golem.Cancelled, TooFew } {
+    let left = take(mut tx, name, 1) catch {
+        TooFew { left } => fail TooFew { left },
+        e => return .Err(e),
+    }
+    golem.sleep(mut io, std.time.millis(pause_ms.to_i64()))?
+    .Ok(left)
+}
+
+/// Lets code that only knows `sql.Db` run in a transaction.
+fn both_within(tx: u64, first: str, second: str) -> (bool, bool) needs { sql.Db } {
+    provide { golem.sql.Within(tx) } { try_both(first, second) }
+}
+
+/// A savepoint of its own for each sale.
+fn try_both(first: str, second: str) -> (bool, bool) needs { sql.Db } {
+    ((try try_one(first)).is_ok(), (try try_one(second)).is_ok())
+}
+
+fn try_one(name: str) needs { sql.Db } fails { sql.Error } {
+    sql.savepoint() {
+        let _ = sql"insert into blood_sales select id, 1 from blood_goods where name = ${name}".exec()?
+        // The check of the table refuses a stock below 0.
+        let _ = sql"update blood_goods set stock = stock - 1 where name = ${name}".exec()?
+    }?
+}
+
+pub layer Shop.Live: Shop needs { golem.Api, sql.Db, golem.sql.Postgres } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn open(state: u64) -> u64 fails { ShopError } { sql.migrate(CHANGES) catch { e => fail trouble(e) } }
+
+    fn add(state: u64, goods: Goods) fails { ShopError } {
+        let _ = Goods.insert(goods) catch { e => fail trouble(e) }
+    }
+
+    fn find(state: u64, name: str) -> Option<Goods> fails { ShopError } {
+        sql"select id, name, stock, note from blood_goods where name = ${name}".query_opt<Goods>() catch {
+            e => fail trouble(e)
+        }
+    }
+
+    fn sell(state: u64, name: str, pieces: i64) -> i64 fails { ShopError } {
+        sql.tx { mut tx => take(mut tx, name, pieces)? } catch {
+            TooFew { left } => fail ShopError.NotEnough { left },
+            e => fail trouble(e),
+        }
+    }
+
+    fn sell_slowly(mut cx: golem.Cx<u64>, name: str, pause_ms: u64) -> i64 fails { golem.Cancelled, ShopError } {
+        sql.tx { mut tx =>
+            let left = take(mut tx, name, 1)?
+            golem.sleep(mut cx.io, std.time.millis(pause_ms.to_i64()))?
+            left
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            TooFew { left } => fail ShopError.NotEnough { left },
+            e => fail trouble(e),
+        }
+    }
+
+    fn sell_surely(mut cx: golem.Cx<u64>, name: str, pause_ms: u64) -> i64 fails { golem.Cancelled, ShopError } {
+        sql.tx_retry(3) { mut tx => take_slowly(mut tx, mut cx.io, name, pause_ms)? } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            TooFew { left } => fail ShopError.NotEnough { left },
+            e => fail trouble(e),
+        }
+    }
+
+    fn sell_both(state: u64, first: str, second: str) -> (bool, bool) fails { ShopError } {
+        sql.tx { mut tx => both_within(tx.id(), first, second) } catch { e => fail trouble(e) }
+    }
+
+    fn sales(state: u64, name: str) -> i64 fails { ShopError } {
+        sql"""
+            select count(*) from blood_sales s join blood_goods g on g.id = s.goods where g.name = ${name}
+        """.scalar<i64>() catch { e => fail trouble(e) }
+    }
+}

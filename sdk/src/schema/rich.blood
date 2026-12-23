@@ -1,0 +1,417 @@
+/// Types that tell Golem more than a string or a number does: texts in a
+/// language, files, quantities, sets of flags, and mixed content.
+///
+/// Limits for them are options of the field, such as
+/// `@golem.Schema(languages: "en, de") pub title: golem.Text`.
+namespace golem;
+
+// ---- texts and bytes
+
+/// A text whose language may be known.
+@derive(Eq, Show)
+pub struct Text {
+    pub text: str,
+    /// A language tag such as `en` or `de-CH`.
+    pub language: Option<str> = .None,
+}
+
+pub fn Text.of(text: str) -> Text { Text { text: text.clone() } }
+
+impl Schema for Text {
+    fn type_id() -> str { "text" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.TextType(text_limits(SchemaOptions.new()))) }
+
+    fn encode(v: Text, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(
+            mut t,
+            .TextValue(
+                golem.core.types.TextValuePayload { text: v.text.clone(), language: v.language.clone() },
+            ),
+        )
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Text fails { BadValue } {
+        match node(t, at)? {
+            .TextValue(p) => Text { text: p.text.clone(), language: p.language.clone() },
+            _ => fail expected("a text"),
+        }
+    }
+
+    fn forget(move v: Text) {}
+}
+
+/// Bytes whose media type may be known. Unlike a `Vec<u8>`, they travel in one
+/// piece, and as base64 in JSON.
+@derive(Eq, Show)
+pub struct Binary {
+    pub bytes: Vec<u8>,
+    /// A media type such as `image/png`.
+    pub mime_type: Option<str> = .None,
+}
+
+impl Schema for Binary {
+    fn type_id() -> str { "binary" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.BinaryType(binary_limits(SchemaOptions.new()))) }
+
+    fn encode(v: Binary, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(
+            mut t,
+            .BinaryValue(
+                golem.core.types.BinaryValuePayload {
+                    bytes: v.bytes.clone(),
+                    mime_type: v.mime_type.clone(),
+                },
+            ),
+        )
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Binary fails { BadValue } {
+        match node(t, at)? {
+            .BinaryValue(p) => Binary { bytes: p.bytes.clone(), mime_type: p.mime_type.clone() },
+            _ => fail expected("bytes"),
+        }
+    }
+
+    fn forget(move v: Binary) {}
+}
+
+// ---- content, or a link to it
+
+/// A text, or where to find it.
+@derive(Eq, Show)
+pub enum TextSource { Inline(Text), Url(str) }
+
+/// Bytes, or where to find them.
+@derive(Eq, Show)
+pub enum BinarySource { Inline(Binary), Url(str) }
+
+/// Golem knows this pair by its role and by the names of its cases.
+fn describe_source<T: Schema>(mut g: TypeGraph, role: golem.core.types.Role) -> i32 {
+    let inline = Schema.describe<T>(mut g)
+    let url = Schema.describe<std.url.Url>(mut g)
+
+    let cases = no_cases()
+    add_case(mut cases, "inline", "", inline)
+    add_case(mut cases, "url", "", url)
+
+    let at = g.add(.VariantType(move cases))
+    g.nodes[at.to_u64()].metadata.role = .Some(role.clone())
+    at
+}
+
+fn put_url(mut t: golem.core.types.SchemaValueTree, url: str) -> i32 {
+    let at = put(mut t, .UrlValue(url.clone()))
+    put_case(mut t, 1, at)
+}
+
+fn take_url(t: golem.core.types.SchemaValueTree, at: i32) -> str fails { BadValue } {
+    if node(t, take_payload(t, at)?)? is .UrlValue(u) { u.clone() } else { fail expected("a URL") }
+}
+
+impl Schema for TextSource {
+    fn type_id() -> str { "text-source" }
+    fn describe(mut g: TypeGraph) -> i32 { describe_source<Text>(mut g, .UnstructuredText) }
+
+    fn encode(v: TextSource, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        match v {
+            .Inline(text) => {
+                let at = Schema.encode(text, mut t)
+                put_case(mut t, 0, at)
+            },
+            .Url(url) => put_url(mut t, url),
+        }
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> TextSource fails { BadValue } {
+        match take_case(t, at, "a text or a URL", false)? {
+            0 => .Inline(Schema.decode<Text>(t, take_payload(t, at)?)?),
+            1 => .Url(take_url(t, at)?),
+            _ => fail bad_case("a text or a URL"),
+        }
+    }
+
+    fn forget(move v: TextSource) {}
+}
+
+impl Schema for BinarySource {
+    fn type_id() -> str { "binary-source" }
+    fn describe(mut g: TypeGraph) -> i32 { describe_source<Binary>(mut g, .UnstructuredBinary) }
+
+    fn encode(v: BinarySource, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        match v {
+            .Inline(bytes) => {
+                let at = Schema.encode(bytes, mut t)
+                put_case(mut t, 0, at)
+            },
+            .Url(url) => put_url(mut t, url),
+        }
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> BinarySource fails { BadValue } {
+        match take_case(t, at, "bytes or a URL", false)? {
+            0 => .Inline(Schema.decode<Binary>(t, take_payload(t, at)?)?),
+            1 => .Url(take_url(t, at)?),
+            _ => fail bad_case("bytes or a URL"),
+        }
+    }
+
+    fn forget(move v: BinarySource) {}
+}
+
+// ---- mixed content
+
+/// A sequence of contents of different kinds, such as a chat message with
+/// pictures. Each case of the enum `T` is one kind.
+@derive(Eq, Show)
+pub struct Multimodal<T> { pub items: Vec<T> }
+
+impl<T: Schema> Schema for Multimodal<T> {
+    fn type_id() -> str { "multimodal<${Schema.type_id<T>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let at = Schema.describe<Vec<T>>(mut g)
+        g.nodes[at.to_u64()].metadata.role = .Some(.Multimodal)
+        at
+    }
+
+    fn encode(v: Multimodal<T>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        Schema.encode(v.items, mut t)
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Multimodal<T> fails { BadValue } {
+        Multimodal<T> { items: Schema.decode<Vec<T>>(t, at)? }
+    }
+
+    fn forget(move v: Multimodal<T>) {}
+}
+
+// ---- paths
+
+/// The path of a file or directory. Tools show it as a file to choose.
+@derive(Eq, Show)
+pub struct Path { pub path: str }
+
+impl Schema for Path {
+    fn type_id() -> str { "path" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        g.add(
+            .PathType(
+                golem.core.types.PathSpec {
+                    direction: .Input, kind: .Any,
+                    allowed_mime_types: .None, allowed_extensions: .None,
+                },
+            ),
+        )
+    }
+
+    fn encode(v: Path, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(mut t, .PathValue(v.path.clone()))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Path fails { BadValue } {
+        if node(t, at)? is .PathValue(p) { Path { path: p.clone() } } else { fail expected("a path") }
+    }
+
+    fn forget(move v: Path) {}
+}
+
+// ---- quantities
+
+/// An exact decimal number with a unit: `mantissa / 10^scale unit`, so that
+/// `1.5 kg` has the mantissa 15 and the scale 1.
+///
+/// The field that holds it has to name its unit: `@golem.Schema(unit: "kg")`.
+/// Golem compares only the numbers with `min` and `max`, and does not convert
+/// between units.
+@derive(Eq, Show)
+pub struct Quantity { pub mantissa: i64, pub scale: i32, pub unit: str }
+
+/// Reads `1.5 kg` or `1.5kg`.
+pub fn Quantity.parse(text: str) -> Quantity fails { BadValue } {
+    let bad = expected("a quantity such as `1.5 kg`, found `${text}`")
+
+    // The number: a sign, digits, and digits after a point.
+    let digits = ""
+    let end = 0u64
+    let point: Option<u64> = .None
+    while end < text.len() {
+        let c = std.text.byte(text, end)
+        if c == '.' && point.is_none() {
+            point = .Some(end)
+        } else if (c >= '0' && c <= '9') || (c == '-' && end == 0) {
+            digits = "${digits}${text[end..end + 1]}"
+        } else {
+            break
+        }
+        end = end + 1
+    }
+
+    let scale = match point { .Some(at) => end - at - 1, .None => 0 }
+    if point.is_some() && scale == 0 { fail bad }
+    let mantissa = std.num.parse_i64(digits) catch { _ => fail bad }
+
+    let unit = text[end..].trim().clone()
+    // `1.2.3 kg` is a typing mistake, and not 1.2 of the unit `.3 kg`.
+    if unit.is_empty() || unit.starts_with(".") { fail bad }
+    Quantity { mantissa, scale: scale.to_i32(), unit }
+}
+
+/// The quantity as `parse` reads it.
+pub fn Quantity.text(q: Quantity) -> str {
+    let digits = "${q.mantissa}"
+    if q.scale <= 0 {
+        let zeros = if q.mantissa == 0 { 0 } else { 0 - q.scale }
+        for _ in 0..zeros { digits = "${digits}0" }
+        return "${digits} ${q.unit}"
+    }
+
+    let negative = q.mantissa < 0
+    let plain = if negative { digits[1..] } else { digits }
+    while plain.len() <= q.scale.to_u64() { plain = "0${plain}" }
+
+    let whole = plain.len() - q.scale.to_u64()
+    "${if negative { "-" } else { "" }}${plain[0..whole]}.${plain[whole..]} ${q.unit}"
+}
+
+impl Schema for Quantity {
+    fn type_id() -> str { "quantity" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        g.add(
+            .QuantityType(
+                golem.core.types.QuantitySpec {
+                    base_unit: "", allowed_suffixes: [], min: .None, max: .None,
+                },
+            ),
+        )
+    }
+
+    fn encode(v: Quantity, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(
+            mut t,
+            .QuantityValueNode(
+                golem.core.types.QuantityValue { mantissa: v.mantissa, scale: v.scale, unit: v.unit.clone() },
+            ),
+        )
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Quantity fails { BadValue } {
+        match node(t, at)? {
+            .QuantityValueNode(q) => Quantity { mantissa: q.mantissa, scale: q.scale, unit: q.unit.clone() },
+            _ => fail expected("a quantity"),
+        }
+    }
+
+    fn forget(move v: Quantity) {}
+}
+
+// ---- characters
+
+impl Schema for std.text.Char {
+    fn type_id() -> str { "char" }
+    fn describe(mut g: TypeGraph) -> i32 { g.add(.CharType) }
+    fn encode(v: std.text.Char, mut t: golem.core.types.SchemaValueTree) -> i32 { put(mut t, .CharValue(v)) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.text.Char fails { BadValue } {
+        if node(t, at)? is .CharValue(v) { v } else { fail expected("a character") }
+    }
+
+    fn forget(move v: std.text.Char) {}
+}
+
+// ---- sets of flags
+//
+// The flags of Blood's `std.Flags<E>` are the cases of the enum `E`:
+//
+//     @derive(Copy, std.BitFlags, golem.Schema)
+//     pub enum Access { Read, Write, Admin }
+//
+//     fn allow(mut state: State, access: std.Flags<Access>)
+
+fn describe_flags<E: Schema>(mut g: TypeGraph) -> i32 {
+    // Only the names count, so `E` itself does not become part of the graph.
+    let cases = graph_of<E>()
+    let names: Vec<str> = []
+    if cases.type_nodes[cases.root.to_u64()].body is .RefType(d) {
+        let body = cases.defs[d.to_u64()].body
+        if cases.type_nodes[body.to_u64()].body is .EnumType(found) { names = found.clone() }
+    }
+    g.add(.FlagsType(names))
+}
+
+fn put_flags(mut t: golem.core.types.SchemaValueTree, bits: u64, all: u64) -> i32 {
+    put(mut t, .FlagsValue([(bits >> i) & 1 == 1 for i in 0..all.popcount()]))
+}
+
+fn take_flags(t: golem.core.types.SchemaValueTree, at: i32, all: u64) -> u64 fails { BadValue } {
+    let n = all.popcount()
+    match node(t, at)? {
+        .FlagsValue(set) if set.len() == n => {
+            let bits = 0u64
+            for i in 0..n { if set[i] { bits = bits | (1u64 << i) } }
+            bits
+        },
+        _ => fail expected("${n} flags"),
+    }
+}
+
+impl<E: std.BitFlags + Schema> Schema for std.Flags<E> {
+    fn type_id() -> str { "flags<${Schema.type_id<E>()}>" }
+    fn describe(mut g: TypeGraph) -> i32 { describe_flags<E>(mut g) }
+
+    fn encode(v: std.Flags<E>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put_flags(mut t, v.bits(), std.BitFlags.all_mask<E>())
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.Flags<E> fails { BadValue } {
+        std.Flags.from_bits_truncate<E>(take_flags(t, at, std.BitFlags.all_mask<E>())?)
+    }
+
+    fn forget(move v: std.Flags<E>) {}
+}
+
+impl<E: std.BitFlags + Schema> Schema for std.Flags8<E> {
+    fn type_id() -> str { "flags<${Schema.type_id<E>()}>" }
+    fn describe(mut g: TypeGraph) -> i32 { describe_flags<E>(mut g) }
+
+    fn encode(v: std.Flags8<E>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put_flags(mut t, v.bits().to_u64(), std.BitFlags.all_mask<E>())
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.Flags8<E> fails { BadValue } {
+        std.Flags8.from_bits_truncate<E>(take_flags(t, at, std.BitFlags.all_mask<E>())?.to_u8())
+    }
+
+    fn forget(move v: std.Flags8<E>) {}
+}
+
+impl<E: std.BitFlags + Schema> Schema for std.Flags16<E> {
+    fn type_id() -> str { "flags<${Schema.type_id<E>()}>" }
+    fn describe(mut g: TypeGraph) -> i32 { describe_flags<E>(mut g) }
+
+    fn encode(v: std.Flags16<E>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put_flags(mut t, v.bits().to_u64(), std.BitFlags.all_mask<E>())
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.Flags16<E> fails { BadValue } {
+        std.Flags16.from_bits_truncate<E>(take_flags(t, at, std.BitFlags.all_mask<E>())?.to_u16())
+    }
+
+    fn forget(move v: std.Flags16<E>) {}
+}
+
+impl<E: std.BitFlags + Schema> Schema for std.Flags32<E> {
+    fn type_id() -> str { "flags<${Schema.type_id<E>()}>" }
+    fn describe(mut g: TypeGraph) -> i32 { describe_flags<E>(mut g) }
+
+    fn encode(v: std.Flags32<E>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put_flags(mut t, v.bits().to_u64(), std.BitFlags.all_mask<E>())
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> std.Flags32<E> fails { BadValue } {
+        std.Flags32.from_bits_truncate<E>(take_flags(t, at, std.BitFlags.all_mask<E>())?.to_u32())
+    }
+
+    fn forget(move v: std.Flags32<E>) {}
+}

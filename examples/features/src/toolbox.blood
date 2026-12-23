@@ -1,0 +1,172 @@
+/// Calls tools that it knows nothing about, with JSON that comes from outside. A
+/// language model would use them like this.
+namespace features;
+
+@derive(golem.Agent)
+pub service Toolbox {
+    fn new(name: str) -> str
+
+    /// The tools that it may use, with their commands.
+    fn list(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled }
+
+    /// What a command takes, as a JSON Schema in a text.
+    fn schema(mut cx: golem.Cx<str>, tool: str, command: str) -> str fails { golem.Cancelled, Broken }
+
+    /// Everything else that is known about a command.
+    fn about(mut cx: golem.Cx<str>, tool: str, command: str) -> Vec<str> fails { golem.Cancelled, Broken }
+
+    /// Calls a command. `params` is a JSON object.
+    fn call(mut cx: golem.Cx<str>, tool: str, command: str, params: str) -> str
+        fails { golem.Cancelled, Broken }
+
+    /// The same with a standard input: the result, and what the command prints.
+    fn run(mut cx: golem.Cx<str>, tool: str, command: str, params: str, stdin: str) -> (str, str, str)
+        fails { golem.Cancelled, Broken }
+
+    /// Sends this many bytes through the tool `say` and what is around it. Returns how
+    /// many it counted, and how many came back.
+    fn flood(mut cx: golem.Cx<str>, bytes: u32) -> (str, u64) fails { golem.Cancelled, Broken }
+
+    /// Signs with the typed client: with all parameters, and then with the defaults.
+    fn sign(mut cx: golem.Cx<str>, words: Vec<str>) -> Vec<str> fails { golem.Cancelled, golem.RemoteError }
+
+    /// What Golem says about `grep` that differs from what its code says.
+    fn differences(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled, Broken }
+}
+
+fn tool_of(name: str) -> golem.ToolType needs { golem.Api } fails { Broken } {
+    match golem.tool_type(name) { .Some(t) => t, .None => fail broken("no tool is called `${name}`") }
+}
+
+fn command_of(t: golem.ToolType, path: str) -> golem.CommandType fails { Broken } {
+    match t.command(path) { .Some(c) => c, .None => fail broken("`${t.name()}` has no command `${path}`") }
+}
+
+fn open_tool(t: golem.ToolType) -> golem.ToolRemote needs { golem.Api } fails { Broken } {
+    t.open() catch { e => fail broken(std.text.show(e)) }
+}
+
+fn show_arg(a: golem.ArgType) -> str {
+    let default = match a.default { .Some(value) => value.encode(), .None => "required" }
+    "${a.name} (${std.text.join(a.aliases, " ")}) -${a.short} ${a.kind} ${default}: ${a.doc}"
+}
+
+fn show_failure(f: golem.FailureType) -> str {
+    "${f.name} ${f.exit_code} ${if f.usage { "usage" } else { "runtime" }}: ${f.doc}"
+}
+
+fn facts(c: golem.CommandType) -> Vec<str> {
+    let out = [c.path.clone(), c.doc.clone(), c.result_doc.clone()].to_vec()
+    for a in c.args { out.push(show_arg(a)) }
+    for r in c.rules { out.push(r.clone()) }
+    for f in c.failures { out.push(show_failure(f)) }
+    for e in c.examples { out.push("${e.title}: ${e.body}") }
+    for s in [("stdin", c.stdin.clone()), ("stdout", c.stdout.clone()), ("stderr", c.stderr.clone())] {
+        if s.1 is .Some(x) { out.push("${s.0} ${x}") }
+    }
+    out
+}
+
+layer Toolbox.Live: Toolbox needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn list(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled } {
+        let out: Vec<str> = []
+        for t in golem.tool_types() {
+            out.push("${t.name()} ${t.version()}: ${t.doc()}")
+            for c in t.commands() { out.push("${if c.runs { "command" } else { "group" }} `${c.path}` ${c.aliases}") }
+        }
+        out
+    }
+
+    fn schema(mut cx: golem.Cx<str>, tool: str, command: str) -> str fails { golem.Cancelled, Broken } {
+        command_of(tool_of(tool)?, command)?.json_schema().encode()
+    }
+
+    fn about(mut cx: golem.Cx<str>, tool: str, command: str) -> Vec<str> fails { golem.Cancelled, Broken } {
+        facts(command_of(tool_of(tool)?, command)?)
+    }
+
+    fn call(mut cx: golem.Cx<str>, tool: str, command: str, params: str) -> str
+        fails { golem.Cancelled, Broken }
+    {
+        let kind = tool_of(tool)?
+        let c = command_of(kind, command)?
+        let args = json(params)?
+        let remote = open_tool(kind)?
+        defer golem.ToolRemote.close(move remote)
+
+        let out = c.fetch(remote, mut cx.io, args) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail broken(reason),
+            golem.CommandFailed { name, exit_code, payload } =>
+                fail broken("${name} (${exit_code}) ${payload.encode()}"),
+            e => fail broken(std.text.show(e)),
+        }
+        out.encode()
+    }
+
+    fn run(mut cx: golem.Cx<str>, tool: str, command: str, params: str, stdin: str) -> (str, str, str)
+        fails { golem.Cancelled, Broken }
+    {
+        let kind = tool_of(tool)?
+        let c = command_of(kind, command)?
+        let args = json(params)?
+        let remote = open_tool(kind)?
+        defer golem.ToolRemote.close(move remote)
+
+        let out = c.run(remote, mut cx.io, args, .Some(std.bytes.of_str(stdin))) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail broken(reason),
+            e => fail broken(std.text.show(e)),
+        }
+        let result = match out.result { .Ok(value) => value.encode(), .Err(why) => "failed: ${why}" }
+        (result, text_of(out.stdout), text_of(out.stderr))
+    }
+
+    fn flood(mut cx: golem.Cx<str>, bytes: u32) -> (str, u64) fails { golem.Cancelled, Broken } {
+        let kind = tool_of("say")?
+        let c = command_of(kind, "relay")?
+        let remote = open_tool(kind)?
+        defer golem.ToolRemote.close(move remote)
+
+        let args = json("{}")?
+        let sent = [(i % 251).to_u8() for i in 0u32..bytes]
+        let out = c.run(remote, mut cx.io, args, .Some(sent.clone())) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail broken(reason),
+            e => fail broken(std.text.show(e)),
+        }
+        let same = 0u64
+        for i in 0..out.stdout.len() { if i < sent.len() && out.stdout[i] == sent[i] { same = same + 1 } }
+        (match out.result { .Ok(value) => value.encode(), .Err(why) => std.text.show(why) }, same)
+    }
+
+    fn sign(mut cx: golem.Cx<str>, words: Vec<str>) -> Vec<str> fails { golem.Cancelled, golem.RemoteError } {
+        let say = Say.Client.new()?
+        defer Say.Client.close(move say)
+        let weight = Map.new<str, u32>()
+        weight.insert("a", 1)
+        [
+            say.sign(mut cx.io, .Some("Eve"), .Some("!"), .Some("evie"), .Some(["x", "y"].to_vec()), weight, words)?,
+            say.sign(mut cx.io, .None, .None, .None, .None, Map.new<str, u32>(), words)?,
+        ].to_vec()
+    }
+
+    fn differences(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled, Broken } {
+        let there = tool_of("grep")?
+        let here = Grep.describe()
+        let out: Vec<str> = []
+        for line in there.commands() {
+            if !line.runs { continue }
+            let a = command_of(there, line.path)?
+            let .Some(b) = here.command_type(line.path) else { out.push("`${line.path}` is not here"); continue }
+
+            if a.json_schema().encode() != b.json_schema().encode() { out.push("the schema of `${line.path}`") }
+            let (x, y) = (facts(a), facts(b))
+            if x.len() != y.len() { out.push("`${line.path}` has ${x.len()} facts, not ${y.len()}"); continue }
+            for i in 0..x.len() { if x[i] != y[i] { out.push("${x[i]}  !=  ${y[i]}") } }
+        }
+        out
+    }
+}

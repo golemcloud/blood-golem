@@ -1,0 +1,3 @@
+# Caches of the Blood compiler, and what `golem build` makes
+.blood/
+golem-temp/

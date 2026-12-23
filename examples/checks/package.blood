@@ -1,0 +1,5 @@
+Package {
+    name: "checks"
+    deps: [Dep { name: "golem", source: .Path { path: "../../sdk" }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["blood_dispatch"] }
+}

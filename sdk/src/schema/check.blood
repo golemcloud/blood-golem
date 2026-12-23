@@ -1,0 +1,220 @@
+/// Finds types that compile, but that Golem refuses when a component is
+/// uploaded. The derivers refuse what they can see; a type parameter or a named
+/// type can hide the rest. A unit test finds it without a server:
+///
+/// ```
+/// test "Golem takes our types" { assert golem.check_schema<Order>() == [] }
+/// ```
+///
+/// Only regular expressions stay unchecked, because Golem's are Rust's.
+namespace golem;
+
+/// What Golem would refuse in the type `T` and in the types it is made of.
+pub fn check_schema<T: Schema + ?Discard>() -> Vec<str> { check_graph(graph_of<T>()) }
+
+/// The same for every type of a graph, such as `AgentType.schema`.
+pub fn check_graph(g: golem.core.types.SchemaGraph) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..g.defs.len() {
+        for j in 0..i { if g.defs[j].id == g.defs[i].id { out.push("two types have the id `${g.defs[i].id}`") } }
+    }
+    for node in g.type_nodes { check_body(g, node.body, mut out) }
+    out
+}
+
+/// The type at `at`, behind all of its names.
+fn body_at(g: golem.core.types.SchemaGraph, at: i32) -> golem.core.types.SchemaTypeBody {
+    let here = at
+    // A name can stand for another name, but not more often than there are names.
+    for _ in 0..g.defs.len() {
+        match g.type_nodes[here.to_u64()].body { .RefType(d) => { here = g.defs[d.to_u64()].body }, _ => break }
+    }
+    g.type_nodes[here.to_u64()].body.clone()
+}
+
+fn check_body(
+    g: golem.core.types.SchemaGraph,
+    body: golem.core.types.SchemaTypeBody,
+    mut out: Vec<str>,
+) {
+    match body {
+        .RecordType(fields) => check_names([f.name.clone() for f in fields], "field", mut out),
+        .VariantType(cases) => {
+            if cases.is_empty() { out.push("a variant needs a case") }
+            check_names([c.name.clone() for c in cases], "case", mut out)
+        },
+        .EnumType(names) => {
+            if names.is_empty() { out.push("an enum needs a case") }
+            check_names(names, "case", mut out)
+        },
+        .FlagsType(names) => {
+            if names.is_empty() { out.push("a set of flags needs a flag") }
+            check_names(names, "flag", mut out)
+        },
+        .OptionType(of) => if is_nullable(g, of, 0) {
+            out.push("an option of something that is itself optional: both would be `null`")
+        },
+        .MapType(of) => if !is_key(body_at(g, of.key)) {
+            out.push("the keys of a map have to be numbers, texts, characters or booleans")
+        },
+        .TextType(r) => if (r.min_length ?? 0) > (r.max_length ?? 4294967295) {
+            out.push("a text cannot be at least ${r.min_length ?? 0} and at most ${r.max_length ?? 0} long")
+        },
+        .BinaryType(r) => if (r.min_bytes ?? 0) > (r.max_bytes ?? 4294967295) {
+            out.push("bytes cannot be at least ${r.min_bytes ?? 0} and at most ${r.max_bytes ?? 0} long")
+        },
+        .QuantityType(q) => {
+            if q.base_unit.is_empty() { out.push("a quantity needs a unit") }
+            if q.min is .Some(a) && q.max is .Some(b) && !at_most(a, b) {
+                out.push("the smallest quantity is larger than the largest one")
+            }
+        },
+        .FixedListType(of) => if of.length == 0 { out.push("a list of the length 0") },
+        .UnionType(of) => check_union(g, of.branches, mut out),
+        _ => (),
+    }
+}
+
+fn check_names(names: Vec<str>, what: str, mut out: Vec<str>) {
+    for i in 0..names.len() {
+        for j in 0..i { if names[j] == names[i] { out.push("two of a type's ${what}s are called `${names[i]}`") } }
+    }
+}
+
+/// Whether a value of the type can be `null` in JSON. `depth` ends the search
+/// in a type that contains itself.
+fn is_nullable(g: golem.core.types.SchemaGraph, at: i32, depth: u64) -> bool {
+    if depth > g.defs.len() { return false }
+    match body_at(g, at) {
+        .OptionType(_) => true,
+        .UnionType(of) => {
+            for b in of.branches { if is_nullable(g, b.body, depth + 1) { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+fn is_key(body: golem.core.types.SchemaTypeBody) -> bool {
+    match body {
+        .BoolType | .CharType | .StringType
+            | .S8Type(_) | .S16Type(_) | .S32Type(_) | .S64Type(_)
+            | .U8Type(_) | .U16Type(_) | .U32Type(_) | .U64Type(_)
+            | .F32Type(_) | .F64Type(_) => true,
+        _ => false,
+    }
+}
+
+/// Whether `a <= b`, where both are in the same unit.
+pub fn at_most(a: golem.core.types.QuantityValue, b: golem.core.types.QuantityValue) -> bool {
+    // Dividing the finer number loses nothing when it is rounded the right way,
+    // and unlike multiplying the other one it cannot overflow.
+    let finer = b.scale.to_i64() - a.scale.to_i64()
+    if finer >= 0 {
+        a.mantissa <= without_places(b.mantissa, finer, false)
+    } else {
+        without_places(a.mantissa, -finer, true) <= b.mantissa
+    }
+}
+
+/// `n / 10^places`, rounded up or down.
+fn without_places(n: i64, places: i64, up: bool) -> i64 {
+    let out = n
+    let exact = true
+    // An `i64` has no more than 19 digits.
+    for _ in 0..(if places > 19 { 19 } else { places }) {
+        if out % 10 != 0 { exact = false }
+        out = out / 10
+    }
+    if exact { return out }
+    if up && n > 0 { out + 1 } else if !up && n < 0 { out - 1 } else { out }
+}
+
+// ---- unions
+
+fn check_union(
+    g: golem.core.types.SchemaGraph,
+    branches: Vec<golem.core.types.UnionBranch>,
+    mut out: Vec<str>,
+) {
+    if branches.is_empty() { out.push("a union needs a case") }
+    check_names([b.tag.clone() for b in branches], "case", mut out)
+
+    for i in 0..branches.len() {
+        let b = branches[i]
+        if misfit(b.discriminator, body_at(g, b.body), g) is .Some(why) { out.push("the case `${b.tag}` ${why}") }
+        for j in 0..i {
+            if overlap(branches[j].discriminator, b.discriminator) {
+                out.push("a value can be both `${branches[j].tag}` and `${b.tag}`")
+            }
+        }
+    }
+}
+
+/// Why a rule cannot tell anything about values of this type.
+fn misfit(
+    rule: golem.core.types.DiscriminatorRule,
+    body: golem.core.types.SchemaTypeBody,
+    g: golem.core.types.SchemaGraph,
+) -> Option<str> {
+    let fields: Option<Vec<golem.core.types.NamedFieldType>> = match body {
+        .RecordType(fields) => .Some(fields.clone()),
+        _ => .None,
+    }
+    match rule {
+        .Prefix(_) | .Suffix(_) | .Contains(_) | .Regex(_) => if is_text(body) {
+            .None
+        } else {
+            .Some("has a rule for texts, but is none. A `str` with limits is an object in JSON, too")
+        },
+        .FieldAbsent(name) => {
+            let .Some(fields) = fields else { return .Some("has a rule for fields, but has none") }
+            for f in fields { if f.name == name { return .Some("has the field `${name}` that it must not have") } }
+            .None
+        },
+        .FieldEquals(want) => {
+            let .Some(fields) = fields else { return .Some("has a rule for fields, but has none") }
+            for f in fields {
+                if f.name != want.field_name { continue }
+                if want.literal.is_none() || is_text(body_at(g, f.body)) { return .None }
+                return .Some("compares the field `${f.name}` with a text, but it holds something else")
+            }
+            .Some("has no field `${want.field_name}`")
+        },
+    }
+}
+
+/// Whether the type is a plain string in JSON.
+fn is_text(body: golem.core.types.SchemaTypeBody) -> bool {
+    match body { .StringType | .UrlType(_) | .PathType(_) => true, _ => false }
+}
+
+/// Whether Golem refuses two rules because one value can fit both. It lets a
+/// regular expression pass next to other rules, and then takes the first case.
+fn overlap(a: golem.core.types.DiscriminatorRule, b: golem.core.types.DiscriminatorRule) -> bool {
+    match a {
+        .Prefix(x) => match b {
+            .Prefix(y) => x.starts_with(y) || y.starts_with(x),
+            .Suffix(_) | .Contains(_) => true,
+            _ => false,
+        },
+        .Suffix(x) => match b {
+            .Suffix(y) => x.ends_with(y) || y.ends_with(x),
+            .Prefix(_) | .Contains(_) => true,
+            _ => false,
+        },
+        .Contains(_) => match b { .Prefix(_) | .Suffix(_) | .Contains(_) => true, _ => false },
+        .Regex(x) => if b is .Regex(y) { x == y } else { false },
+        .FieldAbsent(x) => match b {
+            .FieldAbsent(_) => true,
+            .FieldEquals(y) => x != y.field_name,
+            _ => false,
+        },
+        .FieldEquals(x) => match b {
+            .FieldAbsent(y) => x.field_name != y,
+            .FieldEquals(y) => x.field_name != y.field_name
+                || x.literal.is_none() || y.literal.is_none() || x.literal == y.literal,
+            _ => false,
+        },
+    }
+}

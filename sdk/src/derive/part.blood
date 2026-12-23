@@ -1,0 +1,287 @@
+/// The parts of a derived type: its fields, with their refined types and their
+/// options. Options that do not fit are refused here, while the type compiles.
+namespace golem;
+
+/// A field on its way to Golem.
+struct SchemaPart {
+    /// The names in Blood and in Golem.
+    field: str,
+    name: str,
+    doc: str,
+    attrs: Vec<std.meta.AttrArg>,
+
+    /// The type whose `Schema` is used. For a refined type it is the base.
+    ty: std.meta.Ty,
+    /// The refined type and its rule.
+    refined: Option<(std.meta.Def, std.meta.Refined)>,
+
+    /// Whether the value travels in a richer form than the one of its type: a
+    /// `str` with limits, or a list of a fixed length.
+    rich: bool,
+    /// The length of such a list, or 0.
+    length: u64,
+}
+
+/// Options that describe a type, field or case without limiting it.
+const ABOUT_KEYS: str = "name aliases examples deprecated role"
+
+/// Options that tell the cases of a union apart.
+const CASE_KEYS: str = "prefix suffix contains regex field equals without"
+
+/// The path of a named type, without its arguments.
+fn type_path(s: std.meta.Schema, ty: std.meta.Ty) -> str {
+    if std.meta.ty_node(s, ty) is .Named { def, .. } { path_of(s, def) } else { "" }
+}
+
+/// The type that a refined type refines in the end, or `ty` itself.
+fn base_of(s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Ty {
+    if std.meta.ty_node(s, ty) is .Named { def, .. } {
+        // `std.text.Char` is refined, too, but has a form of its own.
+        if path_of(s, def) != "std.text.Char" {
+            if std.meta.def_info(s, def).shape is .Refined { refined } { return base_of(s, refined.base) }
+        }
+    }
+    ty
+}
+
+/// The options that a type takes, besides those that describe it.
+fn limit_keys(s: std.meta.Schema, ty: std.meta.Ty) -> str {
+    match std.meta.ty_node(s, ty) {
+        .Str => "min_length max_length regex languages",
+        .Scalar { .. } => "unit",
+        .Named { args, .. } => match type_path(s, ty) {
+            "golem.Text" | "golem.TextSource" => "min_length max_length regex languages",
+            "golem.Binary" | "golem.BinarySource" => "min_length max_length mime_types",
+            "golem.Path" => "direction kind mime_types extensions",
+            "golem.Quantity" => "unit units min max",
+            "std.url.Url" => "schemes hosts",
+            "std.Vec" => "length",
+            // The options of an optional value are for the value.
+            "std.Option" => limit_keys(s, args[0]),
+            // The limits of a refined text are part of its own type.
+            _ => if std.meta.ty_node(s, base_of(s, ty)) is .Scalar { .. } { "unit" } else { "" },
+        },
+        _ => "",
+    }
+}
+
+/// Refuses options that are not in `known`, a list of words.
+fn only_keys(attrs: Vec<std.meta.AttrArg>, known: str, field: str) fails { std.meta.Refused } {
+    let words = known.split(" ")
+    for a in attrs {
+        if !words.contains(a.key) {
+            fail golem.derive.refuse(field, "`${a.key}` does not fit here; the options are ${known.trim()}")
+        }
+    }
+}
+
+/// Refuses a text option that is not one of `words`.
+fn one_of(
+    attrs: Vec<std.meta.AttrArg>,
+    key: str,
+    words: str,
+    field: str,
+) fails { std.meta.Refused } {
+    let word = std.meta.attr_str(attrs, key, "")?
+    if !word.is_empty() && !words.split(" ").contains(word) {
+        fail golem.derive.refuse(field, "`${key}` is one of ${words}, not `${word}`")
+    }
+}
+
+/// Checks the options of a quantity. Golem compares numbers without looking at
+/// their units, so all limits have to be in the same one.
+fn check_quantity(attrs: Vec<std.meta.AttrArg>, field: str) fails { std.meta.Refused } {
+    let unit = std.meta.attr_str(attrs, "unit", "")?
+    if unit.is_empty() {
+        fail golem.derive.refuse(field, "a quantity needs a unit, as in `@golem.Schema(unit: \"kg\")` for a field or `@golem.param.unit(name: \"kg\")` for a parameter")
+    }
+
+    for key in ["min", "max"] {
+        let text = std.meta.attr_str(attrs, key, "")?
+        if text.is_empty() { continue }
+        let q = Quantity.parse(text) catch { e => fail golem.derive.refuse(field, e.reason) }
+        if q.unit != unit { fail golem.derive.refuse(field, "`${key}` has to be in ${unit}") }
+    }
+
+    let limit = quantity_limit(std.meta.attr_str(attrs, "min", "")?)
+    if limit is .Some(least) && quantity_limit(std.meta.attr_str(attrs, "max", "")?) is .Some(most) {
+        if !at_most(least, most) { fail golem.derive.refuse(field, "`min` is above `max`") }
+    }
+}
+
+/// Whether `ty` is the type at `path`, or has it among its arguments.
+fn mentions(s: std.meta.Schema, ty: std.meta.Ty, path: str) -> bool {
+    if type_path(s, ty) == path { return true }
+    let parts: Vec<std.meta.Ty> = match std.meta.ty_node(s, ty) {
+        .Named { args, .. } => args.clone(),
+        .Tuple { items } => items.clone(),
+        .Slice { elem } => [elem],
+        _ => [],
+    }
+    for part in parts { if mentions(s, part, path) { return true } }
+    false
+}
+
+/// Golem refuses every value of a quantity without a unit, and only the options
+/// of a field or parameter can name one.
+fn refuse_quantity(s: std.meta.Schema, ty: std.meta.Ty, field: str) fails { std.meta.Refused } {
+    if mentions(s, ty, "golem.Quantity") {
+        fail golem.derive.refuse(
+            field,
+            "a `golem.Quantity` cannot name its unit here; use one as a field with `@golem.Schema(unit: \"kg\")`, or as a parameter with `@golem.param.unit(name: \"kg\")`",
+        )
+    }
+}
+
+/// The type inside of an option, or `ty` itself.
+fn without_option(s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Ty {
+    let inner = ty
+    while type_path(s, inner) == "std.Option" {
+        if std.meta.ty_node(s, inner) is .Named { args, .. } { inner = args[0] }
+    }
+    inner
+}
+
+/// Refuses forms that Golem has no JSON for. `golem.check_schema` finds the ones
+/// that hide behind a name or a type parameter.
+fn check_form(s: std.meta.Schema, ty: std.meta.Ty, field: str) fails { std.meta.Refused } {
+    let parts: Vec<std.meta.Ty> = match std.meta.ty_node(s, ty) {
+        .Named { args, .. } => args.clone(),
+        .Tuple { items } => items.clone(),
+        .Slice { elem } => [elem],
+        _ => return,
+    }
+    let path = type_path(s, ty)
+    if path == "std.Option" && type_path(s, parts[0]) == "std.Option" {
+        fail golem.derive.refuse(field, "an option of an option: Golem writes both as `null`; use an enum")
+    }
+    if path == "std.Map" {
+        let simple = match std.meta.ty_node(s, base_of(s, parts[0])) {
+            .Str | .Bool | .Scalar { .. } | .Param { .. } => true,
+            _ => type_path(s, parts[0]) == "std.text.Char",
+        }
+        if !simple {
+            fail golem.derive.refuse(field, "the keys of a map have to be numbers, texts, characters or booleans")
+        }
+    }
+    for part in parts { check_form(s, part, field)? }
+}
+
+/// Refuses a smallest length above the largest one.
+fn check_lengths(attrs: Vec<std.meta.AttrArg>, field: str) fails { std.meta.Refused } {
+    let least = std.meta.attr_int(attrs, "min_length", 0)?
+    let most = std.meta.attr_int(attrs, "max_length", 0)?
+    if most > 0 && least > most { fail golem.derive.refuse(field, "`min_length` is above `max_length`") }
+}
+
+/// Refuses two fields or cases with the same name in Golem.
+fn check_twice(mut seen: Vec<str>, name: str, field: str) fails { std.meta.Refused } {
+    if seen.contains(name) { fail golem.derive.refuse(field, "the name `${name}` is taken already") }
+    seen.push(name.clone())
+}
+
+/// Checks the options of a field or parameter whose value travels as `ty`.
+/// Returns `SchemaPart.rich` and `SchemaPart.length`.
+fn check_options(
+    s: std.meta.Schema,
+    ty: std.meta.Ty,
+    attrs: Vec<std.meta.AttrArg>,
+    field: str,
+) -> (bool, u64) fails { std.meta.Refused } {
+    let limits = limit_keys(s, ty)
+    only_keys(attrs, "${ABOUT_KEYS} ${limits}", field)?
+    one_of(attrs, "direction", "input output inout", field)?
+    one_of(attrs, "kind", "file directory any", field)?
+
+    check_form(s, ty, field)?
+    check_lengths(attrs, field)?
+
+    // The type inside of an option decides about the form.
+    let inner = without_option(s, ty)
+    if limits.contains("units") { check_quantity(attrs, field)? } else { refuse_quantity(s, inner, field)? }
+
+    let limited_text = false
+    if std.meta.ty_node(s, inner) is .Str {
+        for key in ["min_length", "max_length", "regex", "languages"] {
+            if std.meta.has_attr(attrs, key)? { limited_text = true }
+        }
+    }
+    let length = std.meta.attr_int(attrs, "length", 0)?.to_u64()
+    (limited_text || length > 0, length)
+}
+
+/// `SchemaOptions` with the settings in `attrs`. The deriver has to declare
+/// `golem.SchemaOptions` and `golem.SchemaOptions.new`.
+fn options_code(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    attrs: Vec<std.meta.AttrArg>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    settings_code(mut b, s, "golem.SchemaOptions", attrs)?
+}
+
+/// The struct `name` with the settings in `attrs`, and otherwise what its `new`
+/// returns. The deriver has to declare both.
+fn settings_code(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    name: str,
+    attrs: Vec<std.meta.AttrArg>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let base = golem.derive.call(mut b, std.meta.declared_use(s, "${name}.new")?, [], [])
+    if attrs.is_empty() { return base }
+
+    let fields: Vec<std.meta.FieldInit> = []
+    for a in attrs {
+        let value = match a.value {
+            .Str { value } => golem.derive.text(mut b, value),
+            .Int { value } => golem.derive.num32(mut b, value.to_u32()),
+            .Bool { value } => golem.derive.flag(mut b, value),
+            _ => fail golem.derive.refuse("", "`${a.key}` cannot be set"),
+        }
+        fields.push(std.meta.FieldInit { name: a.key.clone(), value })
+    }
+    let ty = std.meta.declared_use(s, name)?
+    std.meta.push_expr(mut b, .StructUpdate { ty, type_args: [], fields: move fields, base })
+}
+
+/// Reads a field and checks its options.
+fn schema_part(s: std.meta.Schema, f: std.meta.Field) -> SchemaPart fails { std.meta.Refused } {
+    // A refined type can have a `Schema` of its own, as `std.text.Char` has.
+    let own = std.meta.has_impl(s, f.ty)
+    let refined: Option<(std.meta.Def, std.meta.Refined)> = match f.refined {
+        .Some(r) if !own => match std.meta.ty_node(s, f.ty) {
+            .Named { def, .. } => .Some((def, r.clone())),
+            _ => .None,
+        },
+        _ => .None,
+    }
+    let ty = if refined is .Some(r) { r.1.base } else { f.ty }
+
+    let (rich, length) = check_options(s, ty, f.attrs, f.name)?
+
+    SchemaPart {
+        field: f.name.clone(),
+        name: golem_name(f.attrs, f.name)?,
+        doc: f.doc.clone(),
+        attrs: f.attrs.clone(),
+        ty,
+        refined,
+        rich,
+        length,
+    }
+}
+
+/// Whether describing the part takes more than its type.
+fn SchemaPart.has_limits(q: SchemaPart) -> bool { q.refined.is_some() || has_options(q.attrs) }
+
+/// Whether there is an option besides the name, which is passed separately.
+fn has_options(attrs: Vec<std.meta.AttrArg>) -> bool {
+    for a in attrs { if a.key != "name" { return true } }
+    false
+}
+
+/// The rule of the refined type as it is written, or an empty text.
+fn SchemaPart.rule(q: SchemaPart) -> str {
+    match q.refined { .Some(r) => r.1.rule.clone(), .None => "" }
+}

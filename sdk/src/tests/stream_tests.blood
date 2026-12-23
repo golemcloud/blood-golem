@@ -1,0 +1,59 @@
+/// Streams inside of values. What they carry is tested on Golem, with
+/// `examples/features`: here is no host that could move an item.
+namespace golem.tests;
+
+@derive(golem.Schema)
+pub struct Feed { pub label: str, pub items: golem.Stream<u32>, pub more: Vec<golem.Stream<golem.Stream<str>>> }
+
+fn feed_stream<T: ?Discard>(h: u32) -> golem.Stream<T> {
+    golem.Stream.from_raw<T>(golem.core.types.SchemaValueStream.from_raw(h))
+}
+
+fn streams_in(t: golem.core.types.SchemaValueTree) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in t.value_nodes { if n is .StreamValue(h) { out.push(h.raw()) } }
+    out
+}
+
+fn feed(n: u32) -> Feed {
+    let more = Vec.new_linear<golem.Stream<golem.Stream<str>>>()
+    for i in 0u32..n { more.push_linear(feed_stream(50 + i)) }
+    Feed { label: "f", items: feed_stream(7), more: move more }
+}
+
+test "streams keep their order and have one owner" {
+    for n in 0u32..5 {
+        let want = [7u32].to_vec()
+        for i in 0u32..n { want.push(50 + i) }
+
+        let t = golem.pack(feed(n))
+        assert streams_in(t) == want
+        let back = {
+            defer golem.forget_tree(move t)
+            golem.from_tree<Feed>(t)?
+        }
+        let again = golem.pack(move back)
+        assert streams_in(again) == want
+        golem.forget_tree(move again)
+    }
+}
+
+test "the type of a stream names the type of its items" {
+    let g = golem.graph_of<golem.Stream<golem.Stream<str>>>()
+    let .StreamType(.Some(outer)) = g.type_nodes[g.root.to_u64()].body else { assert false; return }
+    let .StreamType(.Some(inner)) = g.type_nodes[outer.to_u64()].body else { assert false; return }
+    assert g.type_nodes[inner.to_u64()].body is .StringType
+
+    assert golem.Schema.type_id<golem.Stream<u32>>() != golem.Schema.type_id<golem.Stream<u64>>()
+}
+
+test "something else is no stream" {
+    let t = golem.pack(3u32)
+    let why = try {
+        let s = golem.from_tree<golem.Stream<u32>>(t)?
+        golem.Schema.forget(move s)
+        "accepted"
+    } catch { golem.BadValue { reason } => reason }
+    golem.forget_tree(move t)
+    assert why == "expected a stream"
+}

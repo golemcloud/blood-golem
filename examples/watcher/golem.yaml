@@ -1,0 +1,13 @@
+manifestVersion: 1.6.0
+app: blood-watcher
+environments:
+  local:
+    server: local
+components:
+  blood:watcher:
+    dir: .
+    build:
+      - command: ../../sdk/build-component.sh . golem-temp/watcher.wasm log-processor
+        sources: [src, ../../sdk/src, ../../sdk/bindings]
+        targets: [golem-temp/watcher.wasm]
+    componentWasm: golem-temp/watcher.wasm

@@ -1,0 +1,92 @@
+/// Quotas: limits on a resource that all agents share. `golem.yaml` declares
+/// them under `resourceDefaults`, and says what happens when one runs out.
+namespace golem;
+
+/// The right to use some of a resource.
+///
+/// ```
+/// let calls = golem.Quota.new("api-calls", 1)
+/// defer golem.Quota.close(move calls)
+///
+/// let answer = calls.using(mut cx.io, 1, { mut io, mut used =>
+///     ask_service(mut io)?
+/// })?
+/// ```
+pub linear struct Quota { priv raw: golem.core.types.QuotaToken }
+
+/// The quota is used up, and its policy is `reject`. `wait` tells when to try
+/// again, if Golem knows.
+pub struct QuotaExceeded { pub wait: Option<std.time.Duration> }
+
+/// Asks for a part of the resource `name`. `expected` is what a reservation
+/// usually needs; Golem uses it to be fair to all agents.
+pub fn Quota.new(name: str, expected: u64) -> Quota needs { golem.Api } {
+    Quota { raw: golem.quota.types.new_token(name, expected) }
+}
+
+pub fn Quota.close(move q: Quota) needs { golem.Api } {
+    golem.core.types.QuotaToken.close(q.into_raw())
+}
+
+pub fn Quota.from_raw(move raw: golem.core.types.QuotaToken) -> Quota { Quota { raw } }
+
+pub fn Quota.into_raw(move q: Quota) -> golem.core.types.QuotaToken {
+    let Quota { raw } = move q
+    raw
+}
+
+/// Splits off a part, for example for another agent. `expected` moves from this
+/// quota to the new one, and must not be more than this one has.
+pub fn Quota.split(q: Quota, expected: u64) -> Quota needs { golem.Api } {
+    Quota { raw: golem.quota.types.split(q.raw, expected) }
+}
+
+/// Takes back a part that `split` made.
+pub fn Quota.merge(q: Quota, move part: Quota) needs { golem.Api } {
+    golem.quota.types.merge(q.raw, part.into_raw())
+}
+
+/// Part of a quota that is set aside for one piece of work. The quota cannot be
+/// closed, merged or given away as long as it is open.
+pub linear struct Reservation { priv raw: golem.quota.types.Reservation, priv quota: view Quota }
+
+/// Sets `amount` aside. When the policy is `throttle`, this waits for it.
+pub fn Quota.reserve(q: Quota, amount: u64) -> Reservation needs { golem.Api } fails { QuotaExceeded } {
+    Reservation { raw: golem.quota.types.reserve(q.raw, amount) catch { e => fail exceeded(e) }, quota: q }
+}
+
+fn exceeded(e: golem.quota.types.FailedReservation) -> QuotaExceeded {
+    QuotaExceeded {
+        wait: match e.estimated_wait_nanos {
+            .Some(ns) => .Some(golem.duration(ns)),
+            .None => .None,
+        }
+    }
+}
+
+/// Reports what the work really used, which may be more than the reservation.
+pub fn Reservation.commit(move r: Reservation, used: u64) needs { golem.Api } {
+    let Reservation { raw, .. } = move r
+    golem.quota.types.Reservation.commit(move raw, used)
+}
+
+/// Gives up a reservation without a report. All of it counts as used.
+pub fn Reservation.close(move r: Reservation) needs { golem.Api } {
+    let Reservation { raw, .. } = move r
+    golem.quota.types.Reservation.close(move raw)
+}
+
+/// Reserves `amount` for the time that `f` runs. `f` can change its last
+/// parameter to what it really used. All of `amount` counts as used when it
+/// does not, also when `f` fails.
+pub fn Quota.using<R>(
+    q: Quota,
+    mut io: golem.Io,
+    amount: u64,
+    f: (mut golem.Io, mut u64) -> R from {} fails E,
+) -> R needs { golem.Api } fails { QuotaExceeded, E } {
+    let reservation = q.reserve(amount)?
+    let used = amount
+    defer Reservation.commit(move reservation, used)
+    f(mut io, mut used)?
+}

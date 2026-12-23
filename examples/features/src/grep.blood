@@ -1,0 +1,147 @@
+/// A tool: something that people, models and agents call like a program on a
+/// command line. It has no state, and every call gets a fresh instance.
+///
+/// ```
+/// some-program | grep apple --ignore-case
+/// grep count apple -- "an apple" "a pear"
+/// grep text shout "hello"
+/// ```
+namespace features;
+
+/// When to mark the matches.
+@derive(golem.Schema, Eq, Show)
+pub enum Mark { Never, Always }
+
+/// A line that matches.
+@derive(golem.Schema, Eq, Show)
+pub struct Hit { pub line: u32, pub text: str }
+
+/// The pattern is no pattern.
+@derive(golem.Schema, Eq, Show)
+pub struct BadPattern { pub why: str }
+
+/// No line matches.
+@derive(golem.Schema, Eq, Show)
+pub struct NoMatch {}
+
+/// Searches text.
+/// It finds words, not regular expressions.
+@golem.Tool(version: "1.0.0", groups: "text (t): Changes text.")
+@derive(golem.Tool)
+pub service Grep {
+    /// Searches the standard input, and prints the lines that match.
+    @golem.arg.doc(pattern: "What to look for.", max_count: "Stops after this many lines.")
+    @golem.arg.short(ignore_case: "i", max_count: "n")
+    @golem.arg.default(max_count: 100, mark: "Never")
+    @golem.arg.global(mark: "")
+    @golem.arg.bare(mark: true)
+    @golem.arg.mime(stdin: "text/plain", stdout: "text/plain")
+    @golem.arg.required(stdin: true)
+    @golem.rules(exclusive: "ignore_case, exact")
+    @golem.exit_codes(NoMatch: 3)
+    @golem.usage_errors(BadPattern: true)
+    @golem.formatters(lines: "One line for each hit.", table: "With line numbers.")
+    @golem.command(formatter: "lines", examples: "Finds apples: grep apple --stdin fruits.txt")
+    fn run(
+        mut io: golem.Io,
+        pattern: str,
+        ignore_case: bool,
+        exact: bool,
+        max_count: u32,
+        mark: Mark,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+        mut stderr: golem.Output,
+    ) -> Vec<Hit> fails { golem.Cancelled, BadPattern, NoMatch, golem.InputFailed }
+
+    /// Counts the lines that match.
+    @golem.command(read_only: true, idempotent: true, destructive: false, open_world: false)
+    @golem.arg.tail(lines: true)
+    @golem.arg.separator(lines: "--")
+    @golem.arg.verbatim(lines: true)
+    @golem.arg.default(mark: "Never")
+    @golem.arg.bare(mark: true)
+    @golem.arg.global(mark: "")
+    fn count(pattern: str, lines: Vec<str>, mark: Mark, weight: Map<str, u32>, minus: Option<u32>) -> u32
+
+    /// Says it louder.
+    @golem.command(path: "text shout", aliases: "yell")
+    fn shout(text: str, who: golem.agent.common.Principal) -> str
+
+    /// Says it several times. It checks more than its description can say.
+    @golem.command(path: "text repeat")
+    fn repeat(text: str, times: u32) -> str fails { golem.InvalidInput, golem.ConstraintViolation }
+
+    /// Ends like a program, with this status.
+    fn leave(status: u8) -> golem.tool.ProcessExitStatus
+
+    /// Returns nothing.
+    fn nothing()
+}
+
+/// Changes the case of the letters `a` to `z`, and leaves all others alone.
+fn change_case(s: str, up: bool) -> str {
+    let out = std.bytes.of_str(s)
+    for i in 0..out.len() {
+        let c = out[i]
+        if up && c >= 97 && c <= 122 { out[i] = c - 32 }
+        if !up && c >= 65 && c <= 90 { out[i] = c + 32 }
+    }
+    std.text.from_utf8_slice(out) catch { _ => s.clone() }
+}
+
+fn lower_if(on: bool, s: str) -> str { if on { change_case(s, false) } else { s.clone() } }
+
+layer Grep.Live: Grep needs { golem.Api } {
+    fn run(
+        mut io: golem.Io,
+        pattern: str,
+        ignore_case: bool,
+        exact: bool,
+        max_count: u32,
+        mark: Mark,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+        mut stderr: golem.Output,
+    ) -> Vec<Hit> fails { golem.Cancelled, BadPattern, NoMatch, golem.InputFailed } {
+        if pattern.is_empty() { fail BadPattern { why: "it is empty" } }
+        let wanted = lower_if(ignore_case, pattern)
+
+        let hits: Vec<Hit> = []
+        let line = 0u32
+        for text in stdin.read_text(mut io)?.split("\n") {
+            line = line + 1
+            if hits.len() == max_count.to_u64() { break }
+
+            let found = lower_if(ignore_case, text)
+            if (if exact { found == wanted } else { found.contains(wanted) }) {
+                hits.push(Hit { line, text: text.clone() })
+                let shown = if mark is .Always { "> ${text}\n" } else { "${text}\n" }
+                if !stdout.write_text(mut io, shown)? { break }
+            }
+        }
+
+        stderr.write_text(mut io, "${hits.len()} of ${line} lines\n")?
+        if hits.is_empty() { fail NoMatch {} }
+        hits
+    }
+
+    fn count(pattern: str, lines: Vec<str>, mark: Mark, weight: Map<str, u32>, minus: Option<u32>) -> u32 {
+        let n = 0u32
+        for x in lines { if x.contains(pattern) { n = n + 1 } }
+        for w in weight.values_view() { n = n + w }
+        n - (minus ?? 0)
+    }
+
+    fn shout(text: str, who: golem.agent.common.Principal) -> str { "${change_case(text, true)}!" }
+
+    fn repeat(text: str, times: u32) -> str fails { golem.InvalidInput, golem.ConstraintViolation } {
+        if text.is_empty() { fail golem.InvalidInput { reason: "there is nothing to say" } }
+        if text.len() * times.to_u64() > 100 { fail golem.ConstraintViolation { reason: "that is too much to say" } }
+        std.text.join([text.clone() for _ in 0u32..times], " ")
+    }
+
+    fn leave(status: u8) -> golem.tool.ProcessExitStatus { golem.tool.ProcessExitStatus { exit_code: status } }
+
+    fn nothing() {}
+}

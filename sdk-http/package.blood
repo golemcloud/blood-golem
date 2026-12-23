@@ -1,0 +1,13 @@
+/// Connects Blood's own HTTP client to Golem. Libraries that ask for
+/// `http.Client` then work inside agents without a change.
+Package {
+    name: "golem.http"
+    deps: [
+        Dep { name: "golem", source: .Path { path: "../sdk" }, allow_ffi: true }
+        Dep {
+            name: "http", source: .Blood
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

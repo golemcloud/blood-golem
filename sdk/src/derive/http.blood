@@ -1,0 +1,505 @@
+/// The HTTP part of `@derive(golem.Agent)`: mounts, endpoints and served files.
+///
+/// Golem checks all of this again when a component is deployed, in the words of
+/// its own API. Here a mistake is found while the agent compiles.
+namespace golem;
+
+// ---- paths
+
+/// What a path such as `/items/{id}/{*rest}?q={query}` names.
+struct Route {
+    /// The parameters that are one segment each.
+    path: Vec<str>,
+    /// The parameter that takes the rest of the path, or an empty text.
+    rest: str,
+    /// The keys of the query with their parameters.
+    query: Vec<(str, str)>,
+}
+
+/// Reads a path that was written in the attribute `of`.
+fn read_route(path: str, of: str) -> Route fails { std.meta.Refused } {
+    let (route, query) = golem.split_query(path)
+    if !route.starts_with("/") { fail golem.derive.refuse(of, "`${path}` has to start with /") }
+    if path.split("?").len() > 2 { fail golem.derive.refuse(of, "`${path}` has more than one ?; join parameters with &") }
+
+    let out = Route { path: [], rest: "", query: [] }
+    let seen: Vec<str> = []
+
+    let segments = route.split("/")
+    for i in 1..segments.len() {
+        let s = segments[i]
+        if s.is_empty() {
+            if segments.len() > 2 { fail golem.derive.refuse(of, "`${path}` has an empty segment") }
+            continue
+        }
+
+        if !s.contains("{") && !s.contains("}") {
+            if !is_segment(s) { fail golem.derive.refuse(of, "`${s}` cannot be a part of a path") }
+            continue
+        }
+        if !s.starts_with("{") || !s.ends_with("}") || s.len() < 3 {
+            fail golem.derive.refuse(of, "`${s}` mixes text and a parameter; a segment is one or the other")
+        }
+
+        // Golem fills these two in itself.
+        let name: str = s[1..s.len() - 1].clone()
+        if name == "agent-type" || name == "agent-version" { continue }
+
+        if name.starts_with("*") {
+            if i != segments.len() - 1 { fail golem.derive.refuse(of, "`${s}` can only end a path") }
+            out.rest = name[1..].clone()
+            name = out.rest.clone()
+        } else {
+            out.path.push(name.clone())
+        }
+        check_once(mut seen, name, path, of)?
+    }
+
+    let keys: Vec<str> = []
+    for q in query {
+        if q.1.is_empty() {
+            fail golem.derive.refuse(of, "write query parameters as `key={param}`, not `${q.0}`")
+        }
+        if keys.contains(q.0) { fail golem.derive.refuse(of, "`${path}` has the query key `${q.0}` twice") }
+        keys.push(q.0.clone())
+        check_once(mut seen, q.1, path, of)?
+        out.query.push(q.clone())
+    }
+    out
+}
+
+/// The path without its query and without the names of its parameters.
+fn route_shape(path: str) -> str {
+    let out = ""
+    for s in golem.split_query(path).0.split("/") {
+        if s.is_empty() { continue }
+        out.push(if s.starts_with("{*") { "/{*}" } else if s.starts_with("{") { "/{}" } else { "/${s}" })
+    }
+    out
+}
+
+fn check_once(mut seen: Vec<str>, name: str, path: str, of: str) fails { std.meta.Refused } {
+    if seen.contains(name) { fail golem.derive.refuse(of, "`${path}` names `${name}` twice") }
+    seen.push(name.clone())
+}
+
+/// Whether Golem takes `s` as one part of a path.
+fn is_segment(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." { return false }
+    let before = 0u8
+    for b in std.bytes.of_str(s) {
+        if b < 32 || b == 127 || b == '/' || b == '\\' { return false }
+        // The control characters from U+0080 to U+009F, in UTF-8.
+        if before == 194 && b < 160 { return false }
+        before = b
+    }
+    true
+}
+
+// ---- parameters
+
+/// Whether a value of the type can be written into a path: a text, number,
+/// boolean, character, or an enum without values.
+fn is_plain_type(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    match std.meta.ty_node(s, base_of(s, ty)) {
+        .Str | .Scalar { .. } => true,
+        .Named { def, .. } => {
+            if path_of(s, def) == "std.text.Char" { return true }
+            let .Enum { variants, .. } = std.meta.def_info(s, def).shape else { return false }
+            for v in variants { if !v.fields.is_empty() { return false } }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Refuses a parameter that cannot come from a path, or with `loose` from a
+/// query or header, where it can also be optional or a list.
+fn check_bound(s: std.meta.Schema, q: AgentParam, loose: bool, of: str) fails { std.meta.Refused } {
+    let ty = q.wire
+    if loose && ["std.Option", "std.Vec"].to_vec().contains(type_path(s, ty)) {
+        if std.meta.ty_node(s, ty) is .Named { args, .. } { ty = args[0] }
+    }
+    if q.rich {
+        fail golem.derive.refuse(of, "`${q.name}` has a limited length or form, which only a body can have")
+    }
+    if !is_plain_type(s, ty) {
+        fail golem.derive.refuse(
+            of,
+            if loose {
+                "`${q.name}` comes from a query or header, so it has to be a text, number, boolean, character or enum without values, or an option or list of those"
+            } else {
+                "`${q.name}` comes from the path, so it has to be a text, number, boolean, character or enum without values"
+            },
+        )
+    }
+}
+
+/// The parameter `name`, which a caller passes.
+fn find_param(params: Vec<AgentParam>, name: str) -> Option<AgentParam> {
+    for q in params { if q.name == name && !q.injected() { return .Some(q.clone()) } }
+    .None
+}
+
+/// Whether the parameter is a whole body when it is the only one there.
+fn is_raw_body(s: std.meta.Schema, q: AgentParam) -> bool {
+    let limited_text = q.rich && std.meta.ty_node(s, q.wire) is .Str
+    limited_text || ["golem.Text", "golem.TextSource", "golem.Binary", "golem.BinarySource"].to_vec().contains(
+        type_path(s, q.wire),
+    )
+}
+
+// ---- mounts
+
+/// `mount` and everything that depends on it.
+fn AgentPlan.about_mount(
+    mut p: AgentPlan,
+    mount: str,
+    params: Vec<AgentParam>,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let attrs = p.options
+    let route = read_route(mount, "mount")?
+    if !route.rest.is_empty() { fail golem.derive.refuse("mount", "{*${route.rest}} can only end the path of an endpoint") }
+    if !route.query.is_empty() { fail golem.derive.refuse("mount", "a mount path has no query") }
+
+    // The path has to name each parameter of `new`, and nothing else.
+    for q in params {
+        if q.injected() { continue }
+        if !route.path.contains(q.name) {
+            fail golem.derive.refuse("mount", "`${mount}` has to contain {${q.name}}")
+        }
+        check_bound(p.s, q, false, "mount")?
+    }
+    let phantom_id = std.meta.attr_str(attrs, "phantom_id", "")?
+    for name in route.path {
+        // A part of the path is for `new` or for `phantom_id`, but not for both.
+        if find_param(params, name).is_some() == (phantom_id == "{${name}}") {
+            fail golem.derive.refuse("mount", "{${name}} has to name a parameter of `new`, or be the `phantom_id`")
+        }
+    }
+
+    let hook = std.meta.attr_str(attrs, "webhook", "")?
+    if !hook.is_empty() {
+        let parts = read_route(hook, "webhook")?
+        if !parts.path.is_empty() || !parts.rest.is_empty() || !parts.query.is_empty() {
+            fail golem.derive.refuse("webhook", "`${hook}` cannot have parameters")
+        }
+    }
+
+    let info = p.info()
+    let path = p.str(mount)
+    let auth = p.flag(std.meta.attr_bool(attrs, "auth")?)
+    let cors = p.str(std.meta.attr_str(attrs, "cors", "")?)
+    let phantom = p.flag(std.meta.attr_bool(attrs, "phantom")?)
+    let webhook = p.str(hook)
+    steps.push(p.call("AgentInfo.mount", [], [info, path, auth, cors, phantom, webhook])?)
+
+    p.about_phantom_id(phantom_id, params, route.path, mut steps)?
+    p.about_files(params, mut steps)?
+}
+
+/// `phantom_id: "{part}"` or `phantom_id: "?query"`.
+fn AgentPlan.about_phantom_id(
+    mut p: AgentPlan,
+    phantom_id: str,
+    params: Vec<AgentParam>,
+    bound: Vec<str>,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let optional = std.meta.attr_bool(p.options, "phantom_id_optional")?
+    if phantom_id.is_empty() {
+        if optional { fail golem.derive.refuse("phantom_id_optional", "it needs `phantom_id`") }
+        return
+    }
+    if std.meta.attr_bool(p.options, "ephemeral")? || !std.meta.attr_str(p.options, "files", "")?.is_empty() {
+        fail golem.derive.refuse("phantom_id", "it needs a durable agent that serves no files")
+    }
+
+    let in_path = phantom_id.starts_with("{") && phantom_id.ends_with("}") && phantom_id.len() > 2
+    if !in_path && !(phantom_id.starts_with("?") && phantom_id.len() > 1) {
+        fail golem.derive.refuse("phantom_id", "write `{name}` or `?name`, not `${phantom_id}`")
+    }
+    let word: str = if in_path { phantom_id[1..phantom_id.len() - 1].clone() } else { phantom_id[1..].clone() }
+    for q in params {
+        // `Principal` and `Settings` count too, although callers do not pass them.
+        if q.name == word { fail golem.derive.refuse("phantom_id", "`new` has a parameter `${word}` already") }
+    }
+    if in_path && !bound.contains(word) {
+        fail golem.derive.refuse("phantom_id", "`mount` has no {${word}}")
+    }
+
+    let info = p.info()
+    let name = p.str(word)
+    let place = p.flag(in_path)
+    let maybe = p.flag(optional)
+    steps.push(p.call("AgentInfo.phantom_id", [], [info, name, place, maybe])?)
+}
+
+// ---- files
+
+/// Headers that Golem sets itself on the files it serves.
+const FILE_HEADERS: str = "age accept-ranges cache-control connection content-encoding content-length content-range content-type etag expires keep-alive last-modified pragma proxy-authenticate proxy-authorization proxy-connection te trailer transfer-encoding upgrade vary x-content-type-options"
+
+/// Whether `name` can be the name of an HTTP header.
+fn is_header_name(name: str) -> bool {
+    let marks = std.bytes.of_str("!#$%&'*+-.^_`|~")
+    for b in std.bytes.of_str(std.text.lower(name)) {
+        let word = b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
+        if !word && !marks.contains(b) { return false }
+    }
+    !name.is_empty()
+}
+
+/// Refuses a line of `file_headers` that Golem does not take.
+fn check_file_header(name: str, value: str, mut seen: Vec<str>) fails { std.meta.Refused } {
+    let lower = std.text.lower(name)
+    if !is_header_name(name) { fail golem.derive.refuse("file_headers", "`${name}` is no name of a header") }
+
+    for b in std.bytes.of_str(value) {
+        if b < 32 && b != '\t' || b == 127 {
+            fail golem.derive.refuse("file_headers", "the value of `${name}` has a control character")
+        }
+    }
+    if FILE_HEADERS.split(" ").contains(lower) || lower.starts_with("access-control-") {
+        fail golem.derive.refuse("file_headers", "Golem sets `${name}` itself")
+    }
+    if seen.contains(lower) { fail golem.derive.refuse("file_headers", "`${name}` is there twice") }
+    seen.push(lower)
+}
+
+/// Refuses a pair of `files` that Golem does not take. Only a public path that
+/// ends in `/*` can stand for a whole directory.
+fn check_file(public: str, file: str) fails { std.meta.Refused } {
+    let whole = public.ends_with("/*")
+    let shown: str = if whole { public[0..public.len() - 2].clone() } else { public.clone() }
+
+    let problem = if !public.starts_with("/") {
+        "`${public}` has to start with /"
+    } else if !file.starts_with("/") {
+        "`${file}` has to start with /"
+    } else if shown.contains("*") {
+        "`${public}`: * can only end a path, as in /assets/*"
+    } else if file.contains("$") {
+        "`${file}` cannot contain $"
+    } else if public.contains("%") || public.contains("?") || public.contains("#") {
+        "`${public}`: write the name as it is, without %, ? and #"
+    } else if file == "/" && !whole {
+        "/ is a directory; serve it with /*=/"
+    } else {
+        ""
+    }
+    if !problem.is_empty() { fail golem.derive.refuse("files", problem) }
+
+    for path in [shown, file.clone()] {
+        if path.is_empty() || path == "/" { continue }
+        let parts: str = path[1..].clone()
+        for part in parts.split("/") {
+            if !is_segment(part) { fail golem.derive.refuse("files", "`${path}` has a part that is no name") }
+        }
+    }
+}
+
+/// `files` and `file_headers`.
+fn AgentPlan.about_files(
+    mut p: AgentPlan,
+    params: Vec<AgentParam>,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let files = std.meta.attr_str(p.options, "files", "")?
+    let headers = std.meta.attr_str(p.options, "file_headers", "")?
+
+    if files.trim().is_empty() {
+        if !headers.is_empty() { fail golem.derive.refuse("file_headers", "there are no `files`") }
+        return
+    }
+    if std.meta.attr_bool(p.options, "ephemeral")? || std.meta.attr_bool(p.options, "phantom")? {
+        fail golem.derive.refuse("files", "only a durable agent that is no phantom can serve its files")
+    }
+    for q in params {
+        if q.principal { fail golem.derive.refuse("files", "an agent that serves files cannot take `${q.name}` in `new`") }
+    }
+
+    let served: Vec<str> = []
+    for pair in files.split(",") {
+        if pair.trim().is_empty() { continue }
+
+        let kv = pair.split("=")
+        if kv.len() != 2 { fail golem.derive.refuse("files", "write `/public=/file`, not `${pair}`") }
+        check_file(kv[0].trim(), kv[1].trim())?
+
+        // A router tries the files for a path one after the other.
+        let entry = if p.router { "${kv[0].trim()}=${kv[1].trim()}" } else { kv[0].trim() }
+        if served.contains(entry) { fail golem.derive.refuse("files", "`${entry}` is there twice") }
+        served.push(entry)
+
+        let info = p.info()
+        let public = p.str(kv[0].trim())
+        let file = p.str(kv[1].trim())
+        steps.push(p.call("AgentInfo.files", [], [info, public, file])?)
+    }
+
+    let seen: Vec<str> = []
+    for line in headers.split("\n") {
+        if line.trim().is_empty() { continue }
+
+        let kv = std.text.split_once(line, ":") catch { _ =>
+            fail golem.derive.refuse("file_headers", "write `Name: value`, not `${line}`")
+        }
+        check_file_header(kv.before.trim(), kv.after.trim(), mut seen)?
+
+        let info = p.info()
+        let name = p.str(kv.before.trim())
+        let value = p.str(kv.after.trim())
+        steps.push(p.call("AgentInfo.file_header", [], [info, name, value])?)
+    }
+}
+
+// ---- endpoints
+
+/// `@golem.get(path: .., headers: .., auth: .., cors: ..)` on a method, or
+/// another verb. Each path becomes an endpoint of its own.
+fn AgentPlan.about_endpoint(
+    mut p: AgentPlan,
+    m: AgentMethod,
+    verb: str,
+    args: Vec<std.meta.AttrArg>,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    if std.meta.attr_str(p.options, "mount", "")?.is_empty() {
+        fail golem.derive.refuse(m.name, "an endpoint needs `mount` in `@golem.Agent(..)`")
+    }
+    known_keys(args, "golem.${verb}", ["path", "headers", "auth", "cors"])?
+    if type_path(p.s, m.result) == "golem.Multimodal" {
+        fail golem.derive.refuse(m.name, "an endpoint cannot answer with `golem.Multimodal`")
+    }
+
+    // 0: open, 1: only for known users, 2: as the mount says.
+    let access: u32 = if !std.meta.has_attr(args, "auth")? {
+        2
+    } else if std.meta.attr_bool(args, "auth")? {
+        1
+    } else {
+        0
+    }
+
+    let streams = !p.stream_slots(m)?.is_empty()
+    let headers = std.meta.attr_str(args, "headers", "")?
+    for path in std.meta.attr_str(args, "path", "/")?.split(",") {
+        let path = path.trim()
+        p.check_endpoint(m, verb, path, headers)?
+        if streams { p.check_stream_path(m, path)? }
+
+        // Golem cannot tell two routes apart by the names of their parameters. A
+        // method with streams is always called with PUT, whatever the verb says.
+        let shape = "${if streams { "put_" } else { verb.clone() }} ${route_shape(path)}"
+        if p.routes.contains(shape) {
+            fail golem.derive.refuse(m.name, "another endpoint takes the same requests as `${path}`")
+        }
+        p.routes.push(shape)
+        if streams { p.add_stream_routes(m, path)? }
+
+        let info = p.info()
+        let word = p.str(match verb { "put_" => "put", _ => verb.clone() })
+        let route = p.str(path)
+        let heads = p.str(headers)
+        let auth = golem.derive.read(golem.derive.num32(mut p.b, access))
+        let cors = p.str(std.meta.attr_str(args, "cors", "")?)
+        steps.push(p.call("AgentInfo.endpoint", [], [info, word, route, heads, auth, cors])?)
+    }
+}
+
+/// The requests that Golem adds for each endpoint with streams.
+fn AgentPlan.add_stream_routes(mut p: AgentPlan, m: AgentMethod, path: str) fails { std.meta.Refused } {
+    let base = route_shape(path)
+    let call = "${base}/invocations/{}"
+    let fork = "${base}/forks/{}/invocations/{}"
+    for (place, verbs) in [
+        (call.clone(), "put_ head get delete"),
+        ("${call}/streams/{}", "put_ head get delete post"),
+        (fork.clone(), "head get"),
+        ("${fork}/streams/{}", "put_ head get delete post"),
+    ] {
+        for verb in verbs.split(" ") {
+            let shape = "${verb} ${place}"
+            if p.routes.contains(shape) {
+                fail golem.derive.refuse(m.name, "another endpoint takes the same requests as the streams of `${path}`")
+            }
+            p.routes.push(shape)
+        }
+    }
+}
+
+/// The path and the headers may only name parameters of the method, each of
+/// them once. The other parameters come from the body.
+fn AgentPlan.check_endpoint(
+    p: AgentPlan,
+    m: AgentMethod,
+    verb: str,
+    path: str,
+    headers: str,
+) fails { std.meta.Refused } {
+    let route = read_route(path, m.name)?
+
+    // Name by name, with whether the place also takes options and lists.
+    let bound: Vec<(str, bool)> = [(name.clone(), false) for name in route.path]
+    if !route.rest.is_empty() { bound.push((route.rest.clone(), false)) }
+    for q in route.query { bound.push((q.1.clone(), true)) }
+    for h in headers.split(",") {
+        if h.trim().is_empty() { continue }
+        let kv = h.split("=")
+        if kv.len() != 2 { fail golem.derive.refuse(m.name, "write headers as `X-Name=param`, not `${h}`") }
+        if !is_header_name(kv[0].trim()) {
+            fail golem.derive.refuse(m.name, "`${kv[0].trim()}` is no name of a header")
+        }
+        bound.push((kv[1].trim(), true))
+    }
+
+    let taken: Vec<str> = []
+    for (name, loose) in bound {
+        let .Some(q) = find_param(m.params, name) else {
+            fail golem.derive.refuse(m.name, "`${path}` names `${name}`, which is not a parameter")
+        }
+        if argument_of(p.s, q.ty, "golem.Stream").is_some() {
+            fail golem.derive.refuse(m.name, "`${name}` is a stream, which has a URL of its own")
+        }
+        if taken.contains(name) { fail golem.derive.refuse(m.name, "`${name}` comes from two places") }
+        taken.push(name.clone())
+        check_bound(p.s, q, loose, m.name)?
+
+        if name == route.rest && !(std.meta.ty_node(p.s, q.wire) is .Str) {
+            fail golem.derive.refuse(m.name, "{*${name}} is the rest of a path, so `${name}` has to be a `str`")
+        }
+    }
+
+    // A raw text or raw bytes are the whole body, so nothing fits beside them.
+    // Streams are not in the body.
+    let body: Vec<AgentParam> = []
+    for q in m.params {
+        if q.injected() || taken.contains(q.name) || argument_of(p.s, q.ty, "golem.Stream").is_some() { continue }
+        body.push(q.clone())
+    }
+    if !body.is_empty() && (verb == "get" || verb == "head") {
+        fail golem.derive.refuse(
+            m.name,
+            "`${path}` does not name `${body[0].name}`, and a ${verb} request has no body for it",
+        )
+    }
+    if body.len() > 1 {
+        for q in body {
+            if is_raw_body(p.s, q) {
+                fail golem.derive.refuse(m.name, "`${q.name}` is a whole body, so no other parameter can be in the body")
+            }
+        }
+    }
+
+    let phantom_id = std.meta.attr_str(p.options, "phantom_id", "")?
+    let names = route.path.clone()
+    if !route.rest.is_empty() { names.push(route.rest.clone()) }
+    for name in names {
+        if phantom_id == "{${name}}" { fail golem.derive.refuse(m.name, "{${name}} is the `phantom_id` already") }
+    }
+    for q in route.query {
+        if phantom_id == "?${q.0}" { fail golem.derive.refuse(m.name, "?${q.0} is the `phantom_id` already") }
+    }
+}

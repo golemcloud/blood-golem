@@ -1,0 +1,79 @@
+/// `golem.problems()`: mistakes that only show when the whole application is there.
+namespace golem.tests;
+
+/// Two agents with one name, a type that Golem refuses, a tool twice, and a
+/// middleware for commands that its tool does not have.
+layer Mistakes: golem.Component needs { golem.Api } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        if call.step("")? == 0 {
+            call.describe(about_agent("Till"))
+            call.describe(about_agent("Till"))
+
+            let odd = golem.AgentInfo.new("Odd", "", false, 0)
+            odd.param<Boxed<Option<Option<u8>>>>("deep", "", golem.SchemaOptions.new())
+            odd.constructor("", "")
+            call.describe(move odd)
+        }
+        if call.tool_step("")? == 0 {
+            call.describe_tool(FindText.describe())
+            call.describe_tool(FindText.describe())
+        }
+        if call.middleware_step("")? == 0 { call.describe_middleware(WrongFind.describe()) }
+    }
+}
+
+layer Nothing: golem.Component needs { golem.Api } { fn serve(mut call: golem.Call) fails { golem.Cancelled } {} }
+
+fn about_agent(name: str) -> golem.AgentInfo {
+    let d = golem.AgentInfo.new(name, "", false, 0)
+    d.constructor("", "")
+    d
+}
+
+test "mistakes of the whole application are found" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Mistakes } {
+            let found = golem.problems()
+            assert mentions(found, "the agents: the name `Till` is taken already")
+            assert mentions(found, "the agent `Odd`: ")
+            assert mentions(found, "the tools: the name `find-text` is taken already")
+            assert mentions(found, "the middleware `wrong-find`: ")
+        }
+        provide { Nothing } { assert golem.problems() == [] }
+    }
+}
+
+@derive(golem.Schema, Eq, Show) pub struct Zero {}
+@derive(golem.Schema, Eq, Show) pub struct Ample { pub n: u8 }
+@derive(golem.Schema, Eq, Show) pub struct Middling { pub s: str }
+
+@derive(golem.Agent)
+service Failing {
+    fn new() -> u8
+    fn go(state: u8, how: u8) fails { Zero, Middling, Ample }
+}
+
+layer Failing.Live: Failing {
+    fn new() -> u8 { 0 }
+
+    fn go(state: u8, how: u8) fails { Zero, Middling, Ample } {
+        match how { 0 => fail Zero {}, 1 => fail Middling { s: "m" }, 2 => fail Ample { n: 9 }, _ => () }
+    }
+}
+
+layer OnlyFailing: golem.Component needs { golem.Api, Failing } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { Failing.serve(mut call)? }
+}
+
+test "failures have the order of their names, whatever else a program holds" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Failing.Live, OnlyFailing } {
+            let about = golem.all_agents()[0]
+            let .Single(out) = about.methods[0].output_schema else { assert false; return }
+            let .ResultType(both) = about.schema.type_nodes[out.to_u64()].body else { assert false; return }
+            let .Some(err) = both.err else { assert false; return }
+            let .VariantType(cases) = about.schema.type_nodes[err.to_u64()].body else { assert false; return }
+            assert [c.name.clone() for c in cases] == ["Ample", "Middling", "Zero"]
+        }
+    }
+}

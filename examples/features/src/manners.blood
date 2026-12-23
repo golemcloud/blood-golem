@@ -1,0 +1,272 @@
+/// Middleware: what stands between a tool and its callers. `golem.yaml` puts `Audit`
+/// and `Manners` around the tool `say`, and `NewScale` around the tool `scale`.
+namespace features;
+
+// ---- a tool
+
+@derive(golem.Schema, Eq, Show)
+pub struct Rude { pub word: str }
+
+@derive(golem.Schema, Eq, Show)
+pub struct Silent {}
+
+/// Says things.
+@golem.Tool(version: "1.0.0")
+@derive(golem.Tool)
+pub service Say {
+    /// Says it several times.
+    @golem.arg.default(times: 2)
+    fn often(text: str, times: u32) -> str fails { Rude, Silent }
+
+    /// Copies its input to its output, and returns how many bytes that were.
+    fn relay(mut io: golem.Io, mut stdin: golem.Input, mut stdout: golem.Output, mut stderr: golem.Output) -> u64
+        fails { golem.Cancelled, golem.InputFailed }
+
+    /// Counts the bytes of its input, or says why it did not come to its end.
+    fn measure(mut io: golem.Io, mut stdin: golem.Input) -> str fails { golem.Cancelled }
+
+    /// Shows what it got, with parameters of all kinds.
+    @golem.arg.default(name: "Bob", mark: "", nick: "{\"text\":\"me\"}", tags: "[\"new\"]")
+    @golem.param.max_length(nick: 5)
+    @golem.arg.tail(words: true)
+    @golem.arg.least(words: 1)
+    @golem.arg.most(words: 3)
+    fn sign(name: str, mark: str, nick: str, tags: Vec<str>, weight: Map<str, u32>, words: Vec<str>) -> str
+
+    /// Refuses the call, as an `argument` or because of a `rule`.
+    fn refuse(how: str) fails { golem.InvalidInput, golem.ConstraintViolation }
+
+    /// Ends with this status.
+    fn leave(status: u8) -> golem.tool.ProcessExitStatus
+
+    /// `Audit` forbids this one.
+    fn never()
+}
+
+layer Say.Live: Say needs { golem.Api, std.Log } {
+    fn often(text: str, times: u32) -> str fails { Rude, Silent } {
+        if text.is_empty() { fail Silent {} }
+        if text.contains("shut up") { fail Rude { word: "shut up" } }
+        std.text.join([text.clone() for _ in 0u32..times], " ")
+    }
+
+    fn relay(mut io: golem.Io, mut stdin: golem.Input, mut stdout: golem.Output, mut stderr: golem.Output) -> u64
+        fails { golem.Cancelled, golem.InputFailed }
+    {
+        let n = 0u64
+        loop {
+            let .Some(bytes) = stdin.next(mut io)? else { break }
+            n = n + bytes.len()
+            if !stdout.write(mut io, bytes)? { break }
+        }
+        stderr.write_text(mut io, "copied\n")?
+        n
+    }
+
+    fn measure(mut io: golem.Io, mut stdin: golem.Input) -> str fails { golem.Cancelled } {
+        let bytes = stdin.read_all(mut io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            // Half an input is no input. The caller may be gone, so this goes to the log.
+            golem.InputFailed { reason } => { std.Log.warn("not measured: ${reason}"); return reason.clone() },
+        }
+        "${bytes.len()} bytes"
+    }
+
+    fn sign(name: str, mark: str, nick: str, tags: Vec<str>, weight: Map<str, u32>, words: Vec<str>) -> str {
+        "${name}/${mark}/${nick}/${std.text.join(tags, "+")}/${weight.len()}/${std.text.join(words, " ")}"
+    }
+
+    fn refuse(how: str) fails { golem.InvalidInput, golem.ConstraintViolation } {
+        if how == "argument" { fail golem.InvalidInput { reason: "a wrong argument" } }
+        fail golem.ConstraintViolation { reason: "a broken rule" }
+    }
+
+    fn leave(status: u8) -> golem.tool.ProcessExitStatus { golem.tool.ProcessExitStatus { exit_code: status } }
+
+    fn never() {}
+}
+
+// ---- a middleware for that tool
+
+/// What callers may say.
+@derive(golem.Schema)
+pub struct House { pub longest: u32, pub closed: bool }
+
+/// Teaches manners.
+@golem.Middleware(version: "1.0.0")
+@derive(golem.Middleware)
+pub service Manners {
+    /// Nobody may say too much. Everything else gets a "please".
+    fn often(
+        mut io: golem.Io,
+        next: Say.Client,
+        installed: golem.Installed<House>,
+        text: str,
+        times: u32,
+    ) -> str fails { golem.Cancelled, golem.ConstraintViolation, golem.RemoteError, Rude, Silent }
+
+    /// Streams go through, whatever their size.
+    fn relay(
+        mut io: golem.Io,
+        next: Say.Client,
+        installed: golem.Installed<House>,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+        mut stderr: golem.Output,
+    ) -> u64 fails { golem.Cancelled, golem.InvalidInput, golem.RemoteError, golem.InputFailed }
+
+    /// Writes an input of its own. What it does depends on what the caller sends:
+    /// `large` is one write of 3 MB, `half` stops before the end, `stop` cancels the
+    /// call at once, and `used` reads the input before it passes it on.
+    fn measure(mut io: golem.Io, next: Say.Client, mut stdin: golem.Input) -> str
+        fails { golem.Cancelled, golem.InvalidInput, golem.RemoteError }
+
+    /// Lets the reason through.
+    fn refuse(mut io: golem.Io, next: Say.Client, how: str) fails { golem.Cancelled, golem.RemoteError }
+}
+
+layer Manners.Live: Manners needs { golem.Api } {
+    fn often(
+        mut io: golem.Io,
+        next: Say.Client,
+        installed: golem.Installed<House>,
+        text: str,
+        times: u32,
+    ) -> str fails { golem.Cancelled, golem.ConstraintViolation, golem.RemoteError, Rude, Silent } {
+        if text.len() > installed.settings.longest.to_u64() {
+            fail golem.ConstraintViolation { reason: "`${installed.tool} ${installed.command}` is for short texts" }
+        }
+        // A caller who says nothing gets a second chance.
+        let first = next.often(mut io, text, .Some(times)) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            Silent {} => next.often(mut io, "hello", .None)?,
+            Rude { word } => fail Rude { word },
+            e => fail e,
+        }
+        "${first}, please"
+    }
+
+    fn relay(
+        mut io: golem.Io,
+        next: Say.Client,
+        installed: golem.Installed<House>,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+        mut stderr: golem.Output,
+    ) -> u64 fails { golem.Cancelled, golem.InvalidInput, golem.RemoteError, golem.InputFailed } {
+        if installed.settings.closed { fail golem.InvalidInput { reason: "the house is closed" } }
+
+        let run = next.relay_call().start_from(mut stdin)?
+        defer golem.ToolRun.close(move run)
+        run.pipe(mut io, mut stdout, mut stderr)?
+        stderr.write_text(mut io, "with manners\n")?
+        match run.wait(mut io)? { .Ok(n) => n, .Err(why) => fail why }
+    }
+
+    fn measure(mut io: golem.Io, next: Say.Client, mut stdin: golem.Input) -> str
+        fails { golem.Cancelled, golem.InvalidInput, golem.RemoteError }
+    {
+        let text = stdin.read_text(mut io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.InputFailed { reason } => fail golem.InvalidInput { reason: reason.clone() },
+        }
+        let run = if text == "used" { next.measure_call().start_from(mut stdin)? } else { next.measure_call().start_open()? }
+        defer golem.ToolRun.close(move run)
+        if text == "stop" { run.cancel() }
+        let bytes = if text == "large" { [7u8 for _ in 0u32..3000000] } else { [b for b in std.bytes.of_str(text)] }
+        let taken = run.write(mut io, bytes)?
+        if text == "half" { fail golem.InvalidInput { reason: "taken: ${taken}" } }
+        run.end_stdin(mut io)?
+        run.wait(mut io)?
+    }
+
+    fn refuse(mut io: golem.Io, next: Say.Client, how: str) fails { golem.Cancelled, golem.RemoteError } {
+        next.refuse(mut io, how)?
+    }
+}
+
+// ---- a middleware for any tool
+
+@derive(golem.Schema)
+pub struct AuditRules {
+    /// The command that nobody may use.
+    pub forbidden: str,
+    /// Put before each text that comes back.
+    pub mark: str,
+}
+
+/// Knows nothing about the tools that it is for.
+@golem.Middleware(version: "1.0.0", aliases: "watch")
+@derive(golem.Middleware)
+pub service Audit {
+    fn handle(mut io: golem.Io, mut call: golem.WrappedCall, installed: golem.Installed<AuditRules>)
+        fails { golem.Cancelled, golem.BadValue, golem.ConstraintViolation }
+}
+
+layer Audit.Live: Audit needs { golem.Api, std.Log } {
+    fn handle(mut io: golem.Io, mut call: golem.WrappedCall, installed: golem.Installed<AuditRules>)
+        fails { golem.Cancelled, golem.BadValue, golem.ConstraintViolation }
+    {
+        let rules = installed.settings
+        if call.command == rules.forbidden {
+            fail golem.ConstraintViolation { reason: "`${call.tool} ${call.command}` is forbidden" }
+        }
+
+        // Some texts are not passed on as they are.
+        let params = call.params()?
+        if params.get_view("text") is .Some(text) {
+            if text.encode() == "\"secret\"" { call.set_params(std.json.Value.parse("{\"text\":\"nothing\"}") catch { _ => .Null })? }
+            // This one is answered here.
+            if text.encode() == "\"ping\"" { call.set_result(golem.to_json("pong")?)?; return }
+        }
+
+        // The input is only passed on once it was looked at.
+        if call.command == "measure" {
+            let bytes = call.stdin.read_all(mut io) catch {
+                golem.Cancelled {} => fail golem.Cancelled {},
+                golem.InputFailed { reason } => fail golem.ConstraintViolation { reason: reason.clone() },
+            }
+            if bytes.len() > 100 { fail golem.ConstraintViolation { reason: "the input is too long" } }
+            // Without this, `forward` says that the input is used.
+            if bytes != std.bytes.of_str("gone") { call.set_stdin(bytes) }
+        }
+
+        call.forward(mut io)?
+        std.Log.info("${call.command}: ${call.failure() ?? "fine"}")
+        if call.result() is .Some(value) && value is .Str { value: said } {
+            // A large number looks like a text, too, but has to stay a number.
+            call.set_result(golem.to_json("${rules.mark}${said}")?) catch { golem.BadValue { .. } => () }
+        }
+    }
+}
+
+// ---- an adapter
+
+/// An old tool, which only knows grams.
+@golem.Tool(version: "1.0.0")
+@derive(golem.Tool)
+pub service Scale {
+    fn weigh(grams: u32) -> u32
+}
+
+layer Scale.Live: Scale needs { golem.Api } { fn weigh(grams: u32) -> u32 { grams } }
+
+/// Weighs what people buy.
+@golem.Middleware(version: "1.0.0", presents: "scale", presents_version: "2.0.0")
+@derive(golem.Middleware)
+pub service NewScale {
+    /// Weighs in kilograms.
+    @golem.command(path: "weigh goods", read_only: true)
+    @golem.arg.default(label: "goods")
+    @golem.arg.short(label: "l")
+    fn goods(mut io: golem.Io, next: Scale.Client, kilos: u32, label: str) -> str
+        fails { golem.Cancelled, golem.RemoteError }
+}
+
+layer NewScale.Live: NewScale needs { golem.Api } {
+    fn goods(mut io: golem.Io, next: Scale.Client, kilos: u32, label: str) -> str
+        fails { golem.Cancelled, golem.RemoteError }
+    {
+        "${next.weigh(mut io, kilos * 1000)?} g of ${label}"
+    }
+}

@@ -1,0 +1,21 @@
+manifestVersion: 1.6.0
+app: blood-counter
+environments:
+  local:
+    server: local
+components:
+  blood:counter:
+    dir: .
+    build:
+      - command: ../../sdk/build-component.sh . golem-temp/counter.wasm
+        sources: [src, ../../sdk/src, ../../sdk/bindings]
+        targets: [golem-temp/counter.wasm]
+    componentWasm: golem-temp/counter.wasm
+agents:
+  Counter: {}
+httpApi:
+  deployments:
+    local:
+      - domain: counter.localhost:9006
+        agents:
+          Counter: {}

@@ -1,0 +1,84 @@
+/// An agent built on libraries that know nothing about Golem: Blood's HTTP
+/// client and its OpenTelemetry exporter.
+namespace libraries;
+
+@derive(golem.Schema, Eq, Show)
+pub struct Trouble { pub why: str }
+
+@derive(golem.Agent)
+pub service Traveler {
+    fn new(name: str) -> u64
+
+    /// Gets a page, and counts the pages so far.
+    fn visit(mut state: u64, url: str) -> (u16, u64, u64) fails { Trouble }
+
+    /// Gets a page with a limit for the whole request, in milliseconds.
+    fn hurry(state: u64, url: str, limit_ms: u64) -> u16 fails { Trouble }
+
+    /// Gets several pages at once. Each result is a status, or what went wrong.
+    fn tour(state: u64, urls: Vec<str>, at_once: u64) -> Vec<str>
+
+    /// Posts a text and returns what the server says.
+    fn post(state: u64, url: str, text: str) -> str fails { Trouble }
+
+    /// Exports a span with Blood's `otel` package.
+    fn trace(state: u64, collector: str, name: str) fails { Trouble }
+}
+
+fn trouble(e: http.ClientError) -> Trouble { Trouble { why: words(e) } }
+
+fn words(e: http.ClientError) -> str {
+    match e {
+        .Request { kind, .. } => std.text.show(kind),
+        .Response { status, kind, .. } => "${status} ${std.text.show(kind)}",
+    }
+}
+
+/// This could be in a library of its own: all it needs is an HTTP client.
+fn export_span(collector: str, name: str) needs { http.Client, std.sys.Clock, std.sys.Random } fails { otel.Error } {
+    let tracer = otel.Tracer.new(otel.TracerConfig {}) catch { _ => fail otel.Error.InvalidConfig { detail: "no random numbers" } }
+    let start = 1_700_000_000_000_000_000u64
+    let span = tracer.start_root(name, start)
+    span.set_str("traveler", "blood")
+
+    let config = otel.OtlpHttpConfig.default()
+    config.endpoint = collector.clone()
+    config.protocol = .Json
+    let exporter = otel.OtlpHttpExporter.new(move config)
+    if otel.Span.finish(move span, start + 5_000_000) is .Some(data) {
+        let _ = exporter.export_spans(otel.Resource.with_service_name("traveler"), [data])?
+    }
+}
+
+pub layer Traveler.Live: Traveler needs { golem.Api, http.Client, std.sys.Clock, std.sys.Random } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn visit(mut state: u64, url: str) -> (u16, u64, u64) fails { Trouble } {
+        let page = http.Client.get(url) catch { e => fail trouble(e) }
+        state = state + 1
+        (page.status, page.body.len(), state)
+    }
+
+    fn hurry(state: u64, url: str, limit_ms: u64) -> u16 fails { Trouble } {
+        let time = http.ClientTimeout { total_ms: limit_ms }
+        let page = http.Client.execute(http.ClientRequest.get(url).with_timeout(time)) catch { e => fail trouble(e) }
+        page.status
+    }
+
+    fn tour(state: u64, urls: Vec<str>, at_once: u64) -> Vec<str> {
+        let requests = [http.ClientRequest.get(url) for url in urls]
+        [
+            match r { .Ok(page) => "${page.status} ${page.body.len()}", .Err(e) => words(e) }
+            for r in http.Client.execute_all(requests, at_once)
+        ]
+    }
+
+    fn post(state: u64, url: str, text: str) -> str fails { Trouble } {
+        let page = http.Client.post(url, .Text { data: text.clone() }) catch { e => fail trouble(e) }
+        std.text.from_utf8_lossy(page.body)
+    }
+
+    fn trace(state: u64, collector: str, name: str) fails { Trouble } {
+        export_span(collector, name) catch { e => fail Trouble { why: std.text.show(e) } }
+    }
+}

@@ -1,0 +1,174 @@
+/// Trying again under a retry policy, and looking at what surrounds an agent:
+/// the rules in force, open spans, and the ids of components and agents.
+namespace features;
+
+/// A failure with a code, as an HTTP client would report it.
+pub struct Refusal { pub code: u16 }
+
+/// How trying again ended, and how many attempts it took.
+@derive(golem.Schema)
+pub struct Attempts { pub made: u32, pub ended: str }
+
+@derive(golem.Agent)
+pub service Stubborn {
+    fn new(name: str) -> str
+
+    /// Fails until the attempt `succeed_at`. There are at most 4 attempts, with
+    /// `pause` milliseconds between them.
+    fn insist(mut cx: golem.Cx<str>, succeed_at: u32, pause: u32) -> Attempts fails { golem.Cancelled }
+
+    /// Gets the refusals in `codes` one after the other, and tries again only
+    /// while the code is 503.
+    fn while_busy(mut cx: golem.Cx<str>, codes: Vec<u16>) -> Attempts fails { golem.Cancelled }
+
+    /// The policy asks for something that nobody told it.
+    fn uninformed(mut cx: golem.Cx<str>) -> Attempts fails { golem.Cancelled }
+
+    /// Adds a rule for sending, and returns the names of all rules, whether one
+    /// is found for `verb`, and what trying again under it did.
+    fn by_rule(mut cx: golem.Cx<str>, verb: str) -> (Vec<str>, bool, Attempts) fails { golem.Cancelled, Broken }
+
+    /// How many spans are open, and the attributes of the innermost one. Then
+    /// `size` and `outer` as seen from there, and whether the times make sense.
+    fn spans(state: str) -> (u64, Vec<(str, str)>, Option<str>, Option<str>, bool)
+
+    /// Whether the component exists, whether the agent has an id, and whether
+    /// the agent exists.
+    fn look_up(state: str, component: str, agent: str) -> (bool, bool, bool)
+
+    /// Turns two raw log entries into readable ones.
+    fn readable(state: str) -> Vec<(u64, str)> fails { Broken }
+}
+
+fn millis(n: u32) -> std.time.Duration { std.time.Duration { ns: n.to_i64() * 1000000 } }
+
+fn ending<X>(e: golem.RetryError<X>, tell: (X) -> str) -> str {
+    match e {
+        .GaveUp(x) => "gave up: ${tell(x)}",
+        .BadPolicy { failure, reason } => "bad policy after ${tell(failure)}: ${reason}",
+    }
+}
+
+fn insist_on(
+    mut io: golem.Io,
+    policy: golem.Retry,
+    succeed_at: u32,
+) -> Attempts needs { golem.Api, std.Log } fails { golem.Cancelled } {
+    let made = 0u32
+
+    let out = golem.retry<str, str>(mut io, policy) { mut io =>
+        made = made + 1
+        std.Log.info("attempt ${made}")
+        if made < succeed_at { .Err("attempt ${made} failed") } else { .Ok("done") }
+    }?
+
+    Attempts { made, ended: match out { .Ok(s) => s.clone(), .Err(e) => ending(e, { s => s.clone() }) } }
+}
+
+fn answer_codes(
+    mut io: golem.Io,
+    policy: golem.Retry,
+    codes: Vec<u16>,
+    told: bool,
+) -> Attempts needs { golem.Api } fails { golem.Cancelled } {
+    let made = 0u32
+
+    let out = golem.retry_about<str, Refusal>(mut io, policy, { r =>
+        if told { [("status-code", .Integer(r.code.to_i64()))] } else { [] }
+    }, { mut io =>
+        made = made + 1
+        let at = made.to_u64() - 1
+        if at < codes.len() { .Err(Refusal { code: codes[at] }) } else { .Ok("done") }
+    })?
+
+    Attempts { made, ended: match out { .Ok(s) => s.clone(), .Err(e) => ending(e, { r => "${r.code}" }) } }
+}
+
+fn busy() -> golem.Retry {
+    golem.Retry.every(millis(50)).max(5).only(golem.When.is("status-code", .Integer(503)))
+}
+
+fn span_report() -> (u64, Vec<(str, str)>, Option<str>, Option<str>, bool) needs { golem.Api } {
+    golem.with_span("outer") { outer =>
+        outer.set("outer", "yes")
+        outer.set("size", "1")
+
+        golem.with_span("inner") { inner =>
+            inner.set("size", "2")
+            let recent = inner.started().ns <= golem.now().ns && inner.started().ns >= outer.started().ns
+            (golem.span_ids().len(), golem.span_attributes(false), golem.span_attribute("size"), golem.span_attribute("outer"), recent)
+        }
+    }
+}
+
+fn readable_entries() -> Vec<(u64, str)> needs { golem.Api } fails { Broken } {
+    let me = golem.self_metadata() catch { e => fail operation_broken(e) }
+    let at = wasi.clocks.system_clock.v0_3_0.now()
+
+    let raw = Vec.new_linear<(u64, golem.api.oplog.OplogEntry)>()
+    raw.push_linear((7, .Suspend(golem.api.oplog.Timestamp { timestamp: at.clone() })))
+    raw.push_linear((9, .GrowMemory(golem.api.oplog.GrowMemoryParameters { timestamp: at, delta: 65536 })))
+
+    let out: Vec<(u64, str)> = []
+    golem.read_raw_entries(me.environment_id, me.agent_id, me.component_revision, move raw) { number, entry =>
+        out.push((number, match entry {
+            .Suspend(_) => "suspend",
+            .GrowMemory(g) => "grow by ${g.delta}",
+            _ => "something else",
+        }))
+    } catch { e => fail log_broken(e) }
+    out
+}
+
+pub layer Stubborn.Live: Stubborn needs { golem.Api, std.Log } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn insist(mut cx: golem.Cx<str>, succeed_at: u32, pause: u32) -> Attempts fails { golem.Cancelled } {
+        insist_on(mut cx.io, golem.Retry.every(millis(pause)).max(3), succeed_at)?
+    }
+
+    fn while_busy(mut cx: golem.Cx<str>, codes: Vec<u16>) -> Attempts fails { golem.Cancelled } {
+        answer_codes(mut cx.io, busy(), codes, true)?
+    }
+
+    fn uninformed(mut cx: golem.Cx<str>) -> Attempts fails { golem.Cancelled } {
+        answer_codes(mut cx.io, busy(), [503], false)?
+    }
+
+    fn by_rule(mut cx: golem.Cx<str>, verb: str) -> (Vec<str>, bool, Attempts) fails { golem.Cancelled, Broken } {
+        golem.set_retry(
+            golem.RetryRule {
+                name: "sending",
+                policy: golem.Retry.immediate().max(1),
+                when: golem.When.is("verb", .Text("send")),
+                priority: 50,
+            },
+        )
+        let names = [r.name.clone() for r in golem.retry_rules()]
+
+        let found = golem.find_retry(verb, "email://welcome", []) catch {
+            golem.BadRetry { reason } => fail Broken { why: reason.clone() }
+        }
+        let known = golem.retry_rule("sending") is .Some(r) && r.priority == 50
+        let sending = match found { .Some(p) => p.policy().nodes.len() == 2, .None => false }
+
+        // The rule allows one more attempt, which is not enough.
+        let policy = match golem.retry_rule("sending") {
+            .Some(r) => r.policy.clone(),
+            .None => golem.Retry.never(),
+        }
+        (names, known && sending, insist_on(mut cx.io, policy, 3)?)
+    }
+
+    fn spans(state: str) -> (u64, Vec<(str, str)>, Option<str>, Option<str>, bool) { span_report() }
+
+    fn look_up(state: str, component: str, agent: str) -> (bool, bool, bool) {
+        (
+            golem.component_id(component) is .Some(_),
+            golem.agent_id(component, agent) is .Some(_),
+            golem.existing_agent_id(component, agent) is .Some(_),
+        )
+    }
+
+    fn readable(state: str) -> Vec<(u64, str)> fails { Broken } { readable_entries()? }
+}

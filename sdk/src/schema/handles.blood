@@ -1,0 +1,117 @@
+/// Values that are rights and not data: secrets, quotas and permission cards.
+///
+/// Golem keeps the thing itself, and an agent holds a handle to it. Passing the
+/// value to another agent hands over the handle, so these types are `linear`:
+/// whoever has one passes it on or closes it.
+namespace golem;
+
+// ---- secrets
+
+/// A secret on its way from one agent to another. Neither of them has to read
+/// it. `golem.Secret.handle` makes one from a setting.
+pub linear struct SecretHandle<T> { priv raw: golem.core.types.Secret }
+
+pub fn SecretHandle.from_raw<T>(move raw: golem.core.types.Secret) -> SecretHandle<T> {
+    SecretHandle<T> { raw }
+}
+
+pub fn SecretHandle.into_raw<T>(move s: SecretHandle<T>) -> golem.core.types.Secret {
+    let SecretHandle { raw } = move s
+    raw
+}
+
+pub fn SecretHandle.close<T>(move s: SecretHandle<T>) needs { golem.Api } {
+    golem.core.types.Secret.close(SecretHandle.into_raw<T>(move s))
+}
+
+impl<T: Schema> Schema for SecretHandle<T> {
+    fn type_id() -> str { "secret<${Schema.type_id<T>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let inner = Schema.describe<T>(mut g)
+        g.add(.SecretType(golem.core.types.SecretSpec { inner, category: .None }))
+    }
+
+    fn encode(v: SecretHandle<T>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(mut t, .SecretValue(golem.core.types.Secret.from_raw(v.raw.raw())))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> SecretHandle<T> fails { BadValue } {
+        match node(t, at)? {
+            .SecretValue(h) => SecretHandle<T> { raw: golem.core.types.Secret.from_raw(h.raw()) },
+            _ => fail expected("a secret"),
+        }
+    }
+
+    fn forget(move v: SecretHandle<T>) {
+        let _ = golem.core.types.Secret.into_raw(SecretHandle.into_raw<T>(move v))
+    }
+}
+
+// ---- quotas
+
+impl Schema for Quota {
+    fn type_id() -> str { "quota-token" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        g.add(.QuotaTokenType(golem.core.types.QuotaTokenSpec { resource_name: .None }))
+    }
+
+    fn encode(v: Quota, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(mut t, .QuotaTokenHandle(golem.core.types.QuotaToken.from_raw(v.raw.raw())))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Quota fails { BadValue } {
+        match node(t, at)? {
+            .QuotaTokenHandle(h) => Quota.from_raw(golem.core.types.QuotaToken.from_raw(h.raw())),
+            _ => fail expected("a quota"),
+        }
+    }
+
+    fn forget(move v: Quota) { let _ = golem.core.types.QuotaToken.into_raw(v.into_raw()) }
+}
+
+// ---- permission cards. A `Scope` card cannot be sent, so it has no `Schema`.
+
+fn describe_card(mut g: TypeGraph, polymorphic: bool) -> i32 {
+    g.add(.PermissionCardType(golem.core.types.PermissionCardSpec { polymorphic }))
+}
+
+fn put_card<K>(mut t: golem.core.types.SchemaValueTree, c: Card<K>) -> i32 {
+    put(mut t, .PermissionCardHandle(golem.core.types.PermissionCard.from_raw(c.raw.raw())))
+}
+
+fn take_card<K>(t: golem.core.types.SchemaValueTree, at: i32) -> Card<K> fails { BadValue } {
+    match node(t, at)? {
+        .PermissionCardHandle(h) => Card<K> { raw: golem.core.types.PermissionCard.from_raw(h.raw()) },
+        _ => fail expected("a permission card"),
+    }
+}
+
+fn forget_card<K>(move c: Card<K>) {
+    let _ = golem.core.types.PermissionCard.into_raw(Card.into_raw<K>(move c))
+}
+
+impl Schema for Card<Concrete> {
+    fn type_id() -> str { "permission-card" }
+    fn describe(mut g: TypeGraph) -> i32 { describe_card(mut g, false) }
+    fn encode(v: Card<Concrete>, mut t: golem.core.types.SchemaValueTree) -> i32 { put_card<Concrete>(mut t, v) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Card<Concrete> fails { BadValue } {
+        take_card<Concrete>(t, at)?
+    }
+
+    fn forget(move v: Card<Concrete>) { forget_card<Concrete>(move v) }
+}
+
+impl Schema for Card<Template> {
+    fn type_id() -> str { "permission-card-template" }
+    fn describe(mut g: TypeGraph) -> i32 { describe_card(mut g, true) }
+    fn encode(v: Card<Template>, mut t: golem.core.types.SchemaValueTree) -> i32 { put_card<Template>(mut t, v) }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Card<Template> fails { BadValue } {
+        take_card<Template>(t, at)?
+    }
+
+    fn forget(move v: Card<Template>) { forget_card<Template>(move v) }
+}

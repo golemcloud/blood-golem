@@ -1,0 +1,7 @@
+namespace counter.main;
+
+test "Golem takes this component" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, counter.Counter.Live, App } { assert golem.problems() == [] }
+    }
+}

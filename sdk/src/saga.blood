@@ -1,0 +1,145 @@
+/// Work in steps that can be taken back.
+namespace golem;
+
+/// The finished steps of a saga. `U` says how to take one back, usually an enum
+/// with a case for each kind of step.
+pub struct Steps<U> { priv undo: Vec<U> }
+
+/// Call this right after a step succeeded.
+pub fn Steps.done<U>(mut s: Steps<U>, move undo: U) { s.undo.push(move undo) }
+
+pub enum SagaError<X> {
+    /// The steps were all taken back.
+    Undone(X),
+    /// Taking back a step failed, so it and the earlier ones are still in place.
+    Stuck { failure: X, undo: X, left: u64 },
+}
+
+/// How long taking back may go on after the invocation was cancelled.
+const UNDO_GRACE_MS: u64 = 30000
+
+/// Runs `work`. When it answers with an error, `undo` takes back the finished
+/// steps, the last one first.
+///
+/// ```
+/// golem.saga<Undo, Trip, str>(mut io, { mut io, mut steps =>
+///     let seat = book_seat()
+///     steps.done(Undo.FreeSeat(seat))
+///     ..
+/// }, { mut io, step => match step { .FreeSeat(seat) => free_seat(seat), .. } })?
+/// ```
+///
+/// The steps are also taken back when a failure leaves `work`, or when the
+/// invocation is cancelled, and the failure then goes on to the caller. Only an
+/// answered error can tell that taking back got stuck.
+///
+/// `undo` should answer its errors as well. A failure that leaves it with `?`
+/// takes the place of the one before, and the earlier steps stay as they are.
+pub fn saga<U, T, X>(
+    mut io: Io,
+    work: (mut Io, mut Steps<U>) -> Result<T, X> from {} fails E,
+    undo: (mut Io, U) -> Result<(), X> from {} fails E,
+) -> Result<T, SagaError<X>> needs { golem.Api } fails E {
+    let steps = Steps<U> { undo: [] }
+
+    let answer = {
+        // Only when a failure leaves `work`. The caller learns of that one, so a
+        // step that cannot be taken back just ends the loop.
+        let answered = false
+        defer {
+            golem.Rt.shield_enter(UNDO_GRACE_MS)
+            defer golem.Rt.shield_exit()
+
+            while !answered && !steps.undo.is_empty() {
+                let last = steps.undo.len() - 1
+                match undo(mut io, steps.undo[last])? {
+                    .Ok(_) => steps.undo.truncate(last),
+                    .Err(_) => break,
+                }
+            }
+        }
+
+        let answer = work(mut io, mut steps)?
+        answered = true
+        answer
+    }
+    let failure = match move answer { .Ok(v) => return .Ok(move v), .Err(e) => e }
+
+    golem.Rt.shield_enter(UNDO_GRACE_MS)
+    defer golem.Rt.shield_exit()
+
+    while !steps.undo.is_empty() {
+        let last = steps.undo.len() - 1
+        match move undo(mut io, steps.undo[last])? {
+            .Ok(_) => steps.undo.truncate(last),
+            .Err(e) => return .Err(.Stuck { failure: move failure, undo: move e, left: last + 1 }),
+        }
+    }
+    .Err(.Undone(move failure))
+}
+
+pub enum RepeatError<X> {
+    /// The policy allows no further attempt. The last one was taken back.
+    GaveUp(X),
+    /// Golem refused the policy. The attempt was taken back.
+    BadPolicy { failure: X, reason: str },
+    Stuck { failure: X, undo: X, left: u64 },
+}
+
+/// A saga that starts over after its steps were taken back, for as long as the
+/// retry policy for the verb `saga` allows.
+pub fn repeat_saga<U, T, X>(
+    mut io: Io,
+    work: (mut Io, mut Steps<U>) -> Result<T, X> from {} fails E,
+    undo: (mut Io, U) -> Result<(), X> from {} fails E,
+) -> Result<T, RepeatError<X>> needs { golem.Api } fails { Cancelled, E } {
+    let started = wasi.clocks.monotonic_clock.v0_3_0.now()
+    let state: Vec<u8> = []
+    let attempt = 0i64
+    loop {
+        attempt = attempt + 1
+        match move saga<U, T, X>(mut io, work, undo)? {
+            .Ok(v) => return .Ok(move v),
+            .Err(e) => match move e {
+                .Stuck { failure, undo, left } => return .Err(.Stuck { failure: move failure, undo: move undo, left }),
+                .Undone(failure) => match move next_attempt(
+                    state,
+                    wasi.clocks.monotonic_clock.v0_3_0.now() - started,
+                    attempt,
+                ) {
+                    .Err(reason) => return .Err(.BadPolicy { failure: move failure, reason: move reason }),
+                    .Ok(next) => match next.delay {
+                        .None => return .Err(.GaveUp(move failure)),
+                        .Some(ns) => {
+                            state = next.state.clone()
+                            wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, ns)?
+                        },
+                    },
+                },
+            },
+        }
+    }
+}
+
+fn next_attempt(
+    state: Vec<u8>,
+    elapsed: u64,
+    attempt: i64,
+) -> Result<golem.api.retry.RetryDecision, str> needs { golem.Api } {
+    let me = golem.api.host.get_self_metadata() catch {
+        golem.api.host.AgentOperationError.PermissionDenied => return .Err("permission denied"),
+        golem.api.host.AgentOperationError.BackendError(s) => return .Err(s.clone()),
+    }
+    let noun = "urn:worker:${from_uuid(me.agent_id.component_id.uuid)}/${me.agent_id.agent_id}"
+    let properties: Vec<(str, golem.api.retry.PredicateValue)> = [
+        ("attempt", .Integer(attempt)),
+        ("error-kind", .Text("operation-error")),
+    ]
+    let policy = golem.api.retry.resolve_retry_policy("saga", noun, properties) catch {
+        golem.api.retry.Failed { message } => return .Err(message.clone())
+    }
+    let next = golem.api.retry.next_retry_delay(policy, state, elapsed, "saga", noun, properties) catch {
+        golem.api.retry.Failed { message } => return .Err(message.clone())
+    }
+    .Ok(next)
+}

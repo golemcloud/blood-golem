@@ -1,0 +1,15 @@
+manifestVersion: 1.6.0
+app: blood-checks
+environments:
+  local:
+    server: local
+components:
+  blood:checks:
+    dir: .
+    build:
+      - command: ../../sdk/build-component.sh . golem-temp/checks.wasm
+        sources: [src, ../../sdk/src, ../../sdk/bindings]
+        targets: [golem-temp/checks.wasm]
+    componentWasm: golem-temp/checks.wasm
+agents:
+  Checks: {}

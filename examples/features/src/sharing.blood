@@ -1,0 +1,165 @@
+/// Handing rights to other agents. Quotas, secrets and permission cards are
+/// values: they travel as arguments and results, also inside of structs. Each
+/// one has a single owner, so a parameter for it is `move`.
+namespace features;
+
+@derive(golem.Config)
+pub struct LenderConfig { pub api_key: golem.Secret<str> }
+
+/// Everything that a borrower needs for a job.
+@derive(golem.Schema)
+pub struct Supplies {
+    pub note: str,
+    pub pages: golem.Quota,
+    pub card: Option<golem.Card<golem.Concrete>>,
+}
+
+pub fn Supplies.close(move s: Supplies) needs { golem.Api } {
+    let Supplies { pages, card, .. } = move s
+    golem.Quota.close(move pages)
+    match move card { .Some(c) => golem.Card.close(move c), .None => () }
+}
+
+/// Uses what others give it.
+@derive(golem.Agent)
+pub service Borrower {
+    fn new(name: str) -> str
+
+    /// Uses `amount` of a quota. Returns whether that much was left.
+    fn spend(state: str, move pages: golem.Quota, amount: u64) -> bool
+
+    /// Tries to use a quota that nobody gave to it, by a number it made up.
+    /// Golem stops the agent, because the number is not in its own table.
+    fn forge(state: str, handle: u32, amount: u64) -> bool
+
+    /// The length of a secret, which stays secret.
+    fn measure(state: str, move key: golem.SecretHandle<str>) -> u64 fails { Broken }
+
+    /// What the card in the supplies allows. The supplies go back to the caller.
+    fn look(mut cx: golem.Cx<str>, move supplies: Supplies) -> Supplies fails { golem.Cancelled, Broken }
+
+    /// A failure after the supplies arrived.
+    fn refuse(state: str, move supplies: Supplies) -> Supplies fails { Broken }
+}
+
+/// Gives its rights away for a while.
+@derive(golem.Agent)
+pub service Lender {
+    fn new(name: str, settings: golem.Settings<LenderConfig>) -> str
+
+    /// Lends a part of its quota.
+    fn lend_pages(mut cx: golem.Cx<str>, borrower: str, amount: u64) -> bool fails { golem.Cancelled, Broken }
+
+    /// Passes on a secret without reading it.
+    fn lend_key(mut cx: golem.Cx<str>, borrower: str) -> u64 fails { golem.Cancelled, Broken }
+
+    /// Sends supplies there and back, and uses what came back.
+    fn lend_all(mut cx: golem.Cx<str>, borrower: str) -> str fails { golem.Cancelled, Broken }
+
+    /// The borrower fails, and the lender goes on.
+    fn lend_badly(mut cx: golem.Cx<str>, borrower: str) -> str fails { golem.Cancelled, Broken }
+}
+
+pub layer Borrower.Live: Borrower needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn spend(state: str, move pages: golem.Quota, amount: u64) -> bool {
+        defer golem.Quota.close(move pages)
+        try { golem.Reservation.commit(pages.reserve(amount)?, amount); true } catch { _ => false }
+    }
+
+    fn forge(state: str, handle: u32, amount: u64) -> bool {
+        let pages = golem.Quota.from_raw(golem.core.types.QuotaToken.from_raw(handle))
+        defer golem.Quota.close(move pages)
+        try { golem.Reservation.commit(pages.reserve(amount)?, amount); true } catch { _ => false }
+    }
+
+    fn measure(state: str, move key: golem.SecretHandle<str>) -> u64 fails { Broken } {
+        defer golem.SecretHandle.close(move key)
+        let text = key.reveal() catch { _ => fail Broken { why: "the secret cannot be read" } }
+        text.len()
+    }
+
+    fn look(mut cx: golem.Cx<str>, move supplies: Supplies) -> Supplies fails { golem.Cancelled, Broken } {
+        let allows = match supplies.card {
+            .Some(card) => try { card.inspect()?.lower.allow[0].resource.clone() } catch { e => card_problem(e) },
+            .None => "nothing",
+        }
+        supplies.note = "${supplies.note}, allows ${allows}"
+        supplies
+    }
+
+    fn refuse(state: str, move supplies: Supplies) -> Supplies fails { Broken } {
+        Supplies.close(move supplies)
+        fail Broken { why: "no, thanks" }
+    }
+}
+
+fn borrower_client(name: str) -> Borrower.Client needs { golem.Api } fails { Broken } {
+    Borrower.Client.new(name) catch { e => fail Broken { why: std.text.show(e) } }
+}
+
+fn lender_supplies() -> Supplies needs { golem.Api } fails { Broken } {
+    let card = concrete(
+        golem.new_card(allowing([network("a.example.com:443")]), .None) catch { e => fail card_broken(e) },
+    )?
+    Supplies { note: "for you", pages: golem.Quota.new("calls", 2), card: .Some(move card) }
+}
+
+pub layer Lender.Live: Lender needs { golem.Api } {
+    fn new(name: str, settings: golem.Settings<LenderConfig>) -> str { name.clone() }
+
+    fn lend_pages(mut cx: golem.Cx<str>, borrower: str, amount: u64) -> bool fails { golem.Cancelled, Broken } {
+        let friend = borrower_client(borrower)?
+        defer Borrower.Client.close(move friend)
+
+        let pages = golem.Quota.new("calls", 4)
+        defer golem.Quota.close(move pages)
+        friend.spend(mut cx.io, pages.split(2), amount) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail Broken { why: std.text.show(e) },
+        }
+    }
+
+    fn lend_key(mut cx: golem.Cx<str>, borrower: str) -> u64 fails { golem.Cancelled, Broken } {
+        let friend = borrower_client(borrower)?
+        defer Borrower.Client.close(move friend)
+
+        let config = golem.settings<LenderConfig>() catch { _ => fail Broken { why: "no settings" } }
+        let key = config.api_key.handle() catch { _ => fail Broken { why: "no key" } }
+        friend.measure(mut cx.io, move key) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            Broken { why } => fail Broken { why: why.clone() },
+            e => fail Broken { why: std.text.show(e) },
+        }
+    }
+
+    fn lend_all(mut cx: golem.Cx<str>, borrower: str) -> str fails { golem.Cancelled, Broken } {
+        let friend = borrower_client(borrower)?
+        defer Borrower.Client.close(move friend)
+
+        let back = friend.look(mut cx.io, lender_supplies()?) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            Broken { why } => fail Broken { why: why.clone() },
+            e => fail Broken { why: std.text.show(e) },
+        }
+        defer Supplies.close(move back)
+
+        // What came back still works.
+        let left = try { golem.Reservation.commit(back.pages.reserve(1)?, 1); "a page" } catch { _ => "no page" }
+        "${back.note}, and ${left} left"
+    }
+
+    fn lend_badly(mut cx: golem.Cx<str>, borrower: str) -> str fails { golem.Cancelled, Broken } {
+        let friend = borrower_client(borrower)?
+        defer Borrower.Client.close(move friend)
+
+        let back = friend.refuse(mut cx.io, lender_supplies()?) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            Broken { why } => return "refused: ${why}",
+            e => fail Broken { why: std.text.show(e) },
+        }
+        Supplies.close(move back)
+        "accepted"
+    }
+}

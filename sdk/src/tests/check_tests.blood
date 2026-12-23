@@ -1,0 +1,102 @@
+/// `golem.check_schema` has to say what Golem says about a type.
+namespace golem.tests;
+
+@derive(golem.Schema) pub struct Boxed<T> { pub value: T }
+
+@derive(golem.Schema)
+@golem.Schema(union: true)
+pub enum Clash { @golem.Schema(prefix: "a") One(str), @golem.Schema(prefix: "ab") Two(str) }
+
+@derive(golem.Schema)
+@golem.Schema(union: true)
+pub enum Misfit {
+    @golem.Schema(prefix: "a") Number(u32),
+    @golem.Schema(field: "kind", equals: "x") Lost { sort: str },
+    @golem.Schema(without: "kind") Has { kind: str },
+}
+
+@derive(golem.Schema)
+@golem.Schema(union: true)
+pub enum Maybe { @golem.Schema(regex: "x") Text(Boxed<str>) }
+
+fn mentions(found: Vec<str>, word: str) -> bool {
+    for f in found { if f.contains(word) { return true } }
+    false
+}
+
+test "types that Golem takes have no problems" {
+    assert golem.check_schema<Parcel>() == []
+    assert golem.check_schema<Source>() == []
+    assert golem.check_schema<Category>() == []
+    assert golem.check_schema<(Payment, Color, Tree, Scalars)>() == []
+}
+
+test "types that Golem refuses are found" {
+    assert mentions(golem.check_schema<Boxed<Option<Option<u8>>>>(), "itself optional")
+    assert mentions(golem.check_schema<Map<(u8, u8), u8>>(), "keys of a map")
+    assert mentions(golem.check_schema<Clash>(), "both `One` and `Two`")
+
+    let wrong = golem.check_schema<Misfit>()
+    assert mentions(wrong, "`Number` has a rule for texts")
+    assert mentions(wrong, "`Lost` has no field `kind`")
+    assert mentions(wrong, "`Has` has the field `kind`")
+    assert mentions(golem.check_schema<Maybe>(), "rule for texts")
+}
+
+test "whether two rules overlap does not depend on their order" {
+    verify.property(seed: 91, trials: 2000) { mut t =>
+        let a = any_rule(mut t)
+        let b = any_rule(mut t)
+        golem.overlap(a, b) == golem.overlap(b, a)
+    }
+}
+
+fn any_rule(mut t: std.Tape) -> golem.core.types.DiscriminatorRule {
+    let word = ["a", "ab", "b"][t.pick(3)].clone()
+    match t.pick(6) {
+        0 => .Prefix(word),
+        1 => .Suffix(word),
+        2 => .Contains(word),
+        3 => .Regex(word),
+        4 => .FieldAbsent(word),
+        _ => .FieldEquals(
+            golem.core.types.FieldDiscriminator {
+                field_name: word,
+                literal: match t.pick(3) { 0 => .None, 1 => .Some("x"), _ => .Some("y") },
+            },
+        ),
+    }
+}
+
+/// Its parameters have the names that a client needs for itself.
+@derive(golem.Agent)
+pub service Clashing {
+    fn new(options: str) -> str
+    fn talk(state: str, client: str, io: u8, options: bool) -> str
+}
+
+fn amount(mantissa: i64, scale: i32) -> golem.core.types.QuantityValue {
+    golem.core.types.QuantityValue { mantissa, scale, unit: "kg" }
+}
+
+test "quantities of different scales compare like numbers" {
+    verify.property(seed: 92, trials: 3000) { mut t =>
+        let (m, n) = (t.int_span(-3000, 3000), t.int_span(-3000, 3000))
+        let (p, q) = (t.pick(4), t.pick(4))
+        // The same numbers in thousandths.
+        let (x, y) = (m, n)
+        for _ in p..3 { x = x * 10 }
+        for _ in q..3 { y = y * 10 }
+        golem.at_most(amount(m, p.to_i32()), amount(n, q.to_i32())) == (x <= y)
+    }
+    let most = 9223372036854775807
+    assert golem.at_most(amount(most, 30), amount(1, 0))
+    assert !golem.at_most(amount(1, 0), amount(most, 30))
+    assert golem.at_most(amount(-most - 1, 0), amount(most, 0))
+    assert golem.at_most(amount(-1, 0), amount(-most, 40))
+}
+
+/// The deriver once refused these.
+@derive(golem.Schema, Eq, Show)
+pub struct ByFlag { pub m: Map<bool, u8> }
+test "a map can have booleans as keys" { assert golem.check_schema<ByFlag>() == [] }

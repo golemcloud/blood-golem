@@ -1,0 +1,275 @@
+/// The reader and writer of Durable Streams against a server that is only
+/// simulated: it answers in parts of any size, fails for a while, and loses answers.
+namespace golem.tests;
+
+fn batch(items: Vec<u64>, next: u64, up_to_date: bool, closed: bool) -> golem.agent.durable_streams.DurableStreamBatch {
+    // Without items this is `[]`, as from Golem.
+    golem.agent.durable_streams.DurableStreamBatch {
+        payload: std.bytes.of_str(std.json.encode(items)), content_type: "application/json",
+        next: golem.agent.durable_streams.DurableStreamCheckpoint { offset: "${next}", cursor: .None },
+        up_to_date, closed,
+    }
+}
+
+fn passing(t: u64) -> golem.DurableProblem {
+    match t { 0 => .TimedOut, 1 => .Transport, 2 => .RateLimited, _ => .Unavailable }
+}
+
+test "a reader gets every item once, from any place" {
+    verify.property(seed: 501, trials: 500) { mut t =>
+        let all = [i * 3 for i in 0..t.pick(30)]
+        let start = t.pick(all.len() + 1)
+        let options = golem.DurableReadOptions { from_: golem.DurablePlace { offset: "${start}" } }
+        let s = golem.ReadState.new(true, options)
+
+        let got: Vec<u64> = []
+        let asked = 0u32
+        let failures = 0u32
+        loop {
+            match s.step() {
+                .Item(v) => got.push(v.as_u64() ?? 999),
+                .Bytes(_) => return false,
+                .End => break,
+                .Ask => {
+                    asked = asked + 1
+                    if asked > 400 { return false }
+
+                    // Fewer failures in a row than the reader puts up with.
+                    if failures < 8 && t.pick(4) == 0 {
+                        failures = failures + 1
+                        s.failed(golem.durable_error(passing(t.pick(4)), "later")) catch { _ => return false }
+                        if s.delay.ns <= 0 { return false }
+                        continue
+                    }
+                    failures = 0
+
+                    let at = std.num.parse_u64(s.request.checkpoint.offset) catch { _ => return false }
+                    let n = t.pick(all.len() - at + 1)
+                    let part = [all[i] for i in at..at + n]
+                    let done = at + n == all.len()
+                    s.took(batch(part, at + n, done, done && t.bool())) catch { _ => return false }
+                },
+            }
+        }
+        got == [all[i] for i in start..all.len()]
+    }
+}
+
+test "the place moves on after the last item of a batch" {
+    let s = golem.ReadState.new(true, golem.DurableReadOptions { live: .Events })
+    assert s.step() is .Ask && s.request.transport is .CatchUp && s.request.checkpoint.offset == "-1"
+    s.took(batch([1, 2], 2, true, false))?
+
+    assert s.step() is .Item(_) && s.request.checkpoint.offset == "-1"
+    assert s.step() is .Item(_) && s.request.checkpoint.offset == "-1"
+    // Now it waits for new items, and the server may not change the type.
+    assert s.step() is .Ask && s.request.checkpoint.offset == "2" && s.request.transport is .Sse
+    assert s.request.content_type == Option<str>.Some("application/json")
+
+    // Nothing new is not the end, but a reason to pause.
+    s.took(batch([], 2, true, false))?
+    assert s.step() is .Ask && s.delay.ns == 100000000
+}
+
+test "failures are repeated, but not all and not forever" {
+    let r = golem.DurableRetry { times: 3 }
+    let e = golem.durable_error(.Transport, "")
+    let waits = [match r.wait_for(e, n) { .Some(d) => d.ns / 1000000, .None => -1 } for n in 0u32..5]
+    assert waits == [100i64, 200, 400, -1, -1].to_vec()
+
+    // The longest wait, and a server that asks for more.
+    let long = golem.DurableRetry { times: 1000 }
+    assert (long.wait_for(e, 900) ?? std.time.Duration { ns: 0 }).ns == 30000000000
+    let busy = golem.DurableError { problem: .RateLimited, message: "", retry_after: .Some(std.time.Duration { ns: 90000000000 }) }
+    assert (long.wait_for(busy, 0) ?? std.time.Duration { ns: 0 }).ns == 90000000000
+
+    for problem in [golem.DurableProblem.Gone, .Fenced, .Protocol, .TooLarge, .SequenceConflict, .PermissionDenied] {
+        assert long.wait_for(golem.durable_error(problem, ""), 0).is_none()
+    }
+}
+
+fn receipt(sequence: u64, closed: bool) -> golem.agent.durable_streams.DurableStreamAppendReceipt {
+    golem.agent.durable_streams.DurableStreamAppendReceipt { next_offset: .None, epoch: 0, sequence, closed }
+}
+
+test "a writer leaves no gaps and writes nothing twice" {
+    verify.property(seed: 502, trials: 500) { mut t =>
+        let s = golem.WriteState.new(golem.DurableWriteOptions {})
+        // What the server has: a producer's append counts only with the next number.
+        let stored: Vec<str> = []
+        let wanted: Vec<str> = []
+        let next = 0u64
+        let closed = false
+
+        for round in 0..1 + t.pick(12) {
+            let last = t.pick(8) == 0
+            let items = ["${round}.${i}" for i in 0..t.pick(4)]
+            for x in items { wanted.push(x.clone()) }
+            s.begin(.Json(items), last) catch { _ => return false }
+
+            loop {
+                let q = match s.open { .Some(q) => q.clone(), .None => break }
+                // New data has to wait for the open append.
+                let refused = try { s.begin(.Json(["x"]), false)?; false } catch { e => e.problem is .SequenceConflict }
+                if !refused { return false }
+
+                // The request can get lost, and so can the answer.
+                let arrives = t.pick(4) != 0
+                if arrives && q.sequence == next {
+                    if q.payload is .Json(found) { for x in found { stored.push(x.clone()) } }
+                    next = next + 1
+                    closed = q.close
+                }
+                if arrives && t.pick(4) != 0 {
+                    let _ = s.confirmed(receipt(q.sequence, closed)) catch { _ => return false }
+                } else {
+                    // After the last attempt the caller would call `retry`.
+                    let _ = try { s.failed(golem.durable_error(.TimedOut, ""))? }
+                }
+            }
+            if last { break }
+        }
+
+        let after = try { s.begin(.Json(["x"]), false)?; false } catch { e => e.problem is .Closed }
+        stored == wanted && s.sequence == next && after == closed
+    }
+}
+
+test "a writer does not believe every server" {
+    for (sequence, closed, want) in [
+        (0u64, false, golem.DurableProblem.Protocol),
+        (2, true, golem.DurableProblem.ProducerDiverged),
+        (1, false, golem.DurableProblem.Protocol),
+    ] {
+        let s = golem.WriteState.new(golem.DurableWriteOptions {})
+        s.begin(.Json(["1"]), false)?
+        let _ = s.confirmed(receipt(0, false))?
+        s.begin(.Json(["2"]), true)?
+        let problem: Option<golem.DurableProblem> = try {
+            let _ = s.confirmed(receipt(sequence, closed))?
+            .None
+        } catch { e => .Some(e.problem) }
+        assert problem == Option<golem.DurableProblem>.Some(want)
+        assert s.open.is_some()
+    }
+}
+
+/// A method with two endpoints and the streams `words` and `$$result`.
+fn stream_method() -> golem.AgentInfo {
+    let d = golem.AgentInfo.new("Pipe", "", false, 0)
+    d.constructor("", "")
+    d.mount("/pipes", false, "", false, "")
+    d.method("loud", "", "")
+    d.endpoint("put", "/one", "", 2, "")
+    d.endpoint("put", "/two", "", 2, "")
+    d
+}
+
+test "every endpoint of a method gets its stream settings" {
+    let d = stream_method()
+    d.stream_slot(true, "words", "inbox", "")
+    d.stream_slot(false, "$$result", "", "image/png")
+    d.stream_rules(0, 1, 2, 3, 0)
+    let about = golem.AgentInfo.finish(move d)
+
+    assert about.methods[0].http_endpoint.len() == 2
+    for e in about.methods[0].http_endpoint {
+        let .Some(o) = e.durable_streams else { assert false; return }
+        assert o.slots.len() == 2
+        assert o.slots[0].source is .Input("words") && o.slots[1].source is .Output("$$result")
+        assert o.slots[0].name == Option<str>.Some("inbox") && o.slots[0].content_type.is_none()
+        assert o.slots[1].name.is_none() && o.slots[1].content_type == Option<str>.Some("image/png")
+
+        // `false`, `true`, and nothing are three different things.
+        assert o.allow_external_writes == Option<bool>.Some(false)
+        assert o.allow_stream_delete == Option<bool>.Some(true)
+        assert o.allow_invocation_delete.is_none()
+        let .Some(load) = o.load else { assert false; return }
+        assert load.max_concurrent_readers_per_stream == Option<u32>.Some(3)
+        assert load.max_append_requests_per_second_per_stream.is_none()
+    }
+}
+
+test "without limits there is no load" {
+    let d = stream_method()
+    d.stream_rules(2, 2, 2, 0, 0)
+    let .Some(o) = golem.AgentInfo.finish(move d).methods[0].http_endpoint[1].durable_streams else { assert false; return }
+    assert o.load.is_none() && o.slots.is_empty() && o.allow_external_writes.is_none()
+}
+
+test "whoever goes on from a place misses nothing" {
+    verify.property(seed: 503, trials: 500) { mut t =>
+        let json = t.bool()
+        let all = [i * 3 for i in 0..1 + t.pick(20)]
+        let stop = t.pick(all.len() + 1)
+        let s = golem.ReadState.new(json, golem.DurableReadOptions { from_: golem.DurablePlace { offset: "0" } })
+
+        // Reads until `stop` items are there. `borders` are the ends of batches.
+        let got = 0u64
+        let at = 0u64
+        let borders: Vec<u64> = [0]
+        for _ in 0..200 {
+            if got >= stop { break }
+            match s.step() {
+                .Item(_) => got = got + 1,
+                .Bytes(b) => got = got + b.len(),
+                .End => break,
+                .Ask => {
+                    let n = t.pick(all.len() - at + 1)
+                    at = at + n
+                    borders.push(at)
+                    let next = batch([all[i] for i in at - n..at], at, at == all.len(), false)
+                    if !json { next.payload = [all[i].to_u8() for i in at - n..at] }
+                    s.took(next) catch { _ => return false }
+                },
+            }
+        }
+
+        // The last border that is not behind what was read.
+        let want = 0u64
+        for b in borders { if b <= got { want = b } }
+        s.place().offset == "${want}"
+    }
+}
+
+test "an open append says how to go on" {
+    let s = golem.WriteState.new(golem.DurableWriteOptions {})
+    s.begin(.Json(["1"]), false)?
+    let problem = try { s.failed(golem.durable_error(.TooLarge, ""))?; "none" } catch { e => std.text.show(e.problem) }
+    assert problem.contains("TooLarge") && s.open.is_some()
+    let why = try { s.begin(.Json(["2"]), false)?; "" } catch { e => e.message.clone() }
+    assert why.contains("a new writer")
+}
+
+@derive(golem.Agent)
+@golem.Agent(mount: "/loads")
+service Loading {
+    fn new() -> u8
+
+    /// Returns nothing, but whether it failed can be read at a URL.
+    @golem.put_(path: "/load")
+    @golem.streams(names: "status=result")
+    fn load(mut cx: golem.Cx<u8>, move rows: golem.Stream<str>) fails { golem.Cancelled, BadPattern }
+}
+
+layer Loading.Live: Loading {
+    fn new() -> u8 { 0 }
+    fn load(mut cx: golem.Cx<u8>, move rows: golem.Stream<str>) fails { golem.Cancelled, BadPattern } {
+        golem.Schema.forget(move rows)
+    }
+}
+
+layer OnlyLoading: golem.Component needs { golem.Api, Loading } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { Loading.serve(mut call)? }
+}
+
+test "how a method without a result ended has a name, too" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Loading.Live, OnlyLoading } {
+            assert golem.problems() == []
+            let .Some(o) = golem.all_agents()[0].methods[0].http_endpoint[0].durable_streams else { assert false; return }
+            assert o.slots.len() == 1 && o.slots[0].source is .Output("$$result")
+            assert o.slots[0].name == Option<str>.Some("status")
+        }
+    }
+}

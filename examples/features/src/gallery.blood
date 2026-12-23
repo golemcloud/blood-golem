@@ -1,0 +1,131 @@
+/// What HTTP offers beside calling methods: files, visitors who sign in, pages
+/// from other sites, and answers that Golem remembers.
+namespace features;
+
+@derive(std.Json)
+pub struct Hall { pub name: str, pub pictures: u64 }
+
+@derive(golem.Agent)
+@golem.Agent(
+    mount: "/gallery/{name}",
+    cors: "https://friends.test",
+    files: "/about.txt=/data/greeting.txt, /pictures/*=/pictures",
+    file_headers: "X-Artist: Blood\nContent-Security-Policy: default-src 'none'; img-src *",
+)
+pub service Gallery {
+    fn new(name: str) -> Hall
+
+    /// Writes a picture that `/pictures/..` then serves.
+    @golem.post(path: "/paint")
+    fn paint(mut hall: Hall, title: str, text: str) -> u64 fails { Broken }
+
+    /// Only for visitors who signed in.
+    @golem.get(path: "/visitor", auth: true)
+    fn visitor(hall: Hall, who: golem.agent.common.Principal) -> str
+
+    /// Also for pages of one more site.
+    @golem.get(path: "/open", cors: "https://news.test")
+    fn open(hall: Hall) -> bool
+
+    // The time shows whether an answer was computed or remembered.
+
+    @golem.get(path: "/until-change")
+    @golem.read_only
+    fn until_change(hall: Hall) -> i64
+
+    @golem.get(path: "/two-seconds")
+    @golem.read_only(ttl: "2s")
+    fn two_seconds(hall: Hall) -> i64
+
+    @golem.get(path: "/always-new")
+    @golem.read_only(cache: false)
+    fn always_new(hall: Hall) -> i64
+}
+
+pub layer Gallery.Live: Gallery needs { golem.Api, std.sys.Fs } {
+    fn new(name: str) -> Hall { Hall { name: name.clone(), pictures: 0 } }
+
+    fn paint(mut hall: Hall, title: str, text: str) -> u64 fails { Broken } {
+        std.sys.Fs.make_dir_all("/pictures") catch { e => fail file_broken(e) }
+        std.sys.Fs.write("/pictures/${title}.txt", std.bytes.of_str(text)) catch { e => fail file_broken(e) }
+        hall.pictures = hall.pictures + 1
+        hall.pictures
+    }
+
+    fn visitor(hall: Hall, who: golem.agent.common.Principal) -> str {
+        match who {
+            .Oidc(v) => "${v.name ?? v.sub} in ${hall.name}",
+            .Agent(_) => "an agent",
+            .GolemUser(_) => "a developer",
+            .Anonymous => "nobody",
+        }
+    }
+
+    fn open(hall: Hall) -> bool { true }
+    fn until_change(hall: Hall) -> i64 { golem.now().ns }
+    fn two_seconds(hall: Hall) -> i64 { golem.now().ns }
+    fn always_new(hall: Hall) -> i64 { golem.now().ns }
+}
+
+/// Has several copies with the same name. A request can choose one.
+@derive(golem.Agent)
+@golem.Agent(mount: "/copies/{name}", phantom_id: "?copy", phantom_id_optional: true)
+pub service Print {
+    fn new(name: str) -> u64
+
+    @golem.post(path: "/count")
+    fn count(mut n: u64) -> u64
+}
+
+pub layer Print.Live: Print needs { golem.Api } {
+    fn new(name: str) -> u64 { 0 }
+    fn count(mut n: u64) -> u64 { n = n + 1; n }
+}
+
+/// The same, with the copy in the path.
+@derive(golem.Agent)
+@golem.Agent(mount: "/scans/{name}/{copy}", phantom_id: "{copy}")
+pub service Scan {
+    fn new(name: str) -> u64
+
+    @golem.post(path: "/count")
+    fn count(mut n: u64) -> u64
+}
+
+pub layer Scan.Live: Scan needs { golem.Api } {
+    fn new(name: str) -> u64 { 0 }
+    fn count(mut n: u64) -> u64 { n = n + 1; n }
+}
+
+/// Moves other agents to another revision of the component.
+@derive(golem.Agent)
+pub service Curator {
+    fn new(name: str) -> str
+
+    fn revision(name: str, agent: str) -> u64 fails { Broken }
+    fn update(name: str, agent: str, revision: u64, by_snapshot: bool) fails { Broken }
+}
+
+fn component_agent(agent: str) -> golem.core.types.AgentId needs { golem.Api } fails { Broken } {
+    match golem.agent_id("blood:features", agent) {
+        .Some(id) => id.clone(),
+        .None => fail Broken { why: "no agent ${agent}" },
+    }
+}
+
+pub layer Curator.Live: Curator needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn revision(name: str, agent: str) -> u64 fails { Broken } {
+        let id = component_agent(agent)?
+        match golem.metadata_of(id) {
+            .Some(m) => m.component_revision,
+            .None => fail Broken { why: "${agent} never ran" },
+        }
+    }
+
+    fn update(name: str, agent: str, revision: u64, by_snapshot: bool) fails { Broken } {
+        let id = component_agent(agent)?
+        golem.update_agent(id, revision, by_snapshot) catch { e => fail operation_broken(e) }
+    }
+}

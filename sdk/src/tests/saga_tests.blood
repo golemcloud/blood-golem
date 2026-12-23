@@ -1,0 +1,66 @@
+/// Sagas against a simple model: which steps are taken back, and in what order.
+namespace golem.tests;
+
+test "a saga takes back its steps, the last one first" {
+  provide { golem.Rt, golem.raw.Raw } {
+    verify.property(seed: 61, trials: 500) { mut t =>
+        let steps = t.pick(7)
+        let fails = t.pick(4) != 0
+        // The step that cannot be taken back. It may not exist.
+        let locked = t.pick(9)
+        let cx = golem.Cx.new<u8>(0)
+        defer golem.Cx.end<u8>(move cx)
+
+        let undone: Vec<u64> = []
+        let out = golem.saga<u64, str, str>(mut cx.io, { mut io, mut done =>
+            for i in 0..steps { done.done(i) }
+            if fails { Result<str, str>.Err("work") } else { .Ok("fine") }
+        }, { mut io, step =>
+            undone.push(step)
+            if step == locked { Result<(), str>.Err("locked") } else { .Ok(()) }
+        })
+
+        let stuck = fails && locked < steps
+        let expected: Vec<u64> = []
+        if fails {
+            let i = steps
+            while i > 0 {
+                i = i - 1
+                expected.push(i)
+                if i == locked { break }
+            }
+        }
+        undone == expected && (match out {
+            .Ok(s) => !fails && s == "fine",
+            .Err(e) => match e {
+                .Undone(f) => fails && !stuck && f == "work",
+                .Stuck { failure, undo, left } => stuck && failure == "work" && undo == "locked" && left == locked + 1,
+            },
+        })
+    }
+  }
+}
+
+pub struct Broke { pub at: u64 }
+
+test "a failure that escapes takes back the steps and goes on" {
+    provide { golem.Rt, golem.raw.Raw } {
+        verify.property(seed: 62, trials: 300) { mut t =>
+            let steps = t.pick(7)
+            let cx = golem.Cx.new<u8>(0)
+            defer golem.Cx.end<u8>(move cx)
+
+            let undone: Vec<u64> = []
+            let at = try {
+                let _ = golem.saga<u64, str, str>(mut cx.io, { mut io, mut done =>
+                    for i in 0..steps { done.done(i) }
+                    if true { fail Broke { at: steps } }
+                    Result<str, str>.Ok("fine")
+                }, { mut io, step => undone.push(step); Result<(), str>.Ok(()) })?
+                99
+            } catch { Broke { at } => at }
+
+            at == steps && undone == [steps - 1 - i for i in 0..steps]
+        }
+    }
+}

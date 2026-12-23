@@ -1,0 +1,79 @@
+/// Quotas: `golem.yaml` allows a few units of each resource.
+namespace features;
+
+/// Uses resources that all agents share.
+@derive(golem.Agent)
+pub service Meter {
+    fn new(name: str) -> str
+
+    /// Reserves some units, uses fewer, and fails when none are left.
+    fn work(
+        mut cx: golem.Cx<str>,
+        resource: str,
+        reserve: u64,
+        used: u64,
+    ) -> str fails { golem.Cancelled, Broken }
+
+    /// Reserves units and gives them up without telling how many were used.
+    fn waste(state: str, resource: str, reserve: u64) fails { Broken }
+
+    /// Splits a quota, uses both parts and joins them again.
+    fn share(state: str, resource: str) -> bool
+}
+
+pub layer Meter.Live: Meter needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn work(
+        mut cx: golem.Cx<str>,
+        resource: str,
+        reserve: u64,
+        used: u64,
+    ) -> str fails { golem.Cancelled, Broken } {
+        let quota = golem.Quota.new(resource, reserve)
+        defer golem.Quota.close(move quota)
+        meter_run(mut cx.io, quota, reserve, used)?
+    }
+
+    fn waste(state: str, resource: str, reserve: u64) fails { Broken } {
+        let quota = golem.Quota.new(resource, reserve)
+        defer golem.Quota.close(move quota)
+        golem.Reservation.close(quota.reserve(reserve) catch { _ => fail Broken { why: "used up" } })
+    }
+
+    fn share(state: str, resource: str) -> bool {
+        let quota = golem.Quota.new(resource, 2)
+        defer golem.Quota.close(move quota)
+
+        let part = quota.split(1)
+        let both = try {
+            golem.Reservation.commit(quota.reserve(1)?, 1)
+            golem.Reservation.commit(part.reserve(1)?, 1)
+            true
+        } catch { _ => false }
+
+        quota.merge(move part)
+        both
+    }
+}
+
+fn meter_run(
+    mut io: golem.Io,
+    quota: golem.Quota,
+    reserve: u64,
+    used: u64,
+) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
+    quota.using(mut io, reserve, { mut io, mut really =>
+        golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+        really = used
+        "used ${used} of ${reserve}"
+    }) catch {
+        golem.QuotaExceeded { wait } => fail Broken {
+            why: match wait {
+                .Some(time) => "used up, wait ${time.ns / 1000000000} s",
+                .None => "used up",
+            }
+        },
+        _ => ?,
+    }
+}

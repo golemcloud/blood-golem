@@ -1,0 +1,93 @@
+/// How the parameters of a command are written on a command line. Each attribute
+/// sets one option, for one or more parameters by their names:
+///
+/// ```
+/// @golem.arg.doc(pattern: "What to look for.", files: "Where to look.")
+/// @golem.arg.short(ignore_case: "i")
+/// @golem.arg.default(max_count: 10)
+/// @golem.arg.tail(files: true)
+/// fn run(pattern: str, ignore_case: bool, max_count: u32, files: Vec<str>) -> Vec<str>
+/// ```
+///
+/// `golem.Tool` tells what a parameter becomes without them. The attributes in
+/// `golem.param` limit its value, as they do for agents.
+namespace golem.arg;
+
+/// What the parameter is for.
+pub trait doc {}
+
+// ---- what it becomes
+
+/// `--name value` instead of a positional.
+pub trait option {}
+
+/// A positional instead of an option.
+pub trait positional {}
+
+/// All remaining positionals, for a `Vec`.
+pub trait tail {}
+
+/// A flag that is counted, as in `-vvv`, for a `u32`.
+pub trait count {}
+
+/// An option or flag that a whole group of commands has. The value is the path of
+/// the group, or `""` for the whole tool. Every command that wants to see it takes
+/// a parameter with the same name, type and options.
+pub trait global {}
+
+// ---- how it is written
+
+/// One character, for `-i`.
+pub trait short {}
+
+/// Other names, with commas between them.
+pub trait aliases {}
+
+/// What the help text shows for the value, such as `FILE`.
+pub trait value_name {}
+
+/// An environment variable that can hold the value.
+pub trait env {}
+
+/// The value when there is none, in JSON. A text needs no quotes.
+pub trait default {}
+
+/// `--name` alone stands for the default, as in `--color` and `--color=never`.
+pub trait bare {}
+
+/// Adds `--no-<name>` to a flag.
+pub trait negatable {}
+
+// ---- several values
+
+/// Lets one option hold several values, as `","` does for `--tag a,b`.
+pub trait delimiter {}
+
+/// Allows only that, and not `--tag a --tag b`.
+pub trait only_delimited {}
+
+/// Takes the last value of a key that comes twice, instead of refusing it.
+pub trait last_wins {}
+
+/// The fewest values of a tail.
+pub trait least {}
+
+/// The most values of a tail, or the highest count of a flag.
+pub trait most {}
+
+/// What has to come before the values of a tail, such as `"--"`.
+pub trait separator {}
+
+/// The values after the separator can look like options.
+pub trait verbatim {}
+
+// ---- streams
+
+/// The value can come from the standard input instead.
+pub trait accepts_stdio {}
+
+/// The media types of a stream, with commas between them.
+pub trait mime {}
+
+/// Callers have to pass this stream.
+pub trait required {}

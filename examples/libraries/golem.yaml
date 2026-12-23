@@ -1,0 +1,15 @@
+manifestVersion: 1.6.0
+app: blood-libraries
+environments:
+  local:
+    server: local
+components:
+  blood:libraries:
+    dir: .
+    build:
+      - command: ../../sdk/build-component.sh . golem-temp/libraries.wasm
+        sources: [src, ../../sdk/src, ../../sdk/bindings, ../../sdk-http/src]
+        targets: [golem-temp/libraries.wasm]
+    componentWasm: golem-temp/libraries.wasm
+agents:
+  Traveler: {}

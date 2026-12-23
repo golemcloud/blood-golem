@@ -1,0 +1,192 @@
+manifestVersion: 1.6.0
+app: blood-features
+environments:
+  local:
+    server: local
+components:
+  blood:features:
+    dir: .
+    build:
+      - command: ../../sdk/build-component.sh . golem-temp/features.wasm
+        sources: [src, ../../sdk/src, ../../sdk/bindings]
+        targets: [golem-temp/features.wasm]
+    componentWasm: golem-temp/features.wasm
+    # Agents of this component may use these tools.
+    tools:
+      grep: {}
+      # Calls go through these from top to bottom. See `src/manners.blood`.
+      say:
+        middleware:
+          - name: audit
+            parameters: {forbidden: never, mark: "* "}
+          - name: manners
+            parameters: {longest: 20, closed: false}
+      scale:
+        middleware:
+          - name: new-scale
+# The tools that a component here implements.
+tools:
+  grep: {}
+  say: {}
+  scale: {}
+  middleware:
+    audit: {component: "blood:features"}
+    manners: {component: "blood:features"}
+    new-scale: {component: "blood:features"}
+agents:
+  Shell: {}
+  Toolbox: {}
+  Laboratory:
+    config:
+      greeting: hello
+      db:
+        host: localhost
+  Vault: {}
+  Echo: {}
+  Twin: {}
+  Moment: {}
+  Picky: {}
+  Parcels: {}
+  Clerk:
+    config:
+      per_kilo: 250
+      opens: 8
+      closes: 17
+  Print: {}
+  Press: {}
+  Stubborn: {}
+  Streamer: {}
+  Listener: {}
+  Relay: {}
+  Explorer: {}
+  Site:
+    config:
+      greeting: welcome
+    files:
+      - sourcePath: ./files/site/index.html
+        targetPath: /site/index.html
+        permissions: read-only
+      - sourcePath: ./files/site/new/logo.txt
+        targetPath: /site/new/logo.txt
+        permissions: read-only
+      - sourcePath: ./files/site/old/logo.txt
+        targetPath: /site/old/logo.txt
+        permissions: read-only
+      - sourcePath: ./files/site/old/print.txt
+        targetPath: /site/old/print.txt
+        permissions: read-only
+  Looking: {}
+  Leaflet:
+    files:
+      - sourcePath: ./files/site/index.html
+        targetPath: /site/index.html
+        permissions: read-only
+      - sourcePath: ./files/site/new/logo.txt
+        targetPath: /site/new/logo.txt
+        permissions: read-only
+      - sourcePath: ./files/site/old/logo.txt
+        targetPath: /site/old/logo.txt
+        permissions: read-only
+      - sourcePath: ./files/site/old/print.txt
+        targetPath: /site/old/print.txt
+        permissions: read-only
+  Scan: {}
+  Gallery:
+    files:
+      - sourcePath: ./files/greeting.txt
+        targetPath: /data/greeting.txt
+        permissions: read-only
+  # Updating other agents needs a card that says so.
+  Curator:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "agent(?env/blood:features/*) @ ?agent : * : *"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  Station:
+    env:
+      STATION_DISTRICT: north
+    files:
+      - sourcePath: ./files/greeting.txt
+        targetPath: /data/greeting.txt
+        permissions: read-only
+  # An agent may read its own log by default, but not the one of a tally.
+  Historian:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "oplog(?agent) @ ?agent : read : *"
+          - "oplog(?env/blood:features/Tally(*)) @ ?agent : read : *"
+          - "agent(?env/blood:features/*) @ ?agent : * : *"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  # `@ *` lets a guard pass its network access on to others.
+  Guard:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "network() @ * : connect : *"
+          - "card(?account) @ ?agent : * : *"
+          - "agent(?env/blood:features/*) @ ?agent : * : *"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  # `@ *` again: a lender passes on its network access and its secret.
+  Lender:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "network() @ * : connect : *"
+          - "secret(?env) @ ?agent : * : *"
+          - "config(?agent) @ ?agent : * : *"
+          - "card(?account) @ ?agent : * : *"
+          - "agent(?env/blood:features/*) @ ?agent : * : *"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  Borrower: {}
+  # Visitors may do nothing but find out who they are. See `src/guard.blood`.
+  Visitor:
+    initialCard:
+      lowerBound:
+        positive: ["env(?agent) @ ?agent : read : GOLEM_AGENT_ID"]
+        negative: []
+      upperBound: {positive: [], negative: []}
+secretDefaults:
+  local:
+    apiKey: "dev-key-123"
+    db:
+      password: "dev"
+httpApi:
+  deployments:
+    local:
+      - domain: features.localhost:9006
+        agents:
+          Laboratory: {}
+          Parcels: {}
+          Print: {}
+          Press: {}
+          Scan: {}
+          Site: {}
+          Leaflet: {}
+          Pipe: {}
+          Looking:
+            testSessionHeaderName: X-Test-Auth
+          Gallery:
+            # Stands in for a real sign-in while developing.
+            testSessionHeaderName: X-Test-Auth
+resourceDefaults:
+  local:
+    pages:
+      limit: {type: Capacity, value: 10}
+      enforcementAction: reject
+      unit: page
+      units: pages
+    calls:
+      limit: {type: Rate, value: 5, period: minute, max: 5}
+      enforcementAction: reject
+      unit: call
+      units: calls

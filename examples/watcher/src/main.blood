@@ -1,0 +1,13 @@
+/// The entry point of the plugin.
+namespace watcher.main;
+
+layer App: golem.Component needs { golem.Api, watcher.Watcher } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { watcher.Watcher.serve(mut call)? }
+}
+
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, watcher.Watcher.Live, App } { golem.entry.dispatch(export, state, args) }
+    }
+}

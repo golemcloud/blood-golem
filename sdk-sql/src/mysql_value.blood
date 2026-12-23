@@ -1,0 +1,161 @@
+/// The values of MySQL.
+namespace golem.sql;
+
+/// A value of MySQL. The sizes of whole numbers, texts and bytes are in the
+/// `kind` of the column.
+@derive(Eq, Show)
+pub enum MysqlValue {
+    Null,
+    /// `tinyint(1)` and `boolean`.
+    Bool(bool),
+    Int(i64),
+    /// An `unsigned` number.
+    UInt(u64),
+    Float(f32),
+    Double(f64),
+    /// A decimal number of any length, as text.
+    Decimal(str),
+    Date(Date),
+    DateTime(Timestamp),
+    Timestamp(Timestamp),
+    /// A time of day. Golem cannot read the longer times that MySQL allows.
+    Time(Time),
+    Year(u16),
+    Text(str),
+    Bytes(Vec<u8>),
+    Enum(str),
+    Set(str),
+    /// The highest bit comes first.
+    Bit(Vec<bool>),
+    Json(str),
+}
+
+/// The value as MySQL writes it, or nothing for `Null` and for bytes that are
+/// no text.
+pub fn MysqlValue.text(v: MysqlValue) -> Option<str> {
+    match v {
+        .Null => .None,
+        .Bool(b) => .Some(if b { "1" } else { "0" }),
+        .Int(n) => .Some("${n}"),
+        .UInt(n) => .Some("${n}"),
+        .Year(n) => .Some("${n}"),
+        .Float(x) => { let out = ""; std.text.push_f32_shortest(mut out, x); .Some(float_words(out)) },
+        .Double(x) => { let out = ""; std.text.push_f64_shortest(mut out, x); .Some(float_words(out)) },
+        .Date(d) => .Some(d.text()),
+        .DateTime(t) | .Timestamp(t) => .Some(t.text()),
+        .Time(t) => .Some(t.text()),
+        .Decimal(s) | .Text(s) | .Enum(s) | .Set(s) | .Json(s) => .Some(s.clone()),
+        .Bit(bits) => .Some(bits_text(bits)),
+        .Bytes(b) => match (try std.text.from_utf8_slice(b)) { .Ok(s) => .Some(s), .Err(_) => .None },
+    }
+}
+
+/// A whole number, if it is not greater than Blood's `sql` package can hold.
+fn whole_val(n: u64) -> sql.Val fails { Problem } {
+    if n > 9223372036854775807 {
+        fail Problem.BadAnswer("${n} is too great for sql.Val, but golem.sql.Mysql.query can read it")
+    }
+    .Int(n.to_i64())
+}
+
+impl Value for MysqlValue {
+    fn to_sql(v: MysqlValue) -> sql.Val fails { Problem } {
+        match v {
+            .Null => .Null,
+            .Bool(b) => .Bool(b),
+            .Int(n) => .Int(n),
+            .UInt(n) => whole_val(n)?,
+            .Year(n) => .Int(n.to_i64()),
+            .Float(x) => .Real(x.to_f64()),
+            .Double(x) => .Real(x),
+            .Bytes(b) => .Bytes(b.clone()),
+            // At most 64 of them.
+            .Bit(bits) => {
+                let n = 0u64
+                for b in bits { n = (n << 1) | (if b { 1 } else { 0 }) }
+                whole_val(n)?
+            },
+            _ => match v.text() { .Some(s) => .Text(s), .None => .Null },
+        }
+    }
+}
+
+/// A parameter of Blood's `sql` package for Golem.
+pub fn MysqlValue.of(v: sql.Val) -> MysqlValue fails { Problem } {
+    match v {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n),
+        .Real(x) => .Double(x),
+        .Text(s) => .Text(s.clone()),
+        .Bytes(b) => .Bytes(b.clone()),
+        .Ext { .. } => fail Problem.BadParameter("the parameter is for another database"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// To Golem and back
+// ---------------------------------------------------------------------------
+
+fn mysql_problem(e: golem.rdbms.mysql.Error) -> Problem {
+    match e {
+        .ConnectionFailure(s) => .NoConnection(s.clone()),
+        .QueryParameterFailure(s) => .BadParameter(s.clone()),
+        .QueryExecutionFailure(s) => refused(s),
+        .QueryResponseFailure(s) => .BadAnswer(s.clone()),
+        .ResourceLost(s) => .Lost(s.clone()),
+        .Other(s) => .Other(s.clone()),
+    }
+}
+
+fn to_mysql(v: MysqlValue) -> golem.rdbms.mysql.DbValue {
+    match v {
+        .Null => .Null,
+        .Bool(b) => .Boolean(b),
+        .Int(n) => .Bigint(n),
+        .UInt(n) => .BigintUnsigned(n),
+        .Float(x) => .Float(x),
+        .Double(x) => .Double(x),
+        .Decimal(s) => .Decimal(s.clone()),
+        .Date(d) => .Date(to_date(d)),
+        .DateTime(t) => .Datetime(to_timestamp(t)),
+        .Timestamp(t) => .Timestamp(to_timestamp(t)),
+        .Time(t) => .Time(to_time(t)),
+        .Year(n) => .Year(n),
+        .Text(s) => .Text(s.clone()),
+        .Bytes(b) => .Blob(b.clone()),
+        .Enum(s) => .Enumeration(s.clone()),
+        .Set(s) => .Set(s.clone()),
+        .Bit(b) => .Bit(b.clone()),
+        .Json(s) => .Json(s.clone()),
+    }
+}
+
+fn of_mysql(v: golem.rdbms.mysql.DbValue) -> MysqlValue {
+    match v {
+        .Null => .Null,
+        .Boolean(b) => .Bool(b),
+        .Tinyint(n) => .Int(n.to_i64()),
+        .Smallint(n) => .Int(n.to_i64()),
+        .Mediumint(n) | .Int(n) => .Int(n.to_i64()),
+        .Bigint(n) => .Int(n),
+        .TinyintUnsigned(n) => .UInt(n.to_u64()),
+        .SmallintUnsigned(n) => .UInt(n.to_u64()),
+        .MediumintUnsigned(n) | .IntUnsigned(n) => .UInt(n.to_u64()),
+        .BigintUnsigned(n) => .UInt(n),
+        .Float(x) => .Float(x),
+        .Double(x) => .Double(x),
+        .Decimal(s) => .Decimal(plain_number(s)),
+        .Date(d) => .Date(of_date(d)),
+        .Datetime(t) => .DateTime(of_timestamp(t)),
+        .Timestamp(t) => .Timestamp(of_timestamp(t)),
+        .Time(t) => .Time(of_time(t)),
+        .Year(n) => .Year(n),
+        .Fixchar(s) | .Varchar(s) | .Tinytext(s) | .Text(s) | .Mediumtext(s) | .Longtext(s) => .Text(s.clone()),
+        .Binary(b) | .Varbinary(b) | .Tinyblob(b) | .Blob(b) | .Mediumblob(b) | .Longblob(b) => .Bytes(b.clone()),
+        .Enumeration(s) => .Enum(s.clone()),
+        .Set(s) => .Set(s.clone()),
+        .Bit(b) => .Bit(b.clone()),
+        .Json(s) => .Json(s.clone()),
+    }
+}

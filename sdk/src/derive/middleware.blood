@@ -1,0 +1,466 @@
+/// `@derive(golem.Middleware)`: turns a service into something that stands between a
+/// tool and its callers.
+///
+/// This shares the reading and the running of commands with `@derive(golem.Tool)`.
+namespace golem;
+
+/// Settings of `@golem.Middleware(..)` on a service.
+pub struct MiddlewareOptions {
+    /// The name in Golem. Otherwise it is the one of the service in small letters.
+    pub name: str = "",
+    pub version: str = "",
+    /// Other names, with commas between them.
+    pub aliases: str = "",
+
+    /// The name and the version of the tool that an adapter shows.
+    pub presents: str = "",
+    pub presents_version: str = "",
+    /// For that tool: see `golem.Tool`.
+    pub groups: str = "",
+    pub needs_files: bool = false,
+}
+
+/// Turns a service into a middleware, which can check, change, repeat or refuse the
+/// calls to a tool. Each operation handles one command. All other commands go to the
+/// tool as they are.
+///
+/// ```
+/// /// How much one call may ask for.
+/// @derive(golem.Schema)
+/// struct Limits { most: u32 }
+///
+/// /// Keeps searches small.
+/// @golem.Middleware(version: "1.0.0")
+/// @derive(golem.Middleware)
+/// service SmallSearch {
+///     fn count(
+///         mut io: golem.Io,
+///         next: Search.Client,
+///         installed: golem.Installed<Limits>,
+///         pattern: str,
+///         lines: Vec<str>,
+///     ) -> u32 fails { golem.Cancelled, golem.ConstraintViolation, golem.RemoteError }
+/// }
+///
+/// fn count(..) {
+///     if lines.len() > installed.settings.most.to_u64() {
+///         fail golem.ConstraintViolation { reason: "too many lines" }
+///     }
+///     next.count(mut io, pattern, lines)?
+/// }
+/// ```
+///
+/// An operation has the name, the result and the parameters of the command, and the
+/// failures that it makes itself. Failures of the tool that it does not declare still
+/// reach the caller. Parameters that it does not need can be left out. These can come
+/// as well:
+///
+/// - `next: Search.Client`: the tool below, or the next middleware. It is the client of
+///   the tool, and can be called any number of times.
+/// - `installed: golem.Installed<S>`: the parameters from `golem.yaml` in a struct `S`,
+///   and the name of the tool. All operations take the same `S`.
+/// - the caller and the standard streams, as in a tool. To pass these on, start the
+///   call with `start_from(mut stdin)` and use `golem.ToolRun.pipe`.
+///
+/// With `golem.RemoteError` among its failures, an operation needs no `catch` around
+/// calls to `next`: the caller gets to know why the tool below refused.
+///
+/// **An adapter** shows another tool than the one below it, such as a new version of
+/// its commands. It has `presents: "name"` and `presents_version: "2.0.0"`, and
+/// describes all commands with the attributes of `golem.Tool`.
+///
+/// **A middleware for any tool** has a single operation, which takes
+/// `mut call: golem.WrappedCall` instead of the parameters.
+///
+/// `T.serve(mut call)` goes into the application's `golem.Component`, and `golem.yaml`
+/// installs the middleware. A unit test can find mistakes:
+///
+/// ```
+/// test "it fits its tool" { assert SmallSearch.describe().problems() == [] }
+/// ```
+@deriver(golem.derive_middleware, attrs: golem.MiddlewareOptions, outputs: ["fn {T}.serve", "fn {T}.describe"], uses: [
+    golem.command, golem.formatters, golem.rules, golem.exit_codes, golem.usage_errors,
+    golem.arg.doc, golem.arg.option, golem.arg.positional, golem.arg.tail, golem.arg.count, golem.arg.global,
+    golem.arg.short, golem.arg.aliases, golem.arg.value_name, golem.arg.env, golem.arg.default, golem.arg.bare,
+    golem.arg.negatable, golem.arg.delimiter, golem.arg.only_delimited, golem.arg.last_wins,
+    golem.arg.least, golem.arg.most, golem.arg.separator, golem.arg.verbatim,
+    golem.arg.accepts_stdio, golem.arg.mime, golem.arg.required,
+    golem.param.unit, golem.param.units, golem.param.min, golem.param.max, golem.param.min_length,
+    golem.param.max_length, golem.param.regex, golem.param.languages, golem.param.mime_types, golem.param.direction,
+    golem.param.kind, golem.param.extensions, golem.param.schemes, golem.param.hosts,
+    golem.param.aliases, golem.param.examples, golem.param.deprecated, golem.param.role,
+    golem.Cancelled, golem.Rt, golem.raw.Raw, golem.Io, golem.Cx, golem.Cx.new, golem.Cx.end,
+    golem.Call, golem.BadValue, golem.RemoteError, golem.expected, golem.Schema, golem.agent.common.Principal,
+    std.Vec, std.Map, std.Option,
+    golem.Input, golem.Output, golem.ToolInfo, golem.ArgKind,
+    golem.SchemaOptions, golem.SchemaOptions.new, golem.ArgOptions, golem.ArgOptions.new,
+    golem.ToolInfo.new, golem.ToolInfo.group, golem.ToolInfo.command, golem.ToolInfo.arg, golem.ToolInfo.global,
+    golem.ToolInfo.stream, golem.ToolInfo.returns, golem.ToolInfo.formatter, golem.ToolInfo.example,
+    golem.ToolInfo.failure, golem.ToolInfo.hints, golem.ToolInfo.rule,
+    golem.Call.command, golem.Call.named, golem.Call.check_tail, golem.Call.check_keys, golem.Call.caller,
+    golem.Call.took_args, golem.Call.take_input, golem.Call.put_input, golem.Call.take_output, golem.Call.put_output,
+    golem.InvalidInput, golem.ConstraintViolation, golem.Call.broken_rule,
+    golem.Call.returned, golem.Call.failed, golem.Call.bad_input, golem.Call.unknown_command,
+    golem.Installed, golem.WrappedCall, golem.MiddlewareInfo, golem.MiddlewareInfo.new, golem.MiddlewareInfo.wraps,
+    golem.MiddlewareInfo.takes, golem.MiddlewareInfo.handled,
+    golem.Call.middleware_step, golem.Call.describe_middleware, golem.Call.command_of, golem.Call.take_next,
+    golem.Call.put_next, golem.Call.installed, golem.Call.next_failed, golem.Call.pass_on,
+    golem.Call.wrapped, golem.Call.put_wrapped,
+])
+pub trait Middleware {}
+
+/// Reads `next: T.Client` and `installed: golem.Installed<S>`.
+fn AgentPlan.middleware_source(
+    p: AgentPlan,
+    q: std.meta.ParamSig,
+    op: str,
+) -> Option<ToolSource> fails { std.meta.Refused } {
+    if is_named(p.s, q.ty, "golem.Installed") { return .Some(.Installed) }
+    if !type_path(p.s, q.ty).ends_with(".Client") { return .None }
+    if !(q.convention is .Read) {
+        fail golem.derive.refuse(op, "write the tool below as `${q.name}: ${type_path(p.s, q.ty)}`, without `mut` or `move`")
+    }
+    .Some(.Next)
+}
+
+// ---- running a handler
+
+/// `let next_ = call.take_next<C>(); defer call.put_next(move next_); body`, or
+/// `let installed_ = call.installed<S>()?; body`
+fn AgentPlan.with_layer(
+    mut p: AgentPlan,
+    q: ToolParam,
+    body: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let ty = q.value.ty
+    if q.source is .Installed {
+        let asked = p.asked()
+        let read = p.call("Call.installed", [inner_type(p.s, ty)], [asked])?
+        let got = golem.derive.ask(mut p.b, read)
+        return golem.derive.bind(mut p.b, "installed_", ty, got, body)
+    }
+
+    let here = p.here()
+    let take = p.call("Call.take_next", [ty], [here])?
+    let here = p.here()
+    let put = p.call("Call.put_next", [ty], [here, golem.derive.moved(golem.derive.local(mut p.b, "next_"))])?
+    let held = std.meta.push_expr(mut p.b, .Defer { action: put, body })
+    golem.derive.bind(mut p.b, "next_", ty, take, held)
+}
+
+/// Catch arms for errors of the tool below.
+fn AgentPlan.catch_below(
+    mut p: AgentPlan,
+    f: AgentFailure,
+) -> Vec<std.meta.MatchArm> fails { std.meta.Refused } {
+    let arms: Vec<std.meta.MatchArm> = []
+    for shape in p.shapes(f)? {
+        let here = p.here()
+        let why = golem.derive.read(golem.derive.local(mut p.b, "failure_"))
+        let reply = p.call("Call.next_failed", [], [here, why])?
+        let body = golem.derive.bind(mut p.b, "failure_", f.ty, shape.1, reply)
+        arms.push(golem.derive.arm(mut p.b, shape.0, body))
+    }
+    arms
+}
+
+/// The handler of any call:
+///
+///     try {
+///         let installed_ = call.installed<S>()?
+///         let cx_ = Cx.new<()>(0)
+///         defer Cx.end(move cx_)
+///         let all_ = call.wrapped()
+///         defer call.put_wrapped(move all_)
+///         Audit.handle(mut cx_.io, mut all_, installed_)?
+///     } catch { .. }
+fn AgentPlan.serve_any(
+    mut p: AgentPlan,
+    op: std.meta.OpSig,
+    settings: Option<std.meta.Ty>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let sig = op.sig
+    let args: Vec<std.meta.CallArg> = []
+    for q in sig.params {
+        let value = if is_named(p.s, q.ty, "golem.Io") {
+            std.meta.field_expr(mut p.b, golem.derive.local(mut p.b, "cx_"), "io")
+        } else if is_named(p.s, q.ty, "golem.WrappedCall") {
+            golem.derive.local(mut p.b, "all_")
+        } else {
+            golem.derive.local(mut p.b, "installed_")
+        }
+        args.push(std.meta.CallArg { convention: q.convention, value })
+    }
+    let run = golem.derive.member(mut p.b, p.s.target, sig.name, [], move args)
+    let body = golem.derive.ask(mut p.b, run)
+
+    let here = p.here()
+    let take = p.call("Call.wrapped", [], [here])?
+    let here = p.here()
+    let put = p.call("Call.put_wrapped", [], [here, golem.derive.moved(golem.derive.local(mut p.b, "all_"))])?
+    let held = std.meta.push_expr(mut p.b, .Defer { action: put, body })
+    body = golem.derive.bind(mut p.b, "all_", p.ty("golem.WrappedCall", [])?, take, held)
+    body = p.with_cx(body)?
+
+    if settings is .Some(of) {
+        let asked = p.asked()
+        let read = p.call("Call.installed", [of], [asked])?
+        let got = golem.derive.ask(mut p.b, read)
+        body = golem.derive.bind(mut p.b, "installed_", p.ty("golem.Installed", [of])?, got, body)
+    }
+
+    let arms: Vec<std.meta.MatchArm> = []
+    let bad_value = false
+    for f in sig.fails {
+        let path = std.meta.def_info(p.s, f).path
+        match path {
+            "golem.Cancelled" => (),
+            "golem.InvalidInput" | "golem.ConstraintViolation" => arms.push(p.catch_refusal(path)?),
+            "golem.BadValue" => { bad_value = true },
+            "golem.RemoteError" => {
+                let failure = AgentFailure { def: f, ty: golem.derive.named(mut p.b, f, []), name: "RemoteError" }
+                for arm in p.catch_below(failure)? { arms.push(arm.clone()) }
+            },
+            _ => fail golem.derive.refuse(
+                sig.name,
+                "a middleware for any tool cannot fail with `${path}`, which the tool does not declare; use `golem.ConstraintViolation`",
+            ),
+        }
+    }
+    if settings.is_some() || bad_value { for arm in p.catch_failures([])? { arms.push(arm.clone()) } }
+    if arms.is_empty() { return body }
+    std.meta.push_expr(mut p.b, .Try { body, arms: move arms, pass_on: true })
+}
+
+// ---- the service
+
+/// The type of the parameters, which all operations have to agree about.
+fn AgentPlan.settings_of(p: AgentPlan, ops: Vec<std.meta.OpSig>) -> Option<std.meta.Ty> fails { std.meta.Refused } {
+    let found: Option<std.meta.Ty> = .None
+    for op in ops {
+        for q in op.sig.params {
+            let .Some(ty) = argument_of(p.s, q.ty, "golem.Installed") else { continue }
+            if type_path(p.s, ty).is_empty() {
+                fail golem.derive.refuse(op.sig.name, "the `S` in `golem.Installed<S>` has to be a struct")
+            }
+            if found is .Some(known) && type_path(p.s, known) != type_path(p.s, ty) {
+                fail golem.derive.refuse(op.sig.name, "all operations take the same `golem.Installed<S>`")
+            }
+            found = .Some(ty)
+        }
+    }
+    found
+}
+
+/// The client of the tool below, which all operations have to agree about.
+fn AgentPlan.client_of(p: AgentPlan, commands: Vec<ToolCommand>) -> std.meta.Ty fails { std.meta.Refused } {
+    let found: Option<std.meta.Ty> = .None
+    for c in commands {
+        for q in c.params {
+            if !(q.source is .Next) { continue }
+            if found is .Some(known) && type_path(p.s, known) != type_path(p.s, q.value.ty) {
+                fail golem.derive.refuse(c.name, "a middleware is for one tool, so `next` has the same type everywhere")
+            }
+            found = .Some(q.value.ty)
+        }
+    }
+    match found {
+        .Some(ty) => ty,
+        .None => fail golem.derive.refuse(
+            "",
+            "one of its operations has to take `next: T.Client`, for the tool `T` that this is for",
+        ),
+    }
+}
+
+/// Whether this is a middleware for any tool.
+fn AgentPlan.takes_any(p: AgentPlan, ops: Vec<std.meta.OpSig>) -> bool fails { std.meta.Refused } {
+    let any = false
+    for op in ops { for q in op.sig.params { if is_named(p.s, q.ty, "golem.WrappedCall") { any = true } } }
+    if !any { return false }
+
+    if ops.len() != 1 { fail golem.derive.refuse("", "a middleware for any tool has a single operation") }
+    let sig = ops[0].sig
+    let cancels = false
+    for f in sig.fails { if std.meta.def_info(p.s, f).path == "golem.Cancelled" { cancels = true } }
+    let calls = 0u32
+    for q in sig.params {
+        let is_call = is_named(p.s, q.ty, "golem.WrappedCall")
+        if is_call { calls = calls + 1 }
+        if (is_call || is_named(p.s, q.ty, "golem.Io")) && !std.meta.is_inout(q.convention) {
+            fail golem.derive.refuse(sig.name, "`${q.name}` has to be `mut`")
+        }
+        if !is_call && !is_named(p.s, q.ty, "golem.Io") && !is_named(p.s, q.ty, "golem.Installed") {
+            fail golem.derive.refuse(
+                sig.name,
+                "`${q.name}` does not fit here; it takes `mut io: golem.Io`, `mut call: golem.WrappedCall` and `installed: golem.Installed<S>`",
+            )
+        }
+    }
+    if calls != 1 || !cancels || !(std.meta.ty_node(p.s, sig.return_type) is .Unit) {
+        fail golem.derive.refuse(
+            sig.name,
+            "write it as `fn ${sig.name}(mut io: golem.Io, mut call: golem.WrappedCall) fails { golem.Cancelled }`",
+        )
+    }
+    true
+}
+
+/// `T.describe()`
+fn AgentPlan.describe_middleware(
+    mut p: AgentPlan,
+    name: str,
+    commands: Vec<ToolCommand>,
+    client: Option<std.meta.Ty>,
+    settings: Option<std.meta.Ty>,
+) -> std.meta.Item fails { std.meta.Refused } {
+    let version = std.meta.attr_str(p.options, "version", "")?
+    if version.trim().is_empty() {
+        fail golem.derive.refuse("version", "a middleware needs a version: `@golem.Middleware(version: \"1.0.0\")`")
+    }
+    let presents = std.meta.attr_str(p.options, "presents", "")?
+    let ty = p.ty("golem.MiddlewareInfo", [])?
+
+    let steps: Vec<std.meta.Expr> = []
+    if client is .Some(c) {
+        let out = golem.derive.inout(golem.derive.local(mut p.b, "out_"))
+        steps.push(p.call("MiddlewareInfo.wraps", [c], [out])?)
+    }
+    if settings is .Some(of) {
+        let out = golem.derive.inout(golem.derive.local(mut p.b, "out_"))
+        steps.push(p.call("MiddlewareInfo.takes", [of], [out])?)
+    }
+    let whole = std.meta.push_expr(mut p.b, .Move { value: golem.derive.local(mut p.b, "out_") })
+    let body = golem.derive.block(mut p.b, move steps, whole)
+
+    let args = [
+        p.str(name),
+        p.str(version),
+        p.str(std.meta.attr_str(p.options, "aliases", "")?),
+        p.str(match p.info.shape { .Service { doc, .. } => doc.clone(), _ => "" }),
+        p.flag(!presents.is_empty()),
+        golem.derive.read(golem.derive.local(mut p.b, "info_")),
+    ]
+    let made = p.call("MiddlewareInfo.new", [], args.to_vec())?
+    let then = golem.derive.bind(mut p.b, "out_", ty, made, body)
+
+    let shown_version = std.meta.attr_str(p.options, "presents_version", version)?
+    .Fn {
+        name: "${p.info.name}.describe",
+        params: [],
+        return_type: ty,
+        needs: [],
+        overflow: .Default,
+        body: p.with_tool_info(if presents.is_empty() { name } else { presents }, shown_version, commands, then)?,
+    }
+}
+
+/// What a call runs, by its command:
+///
+///     match call.command_of<Search.Client>() { "count" => .., _ => call.pass_on()? }
+///
+/// An adapter knows its commands from its own description, and has all of them.
+fn AgentPlan.pick_command(
+    mut p: AgentPlan,
+    commands: Vec<ToolCommand>,
+    client: std.meta.Ty,
+    adapter: bool,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let picks: Vec<std.meta.MatchArm> = []
+    for c in commands {
+        let body = p.serve_command(c)?
+        let pat = std.meta.push_pat(mut p.b, .Lit { lit: .Str { value: c.path.clone() } })
+        picks.push(golem.derive.arm(mut p.b, pat, body))
+    }
+    let here = p.here()
+    let other = if adapter { p.call("Call.unknown_command", [], [here])? } else {
+        let pass = p.call("Call.pass_on", [], [here])?
+        golem.derive.ask(mut p.b, pass)
+    }
+    let any = std.meta.push_pat(mut p.b, .Wildcard)
+    picks.push(golem.derive.arm(mut p.b, any, other))
+
+    let asked = p.asked()
+    let command = if adapter {
+        let info = golem.derive.call(mut p.b, std.meta.emitted_def(DESCRIBE_ITEM), [], [])
+        let own = p.call("MiddlewareInfo.handled", [], [golem.derive.read(info)])?
+        p.call("Call.command", [], [asked, golem.derive.read(own)])?
+    } else {
+        p.call("Call.command_of", [client], [asked])?
+    }
+    let pick = golem.derive.choose(mut p.b, golem.derive.local(mut p.b, "command_"), move picks)
+    golem.derive.bind(mut p.b, "command_", p.text, command, pick)
+}
+
+fn plan_middleware(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Service { ops, attrs, .. } = info.shape else {
+        fail golem.derive.refuse("", "golem.Middleware can be derived for a service")
+    }
+    let options = match attr_of(s, attrs, "Middleware") { .Some(a) => a.args.clone(), .None => [] }
+    known_keys(
+        options,
+        "golem.Middleware",
+        ["name", "version", "aliases", "presents", "presents_version", "groups", "needs_files"],
+    )?
+
+    let p = new_plan(s, info, options, .None, false)?
+    p.tool = true
+    p.middleware = true
+    let name = std.meta.attr_str(options, "name", failure_name(info.name))?
+    if !is_tool_name(name) {
+        fail golem.derive.refuse("name", "`${name}` cannot be the name of a middleware: use small letters and digits, with `-` between words")
+    }
+    if ops.is_empty() { fail golem.derive.refuse("", "a middleware needs an operation") }
+
+    let adapter = std.meta.has_attr(options, "presents")?
+    p.describes = adapter
+    let settings = p.settings_of(ops)?
+    if p.takes_any(ops)? {
+        if adapter { fail golem.derive.refuse("presents", "a middleware for any tool shows the tool below it") }
+        let run = p.serve_any(ops[0], settings)?
+        return std.meta.items(p.b, [
+            p.describe_middleware(name, [], .None, settings)?,
+            p.serve_steps(name, "Call.middleware_step", "Call.describe_middleware", run)?,
+        ])
+    }
+
+    let commands: Vec<ToolCommand> = []
+    for op in ops {
+        if !adapter { check_plain(s, op)? }
+        let c = p.tool_command(op)?
+        for known in commands {
+            if known.path == c.path { fail golem.derive.refuse(c.name, "`${known.name}` is the command `${c.path}` already") }
+        }
+        commands.push(c)
+    }
+    let client = p.client_of(commands)?
+    let run = p.pick_command(commands, client, adapter)?
+    std.meta.items(p.b, [
+        p.describe_middleware(name, commands, .Some(client), settings)?,
+        p.serve_steps(name, "Call.middleware_step", "Call.describe_middleware", run)?,
+    ])
+}
+
+/// The tool below has the description, so another one here would have no effect.
+fn check_plain(s: std.meta.Schema, op: std.meta.OpSig) fails { std.meta.Refused } {
+    for a in op.attrs {
+        let path = path_of(s, a.by)
+        if path == "golem.command" { known_keys(a.args, path, ["path"])?; continue }
+        if path.starts_with("golem.") {
+            fail golem.derive.refuse(
+                op.sig.name,
+                "`@${path}` has no effect here, because the tool below describes the command; only an adapter, with `presents`, describes its own",
+            )
+        }
+    }
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_middleware(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        plan_middleware(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}

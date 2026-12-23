@@ -1,0 +1,143 @@
+/// SQL as text. Each test builds a text from pieces, and what has to come out
+/// next to it, so nothing here depends on the code that reads SQL.
+namespace golem.sql.tests;
+
+/// Pieces that hold a `?` or a `;` which means nothing.
+const HIDDEN: [str; 8] = [
+    "'a?;b'", "'it''s ?;'", "\"col?;\"", "$$$$ ?; $$$$", "$$x$$ ?;' $$x$$", "/* ?; /* ; */ ? */", "-- ?;'\n", "E'\\'?;'",
+]
+
+const PLAIN: [str; 5] = ["select ", " from t where a = ", "\nand é < 3 ", " a::int4 ", "( "]
+
+test "places for parameters get their numbers" {
+    verify.property(seed: 91, trials: 3000) { mut t =>
+        let text = ""
+        let expected = ""
+        let next = 1u64
+        for _ in 0..t.pick(12) {
+            match t.pick(4) {
+                0 => { let p = HIDDEN[t.pick(8)]; text.push(p); expected.push(p); text.push(" "); expected.push(" ") },
+                1 => { let p = PLAIN[t.pick(5)]; text.push(p); expected.push(p) },
+                2 => {
+                    text.push("? ")
+                    expected.push("$$${next} ")
+                    next = next + 1
+                },
+                _ => {
+                    // A place with a number, which the next one follows.
+                    let n = t.uint_span(1, 12)
+                    text.push("?${n} ")
+                    expected.push("$$${n} ")
+                    if n >= next { next = n + 1 }
+                },
+            }
+        }
+        let got = golem.sql.postgres_places(text) catch { _ => return false }
+        got == expected
+    }
+}
+
+test "text with numbered places stays as it is" {
+    for s in ["select $$1 where data ? 'key'", "select '?' , $$2", "select data ?| $$1", "", "select 1"] {
+        assert (try golem.sql.postgres_places(s)) == .Ok(s.clone())
+    }
+    // This is a name, and not a place.
+    assert (try golem.sql.postgres_places("select a$$1, ?")) == .Ok("select a$$1, $$1")
+}
+
+test "places that make no sense are refused" {
+    for s in ["select ?0", "select 'open ?", "select ?99999999999999999999", "select ?40000"] {
+        assert (try golem.sql.postgres_places(s)).is_err()
+    }
+}
+
+test "a script falls into its statements" {
+    verify.property(seed: 92, trials: 3000) { mut t =>
+        let text = ""
+        let expected: Vec<str> = []
+        for _ in 0..t.pick(6) {
+            match t.pick(3) {
+                // Nothing but spaces and comments is no statement.
+                0 => text.push([" ;", "\n;", " -- nothing;\n;", "/* ; */;"][t.pick(4)]),
+                _ => {
+                    let one = "do ${t.pick(9)} ${HIDDEN[t.pick(8)]} end"
+                    text.push([" ", "\n", ""][t.pick(3)])
+                    text.push(one)
+                    text.push(" ;")
+                    expected.push(one)
+                },
+            }
+        }
+        // The last one needs no `;`.
+        if t.bool() { text.push(" last"); expected.push("last") }
+        let got = golem.sql.statements(text, .Postgres) catch { _ => return false }
+        got == expected
+    }
+}
+
+test "MySQL has quotes and comments of its own" {
+    let text = "insert into `a;b` values ('x\\';y'); # one; two\nselect 1"
+    let got = golem.sql.statements(text, .Mysql) catch { _ => [] }
+    assert got == ["insert into `a;b` values ('x\\';y')", "# one; two\nselect 1"]
+}
+
+test "transactions in a script are found" {
+    for s in ["BEGIN", "commit", "Start transaction", "rollback to a", "END"] { assert golem.sql.controls_transaction(s, .Postgres)? }
+    for s in ["beginning", "select 1", "create table commits (a int)", ""] { assert !golem.sql.controls_transaction(s, .Postgres)? }
+}
+
+test "a comment does not hide a transaction" {
+    let yes: Vec<(str, sql.Dialect)> = [
+        ("-- done\ncommit", .Postgres),
+        ("/* a /* b */ */ -- c\n  ROLLBACK", .Postgres),
+        ("# done\ncommit", .Mysql),
+        ("/*!40101 commit */", .Mysql),
+        ("/*! START TRANSACTION */", .Mysql),
+    ]
+    for (text, dialect) in yes { assert golem.sql.controls_transaction(text, dialect)? }
+
+    let no: Vec<(str, sql.Dialect)> = [
+        ("-- commit\nselect 1", .Postgres),
+        ("/* begin */ insert into t values ('commit')", .Postgres),
+        ("\"commit\"", .Postgres),
+        ("/*!40101 SET NAMES utf8 */", .Mysql),
+        ("-- commit", .Postgres),
+    ]
+    for (text, dialect) in no { assert !golem.sql.controls_transaction(text, dialect)? }
+}
+
+test "everything that ends a transaction is found" {
+    let yes: Vec<(str, sql.Dialect)> = [
+        ("/*! */ commit", .Mysql), ("/*!40101 */ -- x\n commit", .Mysql), ("/*!40101 */commit", .Mysql),
+        ("prepare transaction 'x'", .Postgres), ("PREPARE /* a */ Transaction 'x'", .Postgres),
+        ("xa start 'x'", .Mysql), ("set autocommit = 0", .Mysql), ("SET @@session.autocommit=1", .Mysql),
+        ("rollback", .Postgres), ("rollback work", .Postgres), ("rollback prepared 'to'", .Postgres), ("end;", .Postgres),
+    ]
+    for (text, dialect) in yes {
+        assert golem.sql.controls_transaction(text, dialect)?
+        assert (try golem.sql.check_statement(text, .In(1), dialect)) is .Err(.TransactionStatement)
+        assert (try golem.sql.check_statement(text, .Auto, dialect)) is .Err(.TransactionStatement)
+    }
+
+    let no: Vec<(str, sql.Dialect)> = [
+        ("prepare p as select 1", .Postgres), ("set transaction read only", .Postgres), ("commit_log", .Postgres),
+        ("/*! select */ 1", .Mysql), ("set names utf8", .Mysql), ("select commit", .Postgres), ("'commit'", .Mysql), ("é", .Mysql),
+    ]
+    for (text, dialect) in no {
+        assert !golem.sql.controls_transaction(text, dialect)?
+        assert (try golem.sql.check_statement(text, .In(1), dialect)).is_ok()
+    }
+}
+
+test "savepoints are fine inside of a transaction only" {
+    for s in ["savepoint a", "RELEASE savepoint a", "rollback to a", "rollback work to savepoint a", "ROLLBACK /* x */ TO a"] {
+        assert (try golem.sql.check_statement(s, .In(1), .Postgres)).is_ok()
+        assert (try golem.sql.check_statement(s, .Auto, .Postgres)) is .Err(.TransactionStatement)
+    }
+}
+
+test "MySQL runs what stands in its own comments" {
+    let script = "/*!40101 SET NAMES utf8 */; /* nothing */; select 1; -- end"
+    assert golem.sql.statements(script, .Mysql)? == ["/*!40101 SET NAMES utf8 */", "select 1"]
+    assert golem.sql.statements("/*!40101 x */; select 1", .Postgres)? == ["select 1"]
+}

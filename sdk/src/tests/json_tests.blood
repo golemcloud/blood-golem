@@ -1,0 +1,341 @@
+/// The JSON form of values. The expected texts follow Golem's own renderer
+/// (`golem-schema/src/schema/render/json_value.rs`) and are written by hand.
+namespace golem.tests;
+
+fn json_of<T: golem.Schema>(v: T) -> str {
+    let json = golem.to_json(v) catch { golem.BadValue { reason } => return "refused: ${reason}" }
+    json.encode()
+}
+
+/// Reads JSON as a `T` and shows what came out, or why nothing did.
+fn read_as<T: golem.Schema>(text: str) -> str {
+    let json = std.json.Value.parse(text) catch { _ => return "no JSON" }
+    let v = golem.from_json<T>(json) catch { golem.BadValue { reason } => return reason.clone() }
+    json_of(v)
+}
+
+fn json_survives<T: golem.Schema + std.Eq>(v: T) -> bool {
+    let json = golem.to_json(v) catch { _ => return false }
+    // Through text, as it would really travel.
+    let again = std.json.Value.parse(json.encode()) catch { _ => return false }
+    let back = golem.from_json<T>(again) catch { _ => return false }
+    back == v
+}
+
+test "values have Golem's JSON form" {
+    assert json_of((1u8, -2i32, 3u64, -4i64)) == "[1,-2,\"3\",\"-4\"]"
+    assert json_of(Tree.Leaf) == "\"Leaf\""
+    assert json_of(Tree.Suit(.Hearts)) == "{\"Suit\":\"Hearts\"}"
+    assert json_of(Tree.Named { left: 3, right: .None }) == "{\"Named\":{\"left\":3,\"right\":null}}"
+    assert json_of(Tree.Pair(-1, "é\n")) == "{\"Pair\":[-1,\"é\\n\"]}"
+    assert json_of(Option<str>.Some("x")) == "\"x\""
+
+    let ok: Result<u8, str> = .Ok(1)
+    let bad: Result<(), str> = .Err("no")
+    let nothing: Result<(), str> = .Ok(())
+    assert json_of(ok) == "{\"ok\":1}" && json_of(bad) == "{\"err\":\"no\"}" && json_of(nothing) == "{\"ok\":null}"
+
+    let m = Map.new<str, u8>()
+    m.insert("a", 1)
+    assert json_of(m) == "[[\"a\",1]]"
+    assert json_of(std.time.Duration { ns: -1500 }) == "{\"nanoseconds\":\"-1500\"}"
+    assert json_of(golem.Text { text: "hi", language: .Some("en") }) == "{\"text\":\"hi\",\"language\":\"en\"}"
+    assert json_of(golem.Text.of("hi")) == "{\"text\":\"hi\"}"
+    // 0xfb 0xff needs both letters in which this alphabet differs from the usual one.
+    assert json_of(golem.Binary { bytes: [251, 255] }) == "{\"bytes\":\"-_8\"}"
+    assert json_of(std.Flags8.from_bits_truncate<Access>(5)) == "[\"Read\",\"Admin\"]"
+}
+
+test "JSON has no numbers without an end" {
+    assert json_of(1.5f64) == "1.5"
+    assert json_of(0.0f64 / 0.0f64) == "refused: JSON has no NaN and no infinity"
+    assert json_of([1.0f32, 1.0f32 / 0.0f32].to_vec()) == "refused: [1]: JSON has no NaN and no infinity"
+}
+
+test "every value comes back from its JSON" {
+    verify.property(seed: 90, trials: 400) { mut t => json_survives(t.draw<Everything>()) }
+    verify.property(seed: 91, trials: 400) { mut t => json_survives(t.draw<Tree>()) }
+    verify.property(seed: 92, trials: 300) { mut t => json_survives(any_parcel(mut t)) }
+    verify.property(seed: 93, trials: 300) { mut t => json_survives(std.Uuid { hi: t.draw<u64>(), lo: t.draw<u64>() }) }
+    verify.property(seed: 94, trials: 500) { mut t => json_survives(std.time.Timestamp { ns: any_nanoseconds(mut t) }) }
+    verify.property(seed: 95, trials: 300) { mut t => json_survives(std.time.Duration { ns: any_nanoseconds(mut t) }) }
+    verify.property(seed: 96, trials: 200) { mut t =>
+        let m = Map.new<str, Tree>()
+        for _ in 0..t.pick(8) { let k = t.draw<str>(); m.insert(k, t.draw<Tree>()) }
+        json_survives(m)
+    }
+    verify.property(seed: 97, trials: 300) { mut t =>
+        let x = t.draw<f64>()
+        let y = t.draw<f32>()
+        if !x.is_finite() || !y.is_finite() { return true }
+        json_survives((x, y))
+    }
+}
+
+/// A point in time far outside of what Blood's `Timestamp` can hold.
+fn instant(seconds: i64, nanoseconds: u32) -> golem.core.types.SchemaValueTree {
+    let t = golem.new_tree()
+    t.root = golem.put(mut t, .DatetimeValue(golem.core.types.Datetime { seconds, nanoseconds }))
+    t
+}
+
+fn instant_json(seconds: i64) -> str {
+    let g = golem.graph_of<std.time.Timestamp>()
+    let t = instant(seconds, 0)
+    defer forget(move t)
+    let json = golem.tree_to_json(g, t) catch { golem.BadValue { reason } => return reason.clone() }
+    let back = golem.json_to_tree(g, json) catch { golem.BadValue { reason } => return reason.clone() }
+    defer forget(move back)
+    let same = match back.value_nodes[back.root.to_u64()] {
+        .DatetimeValue(d) => d.seconds == seconds && d.nanoseconds == 0,
+        _ => false,
+    }
+    if same { json.encode() } else { "came back as something else" }
+}
+
+test "times reach from the year 0 to 9999" {
+    // Seconds from `date -ud .. +%s`.
+    assert instant_json(0) == "\"1970-01-01T00:00:00Z\""
+    assert instant_json(-62167219200) == "\"0000-01-01T00:00:00Z\""
+    assert instant_json(253402300799) == "\"9999-12-31T23:59:59Z\""
+    assert instant_json(-5364662401) == "\"1799-12-31T23:59:59Z\""
+    assert instant_json(7258118400) == "\"2200-01-01T00:00:00Z\""
+    assert instant_json(951782400) == "\"2000-02-29T00:00:00Z\""
+    let late = "JSON has only times in the years 0 to 9999"
+    assert instant_json(253402300800) == late && instant_json(-62167219201) == late
+    assert instant_json(9223372036854775807) == late && instant_json(-9223372036854775807 - 1) == late
+}
+
+test "messages name the place of a mistake" {
+    assert read_as<Tree>("{\"Many\":[\"Leaf\",{\"Named\":{\"left\":70000}}]}")
+        == ".Many[1].Named.left: expected a whole number from 0 to 65535, found 70000"
+    assert read_as<Tree>("{\"Many\":[\"Leav\"]}") == ".Many[0]: unknown case `Leav`"
+    assert read_as<Box2<u8, str>>("{\"first\":1}") == "missing field `second`"
+    assert read_as<Box2<u8, str>>("{\"first\":1,\"second\":[],\"third\":0}") == "unknown field `third`"
+    assert read_as<(u8, bool)>("[1]") == "expected 2 items, found 1"
+}
+
+test "an option may be missing, null or a value" {
+    assert read_as<Tree>("{\"Named\":{\"left\":1}}") == "{\"Named\":{\"left\":1,\"right\":null}}"
+    assert read_as<Tree>("{\"Named\":{\"left\":1,\"right\":null}}") == "{\"Named\":{\"left\":1,\"right\":null}}"
+    assert read_as<Tree>("{\"Named\":{\"left\":1,\"right\":\"\"}}") == "{\"Named\":{\"left\":1,\"right\":\"\"}}"
+}
+
+test "large numbers are strings in Golem's own spelling" {
+    assert read_as<i64>("\"-9223372036854775808\"") == "\"-9223372036854775808\""
+    assert read_as<u64>("\"18446744073709551615\"") == "\"18446744073709551615\""
+    for bad in ["1", "\"+1\"", "\"01\"", "\"-0\"", "\"\"", "\"9223372036854775808\"", "\"1.0\""] {
+        assert read_as<i64>(bad) == "expected a whole number in quotes, such as \"-5\""
+    }
+    assert read_as<u64>("\"18446744073709551616\"") == "expected a whole number in quotes, such as \"5\""
+    // The ends of the small types.
+    assert read_as<i8>("-128") == "-128" && read_as<i8>("127") == "127"
+    assert read_as<i8>("-129") != "-129" && read_as<i8>("128") != "128" && read_as<i8>("1.5") != "1.5"
+    assert read_as<f32>("1e39") == "expected a number that fits into 32 bits"
+}
+
+test "the limits of a type hold for its JSON" {
+    let good = json_of(any_fixed_parcel())
+    assert read_as<Parcel>(good) == good
+
+    // One change each, and what has to be wrong with it.
+    let changes: Vec<(str, str, str)> = [
+        ("\"discount\":100", "\"discount\":101", ".discount: expected at most 100"),
+        ("\"DE\"", "\"D\"", ".country-code: expected at least 2 characters, found 1"),
+        ("\"DE\"", "\"ÄÖÜÄ\"", ".country-code: expected at most 3 characters, found 4"),
+        ("\"language\":\"de\"", "\"language\":\"fr\"", ".title.language: expected one of en, de, found `fr`"),
+        ("[1,2,3]", "[1,2]", ".size: expected a list of 3 items"),
+        ("\"image/png\"", "\"image/gif\"", ".label.mimeType: expected one of image/png, found `image/gif`"),
+        ("\"image/png\"", "\"png\"", ".label.mimeType: expected a media type such as `image/png`"),
+        ("\"AQ\"", "\"AQ==\"", ".label.bytes: expected base64 with `-` and `_`, and without `=`"),
+        ("\"305\"", "\"306\"", ".weight: expected at most 30.5 kg"),
+        ("\"305\"", "\"-1\"", ".weight: expected at least 0 kg"),
+        ("\"unit\":\"kg\"", "\"unit\":\"lb\"", ".weight.unit: expected one of kg, g, found `lb`"),
+        ("a.pdf", "a.exe", ".receipt: expected one of pdf, txt, found `exe`"),
+        ("\"z\"", "\"zz\"", ".initial: expected a single character"),
+        ("[\"Read\"]", "[\"Read\",\"Read\"]", ".access[1]: `Read` is there twice"),
+        ("[\"Read\"]", "[\"Fly\"]", ".access[0]: expected one of Read, Write, Admin"),
+    ]
+    for c in changes {
+        let parts = good.split(c.0)
+        assert parts.len() == 2
+        assert read_as<Parcel>(std.text.join(parts, c.1)) == c.2
+    }
+}
+
+fn any_fixed_parcel() -> Parcel {
+    Parcel {
+        discount: Percent(100), pieces: Even(4), country: "DE", note: .None, size: [1, 2, 3], spare: .None,
+        title: golem.Text { text: "x", language: .Some("de") },
+        label: golem.Binary { bytes: [1], mime_type: .Some("image/png") },
+        weight: golem.Quantity { mantissa: 305, scale: 1, unit: "kg" },
+        receipt: golem.Path { path: "a.pdf" },
+        initial: std.text.decode_char("z", 0).c,
+        access: std.Flags8.from_bits_truncate<Access>(1),
+    }
+}
+
+test "the JSON of a union finds its case" {
+    verify.property(seed: 99, trials: 300) { mut t => json_survives(any_source(mut t, 3)) }
+    assert read_as<Source>("\"ssh://a\"") == "\"ssh://a\""
+    let unclear = "it is not clear which of Ssh, archive, Mirror this is"
+    assert read_as<Source>("5") == unclear && read_as<Source>("{\"kind\":\"other\",\"of\":[]}") == unclear
+    assert read_as<Source>("{\"kind\":\"mirror\"}") == "missing field `of`"
+}
+
+// ---- JSON Schema
+
+fn schema_text<T: golem.Schema>() -> str { golem.json_schema<T>().encode() }
+
+test "a type explains its JSON" {
+    assert schema_text<Vec<bool>>() == "{\"type\":\"array\",\"items\":{\"type\":\"boolean\"}}"
+    assert schema_text<i8>() == "{\"type\":\"integer\",\"minimum\":-128,\"maximum\":127}"
+
+    let suit = golem.json_schema<Suit>()
+    assert suit.get("$$ref")?.encode() == "\"#/$$defs/golem.tests.Suit\""
+    assert suit.get("$$defs")?.get("golem.tests.Suit")?.get("enum")?.encode() == "[\"Clubs\",\"Hearts\",\"Spades\"]"
+
+    // The named types that a type uses, also in a circle, are there once.
+    let .Object { keys, .. } = golem.json_schema<Everything>().get("$$defs")? else { assert false; return }
+    assert keys.len() == 4
+
+    let parcel = golem.json_schema<Parcel>().get("$$defs")?.get("golem.tests.Parcel")?
+    assert parcel.get("additionalProperties")?.encode() == "false"
+    assert parcel.get("required")?.len() == 10
+    let off = parcel.get("properties")?.get("discount")?
+    assert off.get("maximum")?.encode() == "100" && off.get("description")?.encode() == "\"How much is taken off.\""
+}
+
+/// A weight, for people.
+@derive(golem.Schema)
+struct Load {
+    /// Without the pallet.
+    @golem.Schema(unit: "kg", max: "30.5 kg") weight: golem.Quantity,
+}
+
+test "the words of the author stand before those of the SDK" {
+    let load = golem.json_schema<Load>().get("$$defs")?.get("golem.tests.Load")?
+    let about = load.get("properties")?.get("weight")?.get("description")?
+    // Both have to be there: Golem itself has no other place for the limit.
+    assert about.encode().contains("Without the pallet.") && about.encode().contains("30.5 kg")
+}
+
+fn limit_text(scale: i32) -> str {
+    golem.show_quantity(golem.core.types.QuantityValue { mantissa: 305, scale, unit: "kg" })
+}
+
+test "a limit with any scale can be written" {
+    assert limit_text(1) == "30.5 kg" && limit_text(0) == "305 kg"
+    // Written out, these would have billions of digits.
+    assert limit_text(2147483647) == "305 / 10^2147483647 kg"
+    assert limit_text(-2147483648) == "305 / 10^-2147483648 kg"
+}
+
+fn parcel_with(path: str) -> str { std.text.join(json_of(any_fixed_parcel()).split("a.pdf"), path) }
+
+test "only a name with an extension has to have the right one" {
+    for path in ["b.txt", "x.exe/b.pdf", "x.exe/plain", "plain", "ends.", "a.tar.pdf"] {
+        assert read_as<Parcel>(parcel_with(path)) == parcel_with(path)
+    }
+    for path in ["b.exe", "x.pdf/b.exe", "a.pdf.gz", ".exe"] {
+        assert read_as<Parcel>(parcel_with(path)).starts_with(".receipt: expected one of pdf, txt")
+    }
+}
+
+/// A type and a tree or JSON that do not belong together must fail, not trap.
+test "nothing traps on values of another type" {
+    verify.property(seed: 98, trials: 300) { mut t =>
+        let tree = golem.to_tree(t.draw<Everything>())
+        defer forget(move tree)
+        let refused = try { let _ = golem.tree_to_json(golem.graph_of<Tree>(), tree)?; false } catch { _ => true }
+        let json = golem.tree_to_json(golem.graph_of<Everything>(), tree) catch { _ => return false }
+        let _ = read_as<Tree>(json.encode())
+        let _ = read_as<Parcel>(json.encode())
+        let _ = read_as<Vec<golem.Binary>>(json.encode())
+        refused
+    }
+}
+
+/// As deep as somebody makes it.
+@derive(golem.Schema, Eq, Show)
+struct Chain { next: Vec<Chain> }
+
+fn chain_text(levels: u64) -> str {
+    let out = "{\"next\":[]}"
+    for _ in 1..levels { out = "{\"next\":[${out}]}" }
+    out
+}
+
+fn long_chain(levels: u64) -> Chain {
+    let out = Chain { next: [] }
+    for _ in 1..levels { out = Chain { next: [out] } }
+    out
+}
+
+test "a value can be deep, but not without end" {
+    // Two calls for each level. The parser of `std.json` would stop earlier, so the
+    // tree is made by hand here.
+    for (levels, fits) in [(1u64, true), (50, true), (64, true), (65, false), (400, false)] {
+        let t = golem.to_tree(long_chain(levels))
+        defer golem.forget_tree(move t)
+        let why = try {
+            let _ = golem.tree_to_json(golem.graph_of<Chain>(), t)?
+            ""
+        } catch { golem.BadValue { reason } => reason }
+        assert why.is_empty() == fits
+        assert fits || why.ends_with("the value is nested too deeply")
+    }
+    assert read_as<Chain>(chain_text(50)) == chain_text(50)
+}
+
+test "a type that is only an option of itself ends" {
+    let g = golem.graph_of<Option<bool>>()
+    let root = g.root.to_u64()
+    g.type_nodes[root].body = .OptionType(g.root)
+
+    let why = try {
+        let t = golem.json_to_tree(g, std.json.Value.from_u64(1))?
+        golem.forget_tree(move t)
+        "accepted"
+    } catch { golem.BadValue { reason } => reason }
+    assert why == "the value is nested too deeply"
+}
+
+test "scalars are taken in every form that Golem takes" {
+    let id = "\"dd00721b-3329-4621-a01d-c71f02cd78c6\""
+    let want = read_as<std.Uuid>(id)
+    for form in ["dd00721b33294621a01dc71f02cd78c6", "{dd00721b-3329-4621-a01d-c71f02cd78c6}", "urn:uuid:dd00721b-3329-4621-a01d-c71f02cd78c6"] {
+        assert read_as<std.Uuid>("\"${form}\"") == want
+    }
+    assert read_as<std.Uuid>("\"dd00721b33294621a01dc71f02cd78cé\"").contains("expected a UUID")
+
+    let time = read_as<std.time.Timestamp>("\"2026-11-06T22:05:00Z\"")
+    assert read_as<std.time.Timestamp>("\"2026-11-06 22:05:00Z\"") == time
+    assert read_as<std.time.Timestamp>("\"+202-01-01T00:00:00Z\"").contains("expected a time")
+}
+
+test "a typed value has the same limit" {
+    for (levels, fits) in [(1u64, true), (64, true), (65, false), (1000, false)] {
+        let t = golem.to_tree(long_chain(levels))
+        defer golem.forget_tree(move t)
+        let why = try {
+            if golem.from_tree<Chain>(t)? == long_chain(levels) { "" } else { "different" }
+        } catch { golem.BadValue { reason } => reason }
+        assert why == if fits { "" } else { "the value is nested too deeply" }
+    }
+}
+
+test "a tree with a part in two places is refused" {
+    // Thirty levels of pairs whose halves are the same: a billion parts.
+    let t = golem.to_tree(long_chain(1))
+    defer golem.forget_tree(move t)
+    let at = t.root
+    for _ in 0..30 { at = golem.put(mut t, .TupleValue([at, at])) }
+    t.root = at
+
+    let why = try {
+        let _ = golem.from_tree<Chain>(t)?
+        "accepted"
+    } catch { golem.BadValue { reason } => reason }
+    assert why == "a value uses a part twice"
+}

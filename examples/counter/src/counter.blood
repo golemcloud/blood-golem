@@ -1,0 +1,66 @@
+/// A counter that other agents can ask for its sum.
+///
+/// This file is all that a caller needs to know. `live.blood` says how the
+/// counter works, and `main.blood` puts it into a component.
+namespace counter;
+
+/// What the counter remembers. It is saved as JSON in snapshots.
+@derive(std.Json)
+pub struct State {
+    pub name: str,
+    pub total: u64,
+    pub log: Vec<str>,
+}
+
+/// The step was over the limit.
+@derive(golem.Schema, Eq, Show)
+pub struct TooBig { pub limit: u64 }
+
+/// The counter does not take this entry.
+@derive(golem.Schema, Eq, Show)
+pub enum Blocked { Always, Until(u64) }
+
+/// A step with a reason.
+@derive(golem.Schema, Eq, Show)
+pub struct Entry {
+    pub note: str,
+    pub by: u64,
+    pub tags: Vec<str>,
+}
+
+/// Counts, and remembers why.
+@derive(golem.Agent)
+@golem.Agent(name: "Counter", snapshot: "every 3", mount: "/counters/{name}")
+pub service Counter {
+    /// Starts at zero.
+    fn new(name: str) -> State
+
+    /// Adds to the total.
+    @golem.prompt(text: "Increase the counter")
+    @golem.post(path: "/add")
+    fn add(mut state: State, by: u64) -> u64 fails { TooBig }
+
+    /// Adds to the total and writes the reason down.
+    fn add_entry(mut state: State, entry: Entry) -> u64 fails { TooBig, Blocked }
+
+    /// The sum of all steps.
+    @golem.read_only
+    @golem.get(path: "/total")
+    fn total(state: State) -> u64
+
+    /// Starts again at zero.
+    fn clear(mut state: State)
+
+    /// The last steps, the newest at the end.
+    @golem.get(path: "/log?last={last}")
+    fn log(state: State, last: u32) -> Vec<str>
+
+    /// The name of whoever calls. Golem fills in `caller`.
+    fn who(state: State, caller: golem.agent.common.Principal) -> str
+
+    /// Adds to two other counters at the same time, and sums their totals.
+    fn fan_out(
+        mut cx: golem.Cx<State>,
+        by: u64,
+    ) -> u64 fails { golem.Cancelled, golem.RemoteError, TooBig }
+}

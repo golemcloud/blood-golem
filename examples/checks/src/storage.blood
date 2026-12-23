@@ -1,0 +1,175 @@
+/// Buckets, containers and the cache must behave like a map.
+namespace checks;
+
+fn some_key(mut dice: Dice) -> str {
+    match dice.roll(5) {
+        0 => "a",
+        1 => "b",
+        2 => "a/b",
+        3 => "ключ 1",
+        _ => "x.y-z",
+    }
+}
+
+fn shown(found: Option<Vec<u8>>) -> str {
+    match found {
+        .Some(bytes) => digest(bytes.view_of()),
+        .None => "missing",
+    }
+}
+
+fn sorted_keys(model: Map<str, Vec<u8>>) -> str {
+    let keys = model.keys()
+    keys.sort()
+    std.text.join(keys, " ")
+}
+
+/// Keeps the first few differences.
+struct Report { wrong: Vec<str> }
+
+fn Report.expect(mut r: Report, what: str, real: str, model: str) {
+    if real != model && r.wrong.len() < 5 { r.wrong.push("${what}: ${real}, but the model says ${model}") }
+}
+
+pub fn compare_bucket(seed: u64, steps: u32) -> Vec<str> needs { golem.Api } fails { golem.StorageError } {
+    let bucket = golem.Bucket.open("checks-${seed}")?
+    defer golem.Bucket.close(move bucket)
+    bucket.delete_many(bucket.keys()?)?
+
+    let dice = Dice { state: seed }
+    let model: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    let report = Report { wrong: [] }
+
+    for i in 0..steps {
+        let key = some_key(mut dice)
+        let other = some_key(mut dice)
+        match dice.roll(8) {
+            0 | 1 => {
+                let value = some_bytes(mut dice)
+                bucket.set(key, value.view_of())?
+                model.insert(key.clone(), value)
+            },
+            2 => {
+                let one = some_bytes(mut dice)
+                let two = some_bytes(mut dice)
+                bucket.set_many([(key.clone(), one.clone()), (other.clone(), two.clone())])?
+                model.insert(key.clone(), one)
+                model.insert(other.clone(), two)
+            },
+            3 => {
+                bucket.delete(key)?
+                let _ = model.shift_remove(key)
+            },
+            4 => {
+                bucket.delete_many([key.clone(), other.clone()])?
+                let _ = model.shift_remove(key)
+                let _ = model.shift_remove(other)
+            },
+            5 => report.expect("${i}. has", "${bucket.has(key)?}", "${model.contains(key)}"),
+            6 => {
+                let both = bucket.get_many([key.clone(), other.clone()])?
+                report.expect("${i}. first", shown(both[0]), shown(model.get_cloned(key)))
+                report.expect("${i}. second", shown(both[1]), shown(model.get_cloned(other)))
+            },
+            _ => report.expect("${i}. get", shown(bucket.get(key)?), shown(model.get_cloned(key))),
+        }
+        report.expect("${i}. keys", std.text.join(bucket.keys()?, " "), sorted_keys(model))
+    }
+    report.wrong
+}
+
+pub fn compare_container(
+    mut io: golem.Io,
+    seed: u64,
+    steps: u32,
+) -> Vec<str> needs { golem.Api } fails { golem.Cancelled, golem.StorageError } {
+    let box = golem.Container.open("checks-${seed}")?
+    defer golem.Container.close(move box)
+    box.clear()?
+
+    let dice = Dice { state: seed }
+    let model: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    let report = Report { wrong: [] }
+
+    for i in 0..steps {
+        let key = some_key(mut dice)
+        let other = some_key(mut dice)
+        match dice.roll(8) {
+            0 | 1 | 2 => {
+                let value = some_bytes(mut dice)
+                box.put(mut io, key, value.view_of())?
+                model.insert(key.clone(), value)
+            },
+            3 => {
+                box.delete(key)?
+                let _ = model.shift_remove(key)
+            },
+            4 => if model.get_cloned(key) is .Some(value) {
+                box.copy_to(key, box, other)?
+                model.insert(other.clone(), value)
+            },
+            5 => if model.get_cloned(key) is .Some(value) {
+                if key != other {
+                    box.move_to(key, box, other)?
+                    let _ = model.shift_remove(key)
+                    model.insert(other.clone(), value)
+                }
+            },
+            6 => if model.get_cloned(key) is .Some(value) {
+                let start = dice.roll(value.len() + 1)
+                let end = start + dice.roll(value.len() - start + 1)
+                report.expect(
+                    "${i}. range ${start}..${end}",
+                    digest(box.get_range(key, start, end)?.view_of()),
+                    digest(value[start..end]),
+                )
+                report.expect("${i}. size", "${box.info(key)?.size}", "${value.len()}")
+            },
+            _ => report.expect("${i}. get", shown(box.get(key)?), shown(model.get_cloned(key))),
+        }
+        let listed = [k.clone() for k in model.keys() if !k.contains("/")]
+        listed.sort()
+        report.expect("${i}. names", std.text.join(box.names(mut io)?, " "), std.text.join(listed, " "))
+    }
+    report.wrong
+}
+
+pub fn compare_cache(
+    mut io: golem.Io,
+    seed: u64,
+    steps: u32,
+) -> Vec<str> needs { golem.Api } fails { golem.Cancelled, golem.StorageError } {
+    let dice = Dice { state: seed }
+    let model: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    let report = Report { wrong: [] }
+
+    for i in 0..steps {
+        // Keys of one run, because every agent sees the same cache.
+        let key = "checks-${seed}-${some_key(mut dice)}"
+        let value = some_bytes(mut dice)
+        match dice.roll(5) {
+            0 => {
+                golem.cache_set(mut io, key, value.view_of())?
+                model.insert(key.clone(), value)
+            },
+            1 => {
+                golem.cache_delete(mut io, key)?
+                let _ = model.shift_remove(key)
+            },
+            2 => report.expect("${i}. has", "${golem.cache_has(mut io, key)?}", "${model.contains(key)}"),
+            3 => report.expect("${i}. get", shown(golem.cache_get(mut io, key)?), shown(model.get_cloned(key))),
+            _ => {
+                let runs = 0u32
+                let got = golem.cached(mut io, key, .None, { mut _io =>
+                    runs = runs + 1
+                    value.clone()
+                })?
+                report.expect("${i}. runs", "${runs}", if model.contains(key) { "0" } else { "1" })
+                if !model.contains(key) { model.insert(key.clone(), value) }
+                report.expect("${i}. cached", digest(got.view_of()), shown(model.get_cloned(key)))
+            },
+        }
+    }
+    for key in model.keys() { golem.cache_delete(mut io, key)? }
+    report.wrong
+}

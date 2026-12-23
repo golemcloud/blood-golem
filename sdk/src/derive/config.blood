@@ -1,0 +1,146 @@
+/// `@derive(golem.Config)`: a struct whose fields are settings.
+namespace golem;
+
+/// Writes both functions of the trait. For
+/// `struct Lab { limit: u32, key: golem.Secret<str>, @golem.Config(nested: true) db: Database }`:
+///
+/// ```
+/// fn describe(mut shape, path) {
+///     describe_setting<u32>(mut shape, path, "limit")
+///     describe_secret<str>(mut shape, path, "key")
+///     Config.describe<Database>(mut shape, sub_path(path, "db"))
+/// }
+///
+/// fn load(values, path) {
+///     Lab {
+///         limit: read_setting<u32>(values, path, "limit")?,
+///         key: Secret.at<str>(sub_path(path, "key")),
+///         db: Config.load<Database>(values, sub_path(path, "db"))?,
+///     }
+/// }
+/// ```
+fn plan_config(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Struct { fields, .. } = info.shape else {
+        fail golem.derive.refuse("", "golem.Config can be derived for a struct")
+    }
+    let b = std.meta.builder(s)
+    let text = std.meta.push_ty(mut b, .Str)
+    let list = golem.derive.named(mut b, std.meta.declared_use(s, "std.Vec")?, [text])
+    let agent = std.meta.param(mut b, 0)
+
+    // The body of `describe`, and the fields of the struct that `load` makes.
+    let steps: Vec<std.meta.Expr> = []
+    let inits: Vec<std.meta.FieldInit> = []
+
+    for f in fields {
+        let name = golem.derive.text(mut b, f.name)
+
+        // `from` is the path in `describe`; `here` is the same one in `load`.
+        let from = std.meta.param(mut b, 1)
+        let here = std.meta.param(mut b, 1)
+        let values = std.meta.param(mut b, 0)
+
+        // The `T` of `golem.Secret<T>`.
+        let secret: Option<std.meta.Ty> = match std.meta.ty_node(s, f.ty) {
+            .Named { def, args } => if path_of(s, def) == "golem.Secret" { .Some(args[0]) } else { .None },
+            _ => .None,
+        }
+        let sub_path = std.meta.declared_use(s, "golem.sub_path")?
+
+        if std.meta.attr_bool(f.attrs, "nested")? {
+            let sub = golem.derive.call(
+                mut b,
+                sub_path,
+                [],
+                [golem.derive.read(from), golem.derive.read(name)],
+            )
+            steps.push(
+                golem.derive.member(
+                    mut b,
+                    s.trait_def,
+                    "describe",
+                    [f.ty],
+                    [golem.derive.inout(agent), golem.derive.read(sub)],
+                ),
+            )
+            let sub = golem.derive.call(
+                mut b,
+                sub_path,
+                [],
+                [golem.derive.read(here), golem.derive.read(name)],
+            )
+            let got = golem.derive.member(
+                mut b,
+                s.trait_def,
+                "load",
+                [f.ty],
+                [golem.derive.read(values), golem.derive.read(sub)],
+            )
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: golem.derive.ask(mut b, got) })
+        } else if secret is .Some(of) {
+            steps.push(
+                golem.derive.call(
+                    mut b,
+                    std.meta.declared_use(s, "golem.describe_secret")?,
+                    [of],
+                    [golem.derive.inout(agent), golem.derive.read(from), golem.derive.read(name)],
+                ),
+            )
+            let sub = golem.derive.call(
+                mut b,
+                sub_path,
+                [],
+                [golem.derive.read(here), golem.derive.read(name)],
+            )
+            inits.push(
+                std.meta.FieldInit {
+                    name: f.name.clone(),
+                    value: golem.derive.call(
+                        mut b,
+                        std.meta.declared_use(s, "golem.Secret.at")?,
+                        [of],
+                        [golem.derive.read(sub)],
+                    ),
+                },
+            )
+        } else {
+            refuse_quantity(s, f.ty, f.name)?
+            steps.push(
+                golem.derive.call(
+                    mut b,
+                    std.meta.declared_use(s, "golem.describe_setting")?,
+                    [f.ty],
+                    [golem.derive.inout(agent), golem.derive.read(from), golem.derive.read(name)],
+                ),
+            )
+            let got = golem.derive.call(
+                mut b,
+                std.meta.declared_use(s, "golem.read_setting")?,
+                [f.ty],
+                [golem.derive.read(values), golem.derive.read(here), golem.derive.read(name)],
+            )
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: golem.derive.ask(mut b, got) })
+        }
+    }
+
+    let nothing = std.meta.unit(mut b)
+    let describe = golem.derive.block(mut b, move steps, nothing)
+    let load = golem.derive.build(mut b, s.target, info.type_args.clone(), .None, move inits)
+    std.meta.emit(
+        b,
+        [
+            std.meta.ImplFn { name: "describe", overflow: .Default, body: describe },
+            std.meta.ImplFn { name: "load", overflow: .Default, body: load },
+        ],
+    )
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_config(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        plan_config(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}

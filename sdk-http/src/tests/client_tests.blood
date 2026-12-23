@@ -1,0 +1,75 @@
+/// Properties of the translation between the two HTTP clients.
+namespace golem.http.tests;
+
+const METHODS: [http.Method; 10] = [
+    .Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Connect, .Trace, .Query,
+]
+
+/// The values of a header, whichever of the two lists it is in.
+fn header_of(r: golem.HttpRequest, name: str) -> Vec<str> {
+    let out = [value.clone() for (key, value) in r.headers if key.eq_ignore_ascii_case(name)]
+    for (key, value) in r.raw_headers {
+        if key.eq_ignore_ascii_case(name) { out.push(std.text.from_utf8_lossy(value)) }
+    }
+    out
+}
+
+test "a request keeps its method, address, body and limits" {
+    verify.property(seed: 71, trials: 500) { mut t =>
+        let method = METHODS[t.pick(10)]
+        let text = t.utf8(8)
+        let own_type = t.bool()
+        let kind = t.pick(4)
+
+        let body: http.ClientBody = match kind {
+            0 => .Empty,
+            1 => .Bytes { data: std.bytes.of_str(text) },
+            2 => .Text { data: text.clone() },
+            _ => .Json { data: text.clone() },
+        }
+        // Zero stands for "no limit".
+        let ms = [0u64, 1, 1500, 18446744073709551615][t.pick(4)]
+        let req = http.ClientRequest.new(method, "https://example.com/a?b=c")
+            .with_timeout(http.ClientTimeout { connect_ms: ms, headers_ms: 7, total_ms: 0, idle_ms: 0 })
+        req.body = body
+        if own_type { req.headers.set("content-type", "text/csv") catch { _ => return false } }
+
+        let got = golem.http.golem_request(req)
+        let types = header_of(got, "content-type")
+        let expected_type = if own_type { ["text/csv"].to_vec() } else {
+            match kind {
+                0 => [],
+                1 => ["application/octet-stream"].to_vec(),
+                2 => ["text/plain; charset=utf-8"].to_vec(),
+                _ => ["application/json"].to_vec(),
+            }
+        }
+
+        got.method == method.name()
+            && got.url == "https://example.com/a?b=c"
+            && got.body == (if kind == 0 { [] } else { std.bytes.of_str(text) })
+            && types == expected_type
+            && got.limits.part.is_none()
+            && got.limits.answer == .Some(std.time.Duration { ns: 7000000 })
+            && (match got.limits.connect {
+                .None => ms == 0,
+                .Some(d) => if ms < 9000000000000 { d.ns == ms.to_i64() * 1000000 } else { d.ns > 9000000000000000000 },
+            })
+    }
+}
+
+/// Header values may hold any byte above 127, in both directions.
+test "headers keep their bytes" {
+    verify.property(seed: 72, trials: 500) { mut t =>
+        let req = http.ClientRequest.new(.Get, "https://example.com/")
+        for i in 0..t.pick(5) {
+            let value: Vec<u8> = [if t.bool() { t.uint_span(128, 255) } else { t.uint_span(33, 126) }.to_u8() for _ in 0..t.pick(6)]
+            req.headers.append_bytes("x-h${t.pick(3)}", value) catch { _ => return false }
+        }
+        let sent = golem.http.golem_request(req).raw_headers.clone()
+        let back = golem.http.blood_headers(sent) catch { _ => return false }
+        back.entries().len() == req.headers.entries().len()
+            && [(h.name.clone(), h.value.clone()) for h in back.entries()]
+                == [(h.name.clone(), h.value.clone()) for h in req.headers.entries()]
+    }
+}

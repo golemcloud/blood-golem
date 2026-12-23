@@ -1,0 +1,170 @@
+/// The input of a command, as clients put it together, and the checks that a command
+/// does before it starts.
+namespace golem.tests;
+
+fn limited() -> golem.SchemaOptions { golem.SchemaOptions { max_length: 20 } }
+
+/// `text`, `list` and `limited`, each once needed, once optional, and once with a
+/// default. The names say which.
+fn kinds_tool() -> golem.ToolInfo {
+    let d = golem.ToolInfo.new("kinds", "1", "", false)
+    d.command("", "", "")
+
+    let none = golem.ArgOptions.new()
+    d.arg<str>("text", .Single, true, "", no_limits(), none)
+    d.arg<str>("text-maybe", .Single, false, "", no_limits(), none)
+    d.arg<str>("text-default", .Single, false, "", no_limits(), golem.ArgOptions { default: "a" })
+    d.arg<str>("text-empty", .Single, false, "", no_limits(), golem.ArgOptions { default: "\"\"" })
+
+    d.arg<str>("short", .Single, true, "", limited(), none)
+    d.arg<str>("short-maybe", .Single, false, "", limited(), none)
+    d.arg<str>("short-default", .Single, false, "", limited(), golem.ArgOptions { default: "{\"text\":\"a\"}" })
+
+    d.arg<str>("list", .Repeated, false, "", no_limits(), none)
+    d.arg<str>("list-default", .Repeated, false, "", no_limits(), golem.ArgOptions { default: "[\"a\",\"b\"]" })
+    d.arg<Map<str, u32>>("map", .Pairs, false, "", no_limits(), none)
+    d.arg<Map<str, u32>>("map-default", .Pairs, false, "", no_limits(), golem.ArgOptions { default: "[[\"a\",1]]" })
+    d.arg<bool>("flag", .Flag, false, "", no_limits(), none)
+    d.arg<u32>("count", .Count, false, "", no_limits(), none)
+    d
+}
+
+/// Whether the finished input is a value of the type that the tool declares.
+fn input_fits(move a: golem.ToolArgs) -> bool needs { golem.Api } {
+    let made = a.finish() catch { _ => return false }
+    let golem.core.types.TypedSchemaValue { graph, value } = move made
+    let good = conforms(graph, graph.root, value, value.root)
+    forget(move value)
+    good
+}
+
+fn perhaps<T: Clone>(n: u64, v: T) -> Option<T> { if n == 0 { .None } else { .Some(v.clone()) } }
+
+test "the tool of these tests is right" { assert kinds_tool().problems() == [] }
+
+test "inputs always have the declared type" {
+    provide { golem.Rt, golem.raw.Raw } {
+        verify.property(seed: 421, trials: 300) { mut t =>
+            let a = golem.ToolArgs.new(kinds_tool(), "")
+            let word = ["", "x", "two words", "é\"\\"][t.pick(4)].clone()
+            let words = [word.clone() for _ in 0..t.pick(4)]
+            let weights = Map.new<str, u32>()
+            for i in 0..t.pick(3) { weights.insert("k${i}", i.to_u32()) }
+
+            a.push("text", word)
+            a.push_rich("short", word)
+
+            // `None` for an option is a value. For a default it stands for that.
+            if t.pick(2) == 0 { a.push("text-maybe", perhaps(t.pick(2), word)) }
+            if t.pick(2) == 0 { a.push_rich("short-maybe", perhaps(t.pick(2), word)) }
+            a.push_some("text-default", perhaps(t.pick(2), word))
+            a.push_some("text-empty", perhaps(t.pick(2), word))
+            a.push_some_rich("short-default", perhaps(t.pick(2), word))
+
+            if t.pick(2) == 0 { a.push("list", words) }
+            a.push_some("list-default", perhaps(t.pick(2), words))
+            if t.pick(2) == 0 { a.push("map", weights) }
+            a.push_some("map-default", perhaps(t.pick(2), weights))
+            if t.pick(2) == 0 { a.push("flag", true) }
+            if t.pick(2) == 0 { a.push("count", 3u32) }
+            input_fits(move a)
+        }
+    }
+}
+
+test "the richer form only fits a type with limits" {
+    provide { golem.Rt, golem.raw.Raw } {
+        for rich in [false, true] {
+            let a = golem.ToolArgs.new(kinds_tool(), "")
+            a.push_rich("short", "s")
+            if rich { a.push_rich("text", "t") } else { a.push("text", "t") }
+            assert input_fits(move a) == !rich
+        }
+    }
+}
+
+test "values that are given away have the right form, too" {
+    provide { golem.Rt, golem.raw.Raw } {
+        let a = golem.ToolArgs.new(kinds_tool(), "")
+        a.give("text", "t")
+        a.give_rich("short", "s")
+        assert input_fits(move a)
+    }
+}
+
+// ---- defaults
+
+/// Says how it was called.
+@golem.Tool(version: "1")
+@derive(golem.Tool)
+service Defaults {
+    @golem.arg.default(label: "", most: 3, nick: "{\"text\":\"me\"}")
+    @golem.param.max_length(nick: 5)
+    @golem.arg.tail(rest: true)
+    @golem.arg.least(rest: 1)
+    @golem.arg.most(rest: 3)
+    @golem.rules(must: "label | most")
+    fn run(label: str, most: u32, nick: str, weight: Map<str, u32>, rest: Vec<str>)
+}
+
+test "an empty text can be a default" {
+    let d = Defaults.describe()
+    assert d.problems() == []
+    // An option would mean that there is no default.
+    assert input_fields(d, "") == ["rest:list", "label:text", "most:count", "nick:other", "weight:map"]
+    let c = command_named(d, "")
+    assert filled(c, "{\"rest\":[\"a\"]}")
+        == "{\"rest\":[\"a\"],\"label\":\"\",\"most\":3,\"nick\":{\"text\":\"me\"},\"weight\":[]}"
+    assert c.rules == ["requires: label | most"]
+}
+
+// ---- what a command checks
+
+/// A call with the arguments `rest` and `weight`. The keys can come twice.
+fn call_with(rest: Vec<str>, keys: Vec<str>) -> golem.Call {
+    let tree = golem.new_tree()
+    let items = golem.Schema.encode(rest, mut tree)
+    let entries: Vec<golem.core.types.MapEntry> = []
+    for k in keys {
+        let key = golem.Schema.encode(k, mut tree)
+        let value = golem.Schema.encode(1u32, mut tree)
+        entries.push(golem.core.types.MapEntry { key, value })
+    }
+    let map = golem.put(mut tree, .MapValue(move entries))
+    tree.root = golem.put_record(mut tree, [items, map])
+    let part = golem.ToolPart.new([], ["rest", "weight"].to_vec(), .None, .None, .None)
+    golem.Call.of_tool("defaults", move tree, .Anonymous, move part)
+}
+
+/// What is wrong with the call, or empty.
+fn call_refusal(rest: Vec<str>, keys: Vec<str>, least: u32, most: u32) -> str
+    needs { golem.Api }
+{
+    let c = call_with(rest, keys)
+    let why = try { c.check_tail("rest", least, most)?; c.check_keys("weight")?; "" } catch {
+        golem.BadValue { reason } => reason.clone(),
+    }
+    golem.ToolPart.close(golem.Call.finish_tool(move c))
+    why
+}
+
+test "tails keep their limits" {
+    provide { golem.Rt, golem.raw.Raw } {
+        let words = ["a", "b", "c", "d"]
+        for n in 0u64..5 {
+            let rest = words[0..n].to_vec()
+            let good = n >= 1 && n <= 3
+            assert call_refusal(rest, [], 1, 3).is_empty() == good
+            // Without a limit there is no most.
+            assert call_refusal(rest, [], 0, 0).is_empty()
+        }
+        assert call_refusal([], [], 1, 3) == "expected at least 1 values for `rest`, found 0"
+    }
+}
+
+test "keys come once" {
+    provide { golem.Rt, golem.raw.Raw } {
+        assert call_refusal([], ["a", "b"], 0, 0).is_empty()
+        assert call_refusal([], ["a", "b", "a"], 0, 0) == "`weight` has the key \"a\" twice"
+    }
+}

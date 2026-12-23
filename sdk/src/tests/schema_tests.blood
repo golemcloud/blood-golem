@@ -1,0 +1,80 @@
+namespace golem.tests;
+
+@derive(golem.Schema, Eq, Show)
+pub struct Point { pub x: i32, pub label: Option<str> }
+
+/// How an order is paid.
+@derive(golem.Schema, Eq, Show)
+pub enum Payment { Cash, Card { number: str, year: u16 }, Points(u64), Split(Vec<Payment>), Pair(u8, str) }
+
+@derive(golem.Schema, Eq, Show)
+pub enum Color { Red, @golem.Schema(name: "GREEN") Green }
+
+test "values survive a round trip" {
+    let p = Point { x: -5, label: .Some("a") }
+    assert round_trip(p)? == p
+    let pay = Payment.Split(
+        [Payment.Cash, Payment.Card { number: "12", year: 2030 }, Payment.Points(7), Payment.Pair(3, "x")],
+    )
+    assert round_trip(pay)? == pay
+    assert round_trip(Color.Green)? == Color.Green
+    let m = Map.new<str, (u8, bool)>()
+    m.insert("k", (4, true))
+    assert (round_trip(m)?.get_cloned("k") ?? (0, false)) == (4, true)
+    let before_1970 = std.time.Timestamp { ns: -1 }
+    assert golem.to_datetime(before_1970).nanoseconds == 999999999
+    assert round_trip(before_1970)? == before_1970
+}
+
+test "a value of another shape is refused" {
+    let t = golem.to_tree(Point { x: 1, label: .None })
+    defer forget(move t)
+    let why = try {
+        let _ = golem.from_tree<Color>(t)?
+        "accepted"
+    } catch {
+        golem.BadValue { reason } => reason
+    }
+    assert why == "expected Color"
+}
+
+test "named types are shared, recursive and sorted" {
+    let g = golem.graph_of<(Point, Payment, Point)>()
+    assert [d.id.clone() for d in g.defs] == ["golem.tests.Payment", "golem.tests.Point"]
+    let .TupleType(items) = g.type_nodes[g.root.to_u64()].body else { assert false; return }
+    let refs = [match g.type_nodes[i.to_u64()].body { .RefType(d) => d, _ => -1 } for i in items]
+    assert refs == [1, 0, 1]
+    let payment = g.type_nodes[g.defs[0].body.to_u64()]
+    assert (payment.metadata.doc.clone() ?? "") == "How an order is paid."
+    let .VariantType(cases) = payment.body else { assert false; return }
+    let .ListType(of) = g.type_nodes[(cases[3].payload ?? -1).to_u64()].body else { assert false; return }
+    assert g.type_nodes[of.to_u64()].body is .RefType(d) && d == 0
+    let c = golem.graph_of<Color>()
+    let .EnumType(names) = c.type_nodes[c.defs[0].body.to_u64()].body else { assert false; return }
+    assert names == ["Red", "GREEN"]
+}
+
+@derive(golem.Schema, Eq, Show)
+pub struct Page<T> { pub items: Vec<T>, pub next: Option<u32> }
+
+/// Contains itself, by way of a generic type.
+@derive(golem.Schema, Eq, Show)
+pub struct Category { pub name: str, pub sub: Page<Category> }
+
+test "a type can contain itself inside of a generic type" {
+    let g = golem.graph_of<Category>()
+    assert [d.id.clone() for d in g.defs] == ["golem.tests.Category", "golem.tests.Page<golem.tests.Category>"]
+
+    let leaf = Category { name: "leaf", sub: Page<Category> { items: [], next: .None } }
+    let tree = Category { name: "root", sub: Page<Category> { items: [leaf], next: .Some(2) } }
+    assert survives(tree)
+}
+
+test "generic types with different arguments stay apart" {
+    let g = golem.graph_of<(Page<u8>, Page<Vec<u8>>, Page<golem.Multimodal<Color>>, Page<Vec<Color>>, Page<u8>)>()
+    assert g.defs.len() == 5
+    let .TupleType(items) = g.type_nodes[g.root.to_u64()].body else { assert false; return }
+    let refs = [match g.type_nodes[i.to_u64()].body { .RefType(d) => d, _ => -1 } for i in items]
+    assert refs[0] == refs[4]
+    for i in 0..4 { for j in 0..i { assert refs[i] != refs[j] } }
+}

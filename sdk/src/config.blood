@@ -1,0 +1,187 @@
+/// Typed configuration and secrets.
+namespace golem;
+
+/// A struct whose fields are settings of an agent. Derive it. A field is a
+/// value, a `golem.Secret<T>`, or with `@golem.Config(nested: true)` another
+/// such struct. An `Option` is `.None` when nobody set it.
+///
+/// `fn new(.., settings: golem.Settings<MyConfig>)` adds the settings to an
+/// agent.
+@deriver(golem.derive_config, attrs: golem.ConfigOptions, uses: [
+    golem.Secret, golem.describe_setting, golem.describe_secret, golem.sub_path, golem.read_setting,
+    golem.Secret.at, std.Vec,
+])
+pub trait Config {
+    fn describe(mut shape: golem.ConfigShape, path: Vec<str>)
+    fn load(values: golem.ConfigValues, path: Vec<str>) -> Self fails { golem.ConfigError }
+}
+
+/// Settings of `@golem.Config(..)` on a field.
+pub struct ConfigOptions { pub nested: bool = false }
+
+pub enum ConfigError {
+    /// The agent may not read this setting.
+    Denied(str),
+    /// The setting is missing, or has another type.
+    Unusable { setting: str, reason: str },
+}
+
+/// The settings of an agent. They are read when asked for, so changes show up.
+pub struct Settings<T> { priv ok: bool }
+pub fn Settings.new<T>() -> Settings<T> { Settings<T> { ok: true } }
+
+pub fn Settings.get<T: Config>(s: Settings<T>) -> T needs { golem.Api } fails { ConfigError } {
+    settings<T>()?
+}
+
+/// Reads the settings from anywhere in an agent whose `new` takes them.
+pub fn settings<T: Config>() -> T needs { golem.Api } fails { ConfigError } {
+    let shape = ConfigShape { g: TypeGraph.new(), entries: [] }
+    Config.describe<T>(mut shape, [])
+    let values = ConfigValues.empty()
+    defer ConfigValues.close(move values)
+    for e in shape.entries {
+        if e.source is .Secret { continue }
+        let name = std.text.join(e.path, ".")
+        let tree = golem.agent.host.get_config_value(e.path, shape.g.clone().finish(e.value_type)) catch {
+            golem.agent.host.ConfigValueError.PermissionDenied => fail ConfigError.Denied(name.clone())
+        }
+        values.add(name, move tree)
+    }
+    Config.load<T>(values, [])?
+}
+
+/// A secret setting. It holds no value: `reveal` asks Golem for the current one.
+pub struct Secret<T> { priv path: Vec<str> }
+pub fn Secret.at<T>(path: Vec<str>) -> Secret<T> { Secret<T> { path: path.clone() } }
+pub enum SecretFailure { Config(ConfigError), Reveal(golem.secrets.types.SecretError) }
+
+/// The handle, to pass the secret on without reading it.
+pub fn Secret.handle<T: Schema>(s: Secret<T>) -> SecretHandle<T>
+    needs { golem.Api }
+    fails { ConfigError }
+{
+    let name = std.text.join(s.path, ".")
+    let tree = golem.agent.host.get_config_value(s.path, graph_of<SecretHandle<T>>()) catch {
+        golem.agent.host.ConfigValueError.PermissionDenied => fail ConfigError.Denied(name.clone())
+    }
+    unpack<SecretHandle<T>>(move tree) catch {
+        BadValue { reason } => fail ConfigError.Unusable { setting: name.clone(), reason: reason.clone() }
+    }
+}
+
+pub fn Secret.reveal<T: Schema>(s: Secret<T>) -> T needs { golem.Api } fails { SecretFailure } {
+    let h = s.handle<T>() catch {
+        ConfigError.Denied(n) => fail SecretFailure.Config(.Denied(n.clone())),
+        ConfigError.Unusable { setting, reason } => fail SecretFailure.Config(
+            .Unusable { setting: setting.clone(), reason: reason.clone() },
+        ),
+    }
+    defer SecretHandle.close<T>(move h)
+    h.reveal_as<T>(std.text.join(s.path, "."))?
+}
+
+/// Reads a secret that came from another agent. Golem checks that this agent
+/// may read it.
+pub fn SecretHandle.reveal<T: Schema>(h: SecretHandle<T>) -> T needs { golem.Api } fails { SecretFailure } {
+    h.reveal_as<T>("a secret from another agent")?
+}
+
+/// `name` stands for the secret in messages.
+fn SecretHandle.reveal_as<T: Schema>(
+    h: SecretHandle<T>,
+    name: str,
+) -> T needs { golem.Api } fails { SecretFailure } {
+    let tree = golem.secrets.reveal.reveal(h.raw, graph_of<T>()) catch {
+        golem.secrets.types.SecretError.Unavailable(w) => fail SecretFailure.Reveal(.Unavailable(w.clone())),
+        golem.secrets.types.SecretError.VersionNotFound(v) => fail SecretFailure.Reveal(.VersionNotFound(v.clone())),
+        golem.secrets.types.SecretError.Internal(w) => fail SecretFailure.Reveal(.Internal(w.clone())),
+    }
+    defer golem.core.types.SchemaValueTree.close(move tree)
+    from_tree<T>(tree) catch {
+        BadValue { reason } => fail SecretFailure.Config(
+            .Unusable { setting: name.clone(), reason: reason.clone() },
+        )
+    }
+}
+
+// ---- called by derived code
+
+pub fn sub_path(path: Vec<str>, name: str) -> Vec<str> {
+    let out = path.clone()
+    out.push(name.clone())
+    out
+}
+
+/// The declared settings.
+pub struct ConfigShape { priv g: TypeGraph, priv entries: Vec<golem.agent.common.AgentConfigDeclaration> }
+
+/// Their values, except for secrets.
+pub linear struct ConfigValues { priv names: Vec<str>, priv trees: Vec<golem.core.types.SchemaValueTree> }
+
+pub fn ConfigValues.empty() -> ConfigValues {
+    ConfigValues { names: [], trees: Vec.new_linear<golem.core.types.SchemaValueTree>() }
+}
+
+pub fn ConfigValues.add(mut v: ConfigValues, setting: str, move value: golem.core.types.SchemaValueTree) {
+    v.names.push(setting.clone())
+    v.trees.push_linear(move value)
+}
+
+pub fn ConfigValues.into_trees(move v: ConfigValues) -> Vec<golem.core.types.SchemaValueTree> {
+    let ConfigValues { trees, .. } = move v
+    move trees
+}
+
+fn ConfigValues.close(move v: ConfigValues) needs { golem.Api } {
+    Vec.drain_with(ConfigValues.into_trees(move v)) { move t =>
+        golem.core.types.SchemaValueTree.close(move t)
+    }
+}
+
+fn ConfigShape.declare(
+    mut d: ConfigShape,
+    source: golem.agent.common.AgentConfigSource,
+    path: Vec<str>,
+    name: str,
+    value_type: i32,
+) {
+    d.entries.push(
+        golem.agent.common.AgentConfigDeclaration { source, path: sub_path(path, name), value_type },
+    )
+}
+
+pub fn describe_setting<T: Schema>(mut d: ConfigShape, path: Vec<str>, name: str) {
+    let at = Schema.describe<T>(mut d.g)
+    d.declare(.Local, path, name, at)
+}
+
+pub fn describe_secret<T: Schema>(mut d: ConfigShape, path: Vec<str>, name: str) {
+    let inner = Schema.describe<T>(mut d.g)
+    let at = d.g.add(.SecretType(golem.core.types.SecretSpec { inner, category: .None }))
+    d.declare(.Secret, path, name, at)
+}
+
+pub fn read_setting<T: Schema>(values: ConfigValues, path: Vec<str>, name: str) -> T fails { ConfigError } {
+    let setting = std.text.join(sub_path(path, name), ".")
+    for i in 0..values.names.len() {
+        if values.names[i] == setting {
+            return from_tree<T>(values.trees[i]) catch {
+                BadValue { reason } => fail ConfigError.Unusable {
+                    setting: setting.clone(),
+                    reason: reason.clone(),
+                }
+            }
+        }
+    }
+    fail ConfigError.Unusable { setting, reason: "it was not declared" }
+}
+
+/// For `new(.., settings: golem.Settings<T>)`. There can be several of them.
+pub fn AgentInfo.settings<T: Config>(mut d: AgentInfo) {
+    let shape = ConfigShape { g: std.mem.replace(mut d.g, TypeGraph.new()), entries: [] }
+    Config.describe<T>(mut shape, [])
+    let ConfigShape { g, entries } = move shape
+    d.g = move g
+    for e in entries { d.t.config.push(e.clone()) }
+}

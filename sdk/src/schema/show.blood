@@ -1,0 +1,123 @@
+/// Writes values as text without knowing their Blood type, for messages.
+namespace golem;
+
+/// A value such as `Broken { why: "no paper" }`. Secrets, quotas and cards show
+/// only what they are.
+pub fn show_value(g: golem.core.types.SchemaGraph, t: golem.core.types.SchemaValueTree) -> str {
+    show_at(g, g.root, "", t, t.root)
+}
+
+/// `name` is the one of the type, if it has one.
+fn show_at(
+    g: golem.core.types.SchemaGraph,
+    ty: i32,
+    name: str,
+    t: golem.core.types.SchemaValueTree,
+    at: i32,
+) -> str {
+    if ty < 0 || ty.to_u64() >= g.type_nodes.len() { return "?" }
+    let v = node(t, at) catch { _ => return "?" }
+    let body = g.type_nodes[ty.to_u64()].body.clone()
+
+    if body is .RefType(d) {
+        let def = g.defs[d.to_u64()].clone()
+        return show_at(g, def.body, def.name ?? "", t, at)
+    }
+
+    match v {
+        .RecordValue(items) => {
+            let .RecordType(fields) = body else { return "?" }
+            let parts = ["${fields[i].name}: ${show_at(g, fields[i].body, "", t, items[i])}" for i in 0..items.len() if i < fields.len()]
+            let inside = if parts.is_empty() { "{}" } else { "{ ${std.text.join(parts, ", ")} }" }
+            if name.is_empty() { inside } else { "${name} ${inside}" }
+        },
+        .VariantValue(x) => {
+            let .VariantType(cases) = body else { return "?" }
+            if x.case.to_u64() >= cases.len() { return "?" }
+            let case = cases[x.case.to_u64()].clone()
+            show_case(g, case.name, case.payload, t, x.payload)
+        },
+        .EnumValue(i) => match body {
+            .EnumType(names) => if i.to_u64() < names.len() { names[i.to_u64()].clone() } else { "?" },
+            _ => "?",
+        },
+        .UnionValue(x) => {
+            let .UnionType(of) = body else { return "?" }
+            for b in of.branches { if b.tag == x.tag { return show_at(g, b.body, "", t, x.body) } }
+            "?"
+        },
+        .FlagsValue(set) => match body {
+            .FlagsType(names) => "[${std.text.join([names[i].clone() for i in 0..set.len() if set[i] && i < names.len()], ", ")}]",
+            _ => "?",
+        },
+        .TupleValue(items) => match body {
+            .TupleType(of) => "(${std.text.join([show_at(g, of[i], "", t, items[i]) for i in 0..items.len() if i < of.len()], ", ")})",
+            _ => "?",
+        },
+        .ListValue(items) | .FixedListValue(items) => {
+            let of = match body { .ListType(of) => of, .FixedListType(of) => of.element, _ => -1 }
+            "[${std.text.join([show_at(g, of, "", t, i) for i in items], ", ")}]"
+        },
+        .MapValue(entries) => match body {
+            .MapType(of) => {
+                let parts = ["${show_at(g, of.key, "", t, e.key)}: ${show_at(g, of.value, "", t, e.value)}" for e in entries]
+                "[${std.text.join(parts, ", ")}]"
+            },
+            _ => "?",
+        },
+        .OptionValue(x) => match body { .OptionType(of) => show_case(g, if x.is_some() { "Some" } else { "None" }, .Some(of), t, x), _ => "?" },
+        .ResultValue(r) => match body {
+            .ResultType(of) => match r {
+                .OkValue(x) => show_case(g, "Ok", of.ok, t, x),
+                .ErrValue(x) => show_case(g, "Err", of.err, t, x),
+            },
+            _ => "?",
+        },
+        _ => show_simple(v),
+    }
+}
+
+/// `Name` or `Name(value)`.
+fn show_case(
+    g: golem.core.types.SchemaGraph,
+    name: str,
+    ty: Option<i32>,
+    t: golem.core.types.SchemaValueTree,
+    at: Option<i32>,
+) -> str {
+    if ty is .Some(ty) && at is .Some(at) { "${name}(${show_at(g, ty, "", t, at)})" } else { name.clone() }
+}
+
+/// A value without parts.
+fn show_simple(v: golem.core.types.SchemaValueNode) -> str {
+    match v {
+        .BoolValue(x) => "${x}",
+        .S8Value(x) => "${x}",
+        .S16Value(x) => "${x}",
+        .S32Value(x) => "${x}",
+        .S64Value(x) => "${x}",
+        .U8Value(x) => "${x}",
+        .U16Value(x) => "${x}",
+        .U32Value(x) => "${x}",
+        .U64Value(x) => "${x}",
+        .F32Value(x) => "${x}",
+        .F64Value(x) => "${x}",
+        .CharValue(c) => {
+            let text = ""
+            std.text.push_char(mut text, c)
+            "'${text}'"
+        },
+        .StringValue(s) | .PathValue(s) | .UrlValue(s) => std.json.encode(s),
+        .TextValue(x) => std.json.encode(x.text),
+        .BinaryValue(x) => "${x.bytes.len()} bytes",
+        .UuidValue(u) => std.text.show(from_uuid(u)),
+        .DatetimeValue(d) => std.text.show(golem.timestamp(d.seconds, d.nanoseconds)),
+        .DurationValue(d) => std.text.show(std.time.Duration { ns: d.nanoseconds }),
+        .QuantityValueNode(q) => Quantity { mantissa: q.mantissa, scale: q.scale, unit: q.unit.clone() }.text(),
+        .SecretValue(_) => "a secret",
+        .QuotaTokenHandle(_) => "a quota",
+        .PermissionCardHandle(_) => "a permission card",
+        .StreamValue(_) => "a stream",
+        _ => "?",
+    }
+}

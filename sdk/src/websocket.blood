@@ -1,0 +1,163 @@
+/// Connections to WebSocket servers.
+namespace golem;
+
+/// What travels over a socket.
+@derive(Eq, Show)
+pub enum SocketMessage { Text(str), Binary(Vec<u8>) }
+
+/// A socket did not work.
+pub enum SocketError {
+    /// The other side closed it, usually with a code and a reason.
+    Closed { code: u16, reason: str },
+    /// The agent recovered from a crash, and the connection could not follow.
+    /// This only happens with `report_loss`.
+    SessionLost,
+    Failed(str),
+}
+
+/// ```
+/// let socket = golem.Socket.connect("wss://example.com/feed")?
+/// defer golem.Socket.close(move socket)
+/// socket.send_text("hello")?
+/// let answer = socket.receive(mut cx.io)?
+/// ```
+pub linear struct Socket { priv raw: golem.websocket.client.WebsocketConnection }
+
+fn socket_error(e: golem.websocket.client.Error) -> SocketError {
+    match e {
+        .Closed(.Some(info)) => .Closed { code: info.code, reason: info.reason.clone() },
+        .Closed(.None) => .Closed { code: 1005, reason: "" },
+        .SessionLost => .SessionLost,
+        .ConnectionFailure(s) => .Failed("no connection: ${s}"),
+        .SendFailure(s) => .Failed("cannot send: ${s}"),
+        .ReceiveFailure(s) => .Failed("cannot receive: ${s}"),
+        .ProtocolError(s) => .Failed("wrong protocol: ${s}"),
+        .Other(s) => .Failed(s.clone()),
+    }
+}
+
+/// Connects to a server. When the agent recovers from a crash, it connects
+/// again, unless `report_loss` asks for `SocketError.SessionLost` instead.
+pub fn Socket.connect(
+    url: str,
+    headers: Vec<(str, str)> = [],
+    report_loss: bool = false,
+) -> Socket needs { golem.Api } fails { SocketError } {
+    let policy: golem.websocket.client.ReconstructionPolicy = if report_loss {
+        .ReportConnectionLoss
+    } else {
+        .ReconnectAutomatically
+    }
+    let raw = golem.websocket.client.WebsocketConnection.connect(url, .Some(headers.clone()), .Some(policy)) catch {
+        e => fail socket_error(e)
+    }
+    Socket { raw }
+}
+
+/// Gives up the connection.
+pub fn Socket.close(move s: Socket) needs { golem.Api } {
+    let Socket { raw } = move s
+    golem.websocket.client.WebsocketConnection.close(move raw)
+}
+
+/// Tells the other side why the connection ends. Use 1000 when all is well.
+pub fn Socket.goodbye(s: Socket, code: u16, reason: str) needs { golem.Api } fails { SocketError } {
+    s.raw.close_(.Some(code), .Some(reason.clone())) catch { e => fail socket_error(e) }
+}
+
+pub fn Socket.send(s: Socket, message: SocketMessage) needs { golem.Api } fails { SocketError } {
+    s.raw.send(match message {
+        .Text(t) => .Text(t.clone()),
+        .Binary(b) => .Binary(b.clone()),
+    }) catch { e => fail socket_error(e) }
+}
+
+pub fn Socket.send_text(s: Socket, text: str) needs { golem.Api } fails { SocketError } {
+    s.send(.Text(text.clone()))?
+}
+
+pub fn Socket.send_json<T: std.Json>(s: Socket, value: T) needs { golem.Api } fails { SocketError } {
+    s.send(.Text(std.json.encode(value)))?
+}
+
+/// Rounded up: Golem does not look for a message at all when the time is 0.
+fn whole_millis(time: std.time.Duration) -> u64 {
+    let ns = golem.nanoseconds(time)
+    let ms = ns / 1000000 + (if ns % 1000000 > 0 { 1 } else { 0 })
+    if ms == 0 { 1 } else { ms }
+}
+
+fn next_message(
+    s: Socket,
+    mut io: golem.Io,
+    limit: Option<std.time.Duration>,
+) -> Option<SocketMessage> needs { golem.Api } fails { golem.Cancelled, SocketError } {
+    let found = try {
+        match limit {
+            .Some(time) => s.raw.receive_with_timeout(mut io, whole_millis(time))?,
+            .None => Option<golem.websocket.client.Message>.Some(s.raw.receive(mut io)?),
+        }
+    } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail socket_error(e),
+    }
+    match found {
+        .Some(.Text(t)) => .Some(.Text(t.clone())),
+        .Some(.Binary(b)) => .Some(.Binary(b.clone())),
+        .None => .None,
+    }
+}
+
+/// Waits for the next message.
+pub fn Socket.receive(s: Socket, mut io: golem.Io) -> SocketMessage
+    needs { golem.Api }
+    fails { golem.Cancelled, SocketError }
+{
+    match next_message(s, mut io, .None)? {
+        .Some(m) => m,
+        .None => fail SocketError.Failed("no message"),
+    }
+}
+
+/// Waits for the next message, but not longer than `time`.
+pub fn Socket.receive_within(s: Socket, mut io: golem.Io, time: std.time.Duration) -> Option<SocketMessage>
+    needs { golem.Api }
+    fails { golem.Cancelled, SocketError }
+{
+    next_message(s, mut io, .Some(time))?
+}
+
+/// The wait on its own, to wait for something else at the same time. See
+/// `Promise.start`.
+///
+/// Put its `op` first in `Io.any`. When several are ready, the first one counts,
+/// and a message that has arrived is lost if you `close` the wait instead of
+/// taking it.
+pub fn Socket.start_receive(s: Socket) -> SocketWait needs { golem.Api } {
+    SocketWait { call: s.raw.receive_start(), socket: s }
+}
+
+/// A wait that is running. The socket cannot be closed as long as it is open.
+pub linear struct SocketWait { priv call: golem.websocket.client.WebsocketConnectionReceive, priv socket: view Socket }
+
+/// For `Io.any`.
+pub fn SocketWait.op(w: SocketWait) -> view golem.Op { w.call.op() }
+
+/// Waits for the message, which can be taken once.
+pub fn SocketWait.wait(mut w: SocketWait, mut io: golem.Io) -> SocketMessage
+    needs { golem.Api }
+    fails { golem.Cancelled, SocketError }
+{
+    let found = w.call.wait(mut io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail socket_error(e),
+    }
+    match found { .Text(t) => .Text(t.clone()), .Binary(b) => .Binary(b.clone()) }
+}
+
+/// Stops waiting. A message that arrives later goes to the next wait, but one
+/// that is here already is lost: see `Socket.start_receive`.
+pub fn SocketWait.close(move w: SocketWait) needs { golem.Api } {
+    let SocketWait { call, .. } = move w
+    golem.websocket.client.WebsocketConnectionReceive.close(move call)
+}

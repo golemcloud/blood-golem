@@ -1,0 +1,67 @@
+/// Time and waiting. Golem records both, so they repeat exactly in recovery.
+namespace golem;
+
+/// The current time.
+pub fn now() -> std.time.Timestamp needs { golem.Api } {
+    let t = wasi.clocks.system_clock.v0_3_0.now()
+    timestamp(t.seconds, t.nanoseconds)
+}
+
+/// A point in time as Blood counts it. Blood knows the years 1677 to 2262, and
+/// the nearest end of them stands for anything outside.
+pub fn timestamp(seconds: i64, nanoseconds: u32) -> std.time.Timestamp {
+    let most = 9223372036854775807
+    if seconds > 9223372035 { return std.time.Timestamp { ns: most } }
+    if seconds < -9223372036 { return std.time.Timestamp { ns: -most - 1 } }
+    std.time.Timestamp { ns: seconds * 1000000000 + nanoseconds.to_i64() }
+}
+
+/// The same for a length of time.
+pub fn duration(nanoseconds: u64) -> std.time.Duration {
+    let most = 9223372036854775807u64
+    std.time.Duration { ns: (if nanoseconds > most { most } else { nanoseconds }).to_i64() }
+}
+
+/// Waits. Other invocations of the agent can run in the meantime, and a long
+/// wait costs nothing: Golem puts the agent to rest.
+pub fn sleep(mut io: golem.Io, time: std.time.Duration) needs { golem.Api } fails { golem.Cancelled } {
+    wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, nanoseconds(time))?
+}
+
+/// A time to wait for next to something else:
+///
+/// ```
+/// let timer = golem.Timer.after(limit)
+/// defer golem.Timer.close(move timer)
+///
+/// if cx.io.any([call.op(), timer.op()])? == 1 { /* too late */ }
+/// ```
+pub linear struct Timer { priv call: wasi.clocks.monotonic_clock.v0_3_0.WaitFor }
+
+pub fn Timer.after(time: std.time.Duration) -> Timer needs { golem.Api } {
+    Timer { call: wasi.clocks.monotonic_clock.v0_3_0.wait_for_start(nanoseconds(time)) }
+}
+
+/// For `Io.any`.
+pub fn Timer.op(t: Timer) -> view golem.Op { t.call.op() }
+
+pub fn Timer.close(move t: Timer) needs { golem.Api } {
+    let Timer { call } = move t
+    wasi.clocks.monotonic_clock.v0_3_0.WaitFor.close(move call)
+}
+
+pub fn nanoseconds(d: std.time.Duration) -> u64 { if d.ns < 0 { 0 } else { d.ns.to_u64() } }
+
+/// A new key that stays the same when Golem repeats the code after a crash.
+/// Send it to services that recognize repeated requests.
+pub fn idempotency_key() -> std.Uuid needs { golem.Api } {
+    from_uuid(golem.api.host.generate_idempotency_key())
+}
+
+/// A new random identifier.
+pub fn new_uuid() -> std.Uuid needs { golem.Api } { idempotency_key() }
+pub fn from_uuid(u: golem.core.types.Uuid) -> std.Uuid { std.Uuid { hi: u.high_bits, lo: u.low_bits } }
+
+pub fn to_uuid(u: std.Uuid) -> golem.core.types.Uuid {
+    golem.core.types.Uuid { high_bits: u.hi, low_bits: u.lo }
+}

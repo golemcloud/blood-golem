@@ -1,0 +1,124 @@
+/// Storage that agents share: buckets, containers and the cache.
+namespace features;
+
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct Item { pub name: str, pub price: u32 }
+
+/// Keeps items where other agents find them, too.
+@derive(golem.Agent)
+pub service Depot {
+    fn new(name: str) -> str
+
+    // --- Key and value ---
+
+    /// Stores an item under its name.
+    fn put_item(state: str, item: Item) fails { Broken }
+    fn item(state: str, name: str) -> Option<Item> fails { Broken }
+
+    /// Deletes these items and returns the names of the others.
+    fn sell(state: str, names: Vec<str>) -> Vec<str> fails { Broken }
+
+    // --- Large objects ---
+
+    /// Stores a text and returns its size.
+    fn archive(mut cx: golem.Cx<str>, title: str, text: str) -> u64 fails { golem.Cancelled, Broken }
+
+    /// Some bytes of a text, and then all titles.
+    fn excerpt(
+        mut cx: golem.Cx<str>,
+        title: str,
+        start: u64,
+        end: u64,
+    ) -> (str, Vec<str>) fails { golem.Cancelled, Broken }
+
+    // --- The cache ---
+
+    /// The square of a number, and whether it had to be computed this time.
+    fn square(mut cx: golem.Cx<str>, number: u32) -> (u64, bool) fails { golem.Cancelled, Broken }
+}
+
+fn store_broken(e: golem.StorageError) -> Broken { Broken { why: e.reason.clone() } }
+
+/// Every depot with this name uses the same bucket.
+fn shelf(name: str) -> golem.Bucket needs { golem.Api } fails { Broken } {
+    golem.Bucket.open("depot-${name}") catch { e => fail store_broken(e) }
+}
+
+fn cellar(name: str) -> golem.Container needs { golem.Api } fails { Broken } {
+    golem.Container.open("depot-${name}") catch { e => fail store_broken(e) }
+}
+
+pub layer Depot.Live: Depot needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn put_item(state: str, item: Item) fails { Broken } {
+        let items = shelf(state)?
+        defer golem.Bucket.close(move items)
+        items.set_json(item.name, item) catch { e => fail store_broken(e) }
+    }
+
+    fn item(state: str, name: str) -> Option<Item> fails { Broken } {
+        let items = shelf(state)?
+        defer golem.Bucket.close(move items)
+        items.get_json<Item>(name) catch {
+            golem.StorageError { reason } => fail Broken { why: reason.clone() },
+            golem.BadValue { reason } => fail Broken { why: reason.clone() },
+        }
+    }
+
+    fn sell(state: str, names: Vec<str>) -> Vec<str> fails { Broken } {
+        let items = shelf(state)?
+        defer golem.Bucket.close(move items)
+        items.delete_many(names) catch { e => fail store_broken(e) }
+        items.keys() catch { e => fail store_broken(e) }
+    }
+
+    fn archive(mut cx: golem.Cx<str>, title: str, text: str) -> u64 fails { golem.Cancelled, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let texts = cellar(name)?
+        defer golem.Container.close(move texts)
+
+        texts.put(mut cx.io, title, std.bytes.of_str(text)) catch {
+            golem.StorageError { reason } => fail Broken { why: reason.clone() },
+            _ => ?,
+        }
+        (texts.info(title) catch { e => fail store_broken(e) }).size
+    }
+
+    fn excerpt(
+        mut cx: golem.Cx<str>,
+        title: str,
+        start: u64,
+        end: u64,
+    ) -> (str, Vec<str>) fails { golem.Cancelled, Broken } {
+        let name = cx.with_state { mut s => s.clone() }
+        let texts = cellar(name)?
+        defer golem.Container.close(move texts)
+
+        let part = texts.get_range(title, start, end) catch { e => fail store_broken(e) }
+        let titles = texts.names(mut cx.io) catch {
+            golem.StorageError { reason } => fail Broken { why: reason.clone() },
+            _ => ?,
+        }
+        (std.text.from_utf8_lossy(part), titles)
+    }
+
+    fn square(mut cx: golem.Cx<str>, number: u32) -> (u64, bool) fails { golem.Cancelled, Broken } {
+        let computed = false
+        let minute = std.time.Duration { ns: 60000000000 }
+
+        // The closure only runs when the cache does not know the key.
+        let bytes = golem.cached(mut cx.io, "square-${number}", .Some(minute), { mut io =>
+            computed = true
+            golem.sleep(mut io, std.time.Duration { ns: 1000000 })?
+            std.bytes.of_str("${number.to_u64() * number.to_u64()}")
+        }) catch {
+            golem.StorageError { reason } => fail Broken { why: reason.clone() },
+            _ => ?,
+        }
+        let value = std.text.parse_u64(std.text.from_utf8_lossy(bytes)) catch {
+            _ => fail Broken { why: "not a number" }
+        }
+        (value, computed)
+    }
+}

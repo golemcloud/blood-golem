@@ -1,0 +1,58 @@
+/// Looking at agent types that are only known by their description.
+namespace golem.tests;
+
+fn described() -> golem.AgentType {
+    let d = golem.AgentInfo.new("Shop", "Sells things.", false, 0)
+    d.param<str>("name", "", golem.SchemaOptions.new())
+    d.constructor("", "")
+
+    d.param<u8>("count", "self <= 9", golem.SchemaOptions.new())
+    d.principal("caller")
+    d.param<Option<Suit>>("suit", "", golem.SchemaOptions.new())
+    d.method("order", "Orders.", "for buying")
+    d.failure<Suit>("Suit")
+    d.returns_or_fails<u64>()
+
+    d.method("reset", "", "")
+    d.returns<()>()
+
+    golem.AgentType.from_raw(
+        golem.agent.common.RegisteredAgentType {
+            agent_type: d.finish(),
+            implemented_by: golem.core.types.ComponentId { uuid: golem.core.types.Uuid { high_bits: 1, low_bits: 2 } },
+        },
+    )
+}
+
+/// Turns the parameters into a tree and back.
+fn params(g: golem.core.types.SchemaGraph, text: str) -> str {
+    let json = std.json.Value.parse(text) catch { _ => return "no JSON" }
+    let t = golem.json_to_tree(g, json) catch { golem.BadValue { reason } => return reason.clone() }
+    defer forget(move t)
+    let back = golem.tree_to_json(g, t) catch { golem.BadValue { reason } => return reason.clone() }
+    back.encode()
+}
+
+test "a described agent shows its methods" {
+    let shop = described()
+    assert shop.name() == "Shop" && shop.doc() == "Sells things." && !shop.is_ephemeral()
+    assert shop.method_names() == ["order", "reset"]
+    assert shop.method("sell").is_none()
+    assert params(shop.new_params(), "{\"name\":\"a\"}") == "{\"name\":\"a\"}"
+
+    let .Some(order) = shop.method("order") else { assert false; return }
+    assert order.doc == "Orders." && order.prompt == .Some("for buying") && !order.read_only
+
+    // Golem fills in `caller`, so nobody can pass it.
+    assert params(order.params, "{\"suit\":\"Clubs\",\"count\":9}") == "{\"count\":9,\"suit\":\"Clubs\"}"
+    assert params(order.params, "{\"count\":9}") == "{\"count\":9,\"suit\":null}"
+    assert params(order.params, "{\"count\":10}") == ".count: expected at most 9"
+    assert params(order.params, "{\"count\":1,\"caller\":{}}") == "unknown field `caller`"
+
+    let .Some(result) = order.result else { assert false; return }
+    assert params(result, "{\"ok\":\"5\"}") == "{\"ok\":\"5\"}"
+    assert params(result, "{\"err\":\"Spades\"}") == "{\"err\":\"Spades\"}"
+
+    let .Some(reset) = shop.method("reset") else { assert false; return }
+    assert reset.result.is_none() && params(reset.params, "{}") == "{}"
+}

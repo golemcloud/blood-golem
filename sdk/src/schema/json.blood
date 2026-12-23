@@ -1,0 +1,976 @@
+/// Values as JSON, in the form that Golem uses in its HTTP API and its command
+/// line tool:
+///
+/// - `i64`, `u64` and the numbers inside of durations and quantities are strings,
+///   because many JSON readers round large numbers;
+/// - a case is `"Name"`, or `{"Name": value}` with a payload;
+/// - an option is `null` or the value, and may be left out of an object;
+/// - a map is a list of pairs, and a set of flags a list of names.
+///
+/// Streams, secrets, quotas and permission cards have no JSON form.
+///
+/// ```
+/// let text = golem.to_json(order)?.encode()
+/// let order = golem.from_json<Order>(std.json.Value.parse(text)?)?
+/// ```
+///
+/// Only Golem itself can check regular expressions, so a union with several
+/// branches that differ in nothing else cannot be read. Everything else that a
+/// type limits is checked here. A value can be 128 levels
+/// deep, where an option or a list counts as one.
+namespace golem;
+
+pub fn to_json<T: Schema>(v: T) -> std.json.Value fails { BadValue } {
+    let t = to_tree(v)
+    // Values without handles are the only ones that get this far.
+    defer forget_tree(move t)
+    tree_to_json(graph_of<T>(), t)?
+}
+
+pub fn from_json<T: Schema>(json: std.json.Value) -> T fails { BadValue } {
+    let t = json_to_tree(graph_of<T>(), json)?
+    defer forget_tree(move t)
+    from_tree<T>(t)?
+}
+
+/// The same for a type that is only known by its description.
+pub fn tree_to_json(
+    g: golem.core.types.SchemaGraph,
+    t: golem.core.types.SchemaValueTree,
+) -> std.json.Value fails { BadValue } {
+    write_value(g, g.root, t, t.root, MOST_LEVELS)?
+}
+
+pub fn json_to_tree(
+    g: golem.core.types.SchemaGraph,
+    json: std.json.Value,
+) -> golem.core.types.SchemaValueTree fails { BadValue } {
+    let t = new_tree()
+    errdefer forget_tree(move t)
+    t.root = read_value(g, g.root, json, mut t, MOST_LEVELS)?
+    t
+}
+
+// ---- where a problem is
+
+/// Adds the place to a message: `[3]: expected a number` within `.sizes` becomes
+/// `.sizes[3]: expected a number`.
+@inline(never)
+fn within(place: str, e: BadValue) -> BadValue {
+    let deeper = e.reason.starts_with(".") || e.reason.starts_with("[")
+    BadValue { reason: if deeper { "${place}${e.reason}" } else { "${place}: ${e.reason}" } }
+}
+
+/// The type at `at`, behind its names. Unlike `body_at`, this does not trust the
+/// graph, which another component may have made.
+@inline(never)
+fn type_at(g: golem.core.types.SchemaGraph, at: i32) -> view golem.core.types.SchemaTypeBody fails { BadValue } {
+    let here = at
+    for _ in 0..g.defs.len() + 1 {
+        if here < 0 || here.to_u64() >= g.type_nodes.len() { fail BadValue { reason: "a type is missing" } }
+        let next = -1
+        match g.type_nodes[here.to_u64()].body {
+            .RefType(d) => {
+                if d < 0 || d.to_u64() >= g.defs.len() { fail BadValue { reason: "a named type is missing" } }
+                next = g.defs[d.to_u64()].body
+            },
+            _ => (),
+        }
+        if next < 0 { return g.type_nodes[here.to_u64()].body }
+        here = next
+    }
+    fail BadValue { reason: "a type is only a name for itself" }
+}
+
+/// Whether an object may come without a field of this type.
+fn can_be_left_out(g: golem.core.types.SchemaGraph, at: i32) -> bool {
+    let ty = type_at(g, at) catch { _ => return false }
+    ty is .OptionType(_)
+}
+
+// ---- small pieces
+
+fn json_text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+fn json_list(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..items.len() { out.push(std.mem.replace(mut items[i], .Null)) }
+    .List { items: out }
+}
+
+/// Adds a member without copying it, which the function in `std` does.
+fn json_put(mut o: std.json.ObjectBuilder, name: str, move value: std.json.Value) {
+    o.keys.push(name.clone())
+    o.values.push(move value)
+}
+
+/// `{"name": value}`.
+fn json_case(name: str, move value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    json_put(mut o, name, move value)
+    o.finish()
+}
+
+fn no_json(what: str) -> BadValue { BadValue { reason: "${what} has no JSON form" } }
+
+fn wrong_value() -> BadValue { BadValue { reason: "the value does not belong to its type" } }
+
+// The functions for JSON pass on how many levels are `left`. Each kind of value has
+// a function of its own that is never inlined, because the locals of all of them
+// together would fill the stack early. See `MOST_LEVELS`.
+
+// ---- values to JSON
+
+fn write_value(
+    g: golem.core.types.SchemaGraph,
+    ty: i32,
+    t: golem.core.types.SchemaValueTree,
+    at: i32,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    if left == 0 { fail too_deep() }
+    let body = type_at(g, ty)?
+    let rest = left - 1
+
+    match node(t, at)? {
+        .RecordValue(items) => write_record(g, body, t, items, rest)?,
+        .VariantValue(x) => write_variant(g, body, t, x, rest)?,
+        .UnionValue(x) => write_value(g, union_part(body, x.tag)?, t, x.body, rest)?,
+        .TupleValue(items) => write_tuple(g, body, t, items, rest)?,
+        .ListValue(items) | .FixedListValue(items) => write_items(g, item_type(body)?, t, items, rest)?,
+        .MapValue(entries) => write_map(g, body, t, entries, rest)?,
+        .OptionValue(x) => write_option(g, body, t, x, rest)?,
+        .ResultValue(x) => write_result(g, body, t, x, rest)?,
+        .EnumValue(_) | .FlagsValue(_) => write_names(body, node(t, at)?)?,
+        _ => write_simple(node(t, at)?)?,
+    }
+}
+
+/// The type of the items of a list.
+@inline(never)
+fn item_type(ty: golem.core.types.SchemaTypeBody) -> i32 fails { BadValue } {
+    match ty { .ListType(of) => of, .FixedListType(of) => of.element, _ => fail wrong_value() }
+}
+
+@inline(never)
+fn write_option(
+    g: golem.core.types.SchemaGraph,
+    ty: golem.core.types.SchemaTypeBody,
+    t: golem.core.types.SchemaValueTree,
+    x: Option<i32>,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    let .OptionType(of) = ty else { fail wrong_value() }
+    match x { .Some(value) => write_value(g, of, t, value, left)?, .None => .Null }
+}
+
+@inline(never)
+fn write_result(
+    g: golem.core.types.SchemaGraph,
+    ty: golem.core.types.SchemaTypeBody,
+    t: golem.core.types.SchemaValueTree,
+    x: golem.core.types.ResultValuePayload,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    let .ResultType(of) = ty else { fail wrong_value() }
+    match x {
+        .OkValue(x) => write_side(g, "ok", of.ok, t, x, left)?,
+        .ErrValue(x) => write_side(g, "err", of.err, t, x, left)?,
+    }
+}
+
+@inline(never)
+fn write_record(
+    g: golem.core.types.SchemaGraph,
+    ty: golem.core.types.SchemaTypeBody,
+    t: golem.core.types.SchemaValueTree,
+    items: Vec<i32>,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    let .RecordType(fields) = ty else { fail wrong_value() }
+    if items.len() != fields.len() { fail wrong_value() }
+
+    let out = std.json.object()
+    for i in 0..items.len() {
+        let value = write_value(g, fields[i].body, t, items[i], left) catch { e => fail within(".${fields[i].name}", e) }
+        json_put(mut out, fields[i].name, move value)
+    }
+    out.finish()
+}
+
+@inline(never)
+fn write_variant(
+    g: golem.core.types.SchemaGraph,
+    ty: golem.core.types.SchemaTypeBody,
+    t: golem.core.types.SchemaValueTree,
+    x: golem.core.types.VariantValuePayload,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    let .VariantType(cases) = ty else { fail wrong_value() }
+    if x.case.to_u64() >= cases.len() { fail wrong_value() }
+
+    let case: view golem.core.types.VariantCaseType = cases[x.case.to_u64()]
+    if case.payload is .Some(of) && x.payload is .Some(value) {
+        let inner = write_value(g, of, t, value, left) catch { e => fail within(".${case.name}", e) }
+        return json_case(case.name, inner)
+    }
+    if case.payload.is_some() || x.payload.is_some() { fail wrong_value() }
+    json_text(case.name)
+}
+
+/// The name of an enum's case, or the names of the flags that are set.
+@inline(never)
+fn write_names(
+    ty: golem.core.types.SchemaTypeBody,
+    v: golem.core.types.SchemaValueNode,
+) -> std.json.Value fails { BadValue } {
+    match v {
+        .EnumValue(i) => {
+            let .EnumType(names) = ty else { fail wrong_value() }
+            if i.to_u64() >= names.len() { fail wrong_value() }
+            json_text(names[i.to_u64()])
+        },
+        .FlagsValue(set) => {
+            let .FlagsType(names) = ty else { fail wrong_value() }
+            if set.len() != names.len() { fail wrong_value() }
+            json_list([json_text(names[i]) for i in 0..set.len() if set[i]])
+        },
+        _ => fail wrong_value(),
+    }
+}
+
+/// The type of the branch `tag`.
+@inline(never)
+fn union_part(ty: golem.core.types.SchemaTypeBody, tag: str) -> i32 fails { BadValue } {
+    let .UnionType(of) = ty else { fail wrong_value() }
+    for b in of.branches { if b.tag == tag { return b.body } }
+    fail wrong_value()
+}
+
+@inline(never)
+fn write_tuple(
+    g: golem.core.types.SchemaGraph,
+    ty: golem.core.types.SchemaTypeBody,
+    t: golem.core.types.SchemaValueTree,
+    items: Vec<i32>,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    let .TupleType(of) = ty else { fail wrong_value() }
+    if items.len() != of.len() { fail wrong_value() }
+
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        out.push(write_value(g, of[i], t, items[i], left) catch { e => fail within("[${i}]", e) })
+    }
+    json_list(move out)
+}
+
+@inline(never)
+fn write_items(
+    g: golem.core.types.SchemaGraph,
+    of: i32,
+    t: golem.core.types.SchemaValueTree,
+    items: Vec<i32>,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        out.push(write_value(g, of, t, items[i], left) catch { e => fail within("[${i}]", e) })
+    }
+    json_list(move out)
+}
+
+@inline(never)
+fn write_map(
+    g: golem.core.types.SchemaGraph,
+    ty: golem.core.types.SchemaTypeBody,
+    t: golem.core.types.SchemaValueTree,
+    entries: Vec<golem.core.types.MapEntry>,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    let .MapType(of) = ty else { fail wrong_value() }
+
+    let out: Vec<std.json.Value> = []
+    for i in 0..entries.len() {
+        let key = write_value(g, of.key, t, entries[i].key, left) catch { e => fail within("[${i}][0]", e) }
+        let value = write_value(g, of.value, t, entries[i].value, left) catch { e => fail within("[${i}][1]", e) }
+        out.push(json_list([key, value]))
+    }
+    json_list(move out)
+}
+
+/// `{"ok": value}` or `{"err": value}`, with `null` for a side without a value.
+@inline(never)
+fn write_side(
+    g: golem.core.types.SchemaGraph,
+    side: str,
+    of: Option<i32>,
+    t: golem.core.types.SchemaValueTree,
+    at: Option<i32>,
+    left: u32,
+) -> std.json.Value fails { BadValue } {
+    if of is .Some(of) && at is .Some(at) {
+        return json_case(side, write_value(g, of, t, at, left) catch { e => fail within(".${side}", e) })
+    }
+    if of.is_some() || at.is_some() { fail wrong_value() }
+    json_case(side, .Null)
+}
+
+fn json_float(x: f64) -> std.json.Value fails { BadValue } {
+    if !x.is_finite() { fail BadValue { reason: "JSON has no NaN and no infinity" } }
+    std.json.Value.from_f64(x)
+}
+
+/// A value without parts.
+@inline(never)
+fn write_simple(v: golem.core.types.SchemaValueNode) -> std.json.Value fails { BadValue } {
+    match v {
+        .BoolValue(x) => .Bool { value: x },
+        .S8Value(x) => std.json.Value.from_i64(x.to_i64()),
+        .S16Value(x) => std.json.Value.from_i64(x.to_i64()),
+        .S32Value(x) => std.json.Value.from_i64(x.to_i64()),
+        .S64Value(x) => json_text("${x}"),
+        .U8Value(x) => std.json.Value.from_u64(x.to_u64()),
+        .U16Value(x) => std.json.Value.from_u64(x.to_u64()),
+        .U32Value(x) => std.json.Value.from_u64(x.to_u64()),
+        .U64Value(x) => json_text("${x}"),
+        .F32Value(x) => json_float(x.to_f64())?,
+        .F64Value(x) => json_float(x)?,
+        .CharValue(c) => {
+            let text = ""
+            std.text.push_char(mut text, c)
+            json_text(text)
+        },
+        .StringValue(s) => json_text(s),
+        .PathValue(s) | .UrlValue(s) => if s.is_empty() { fail BadValue { reason: "it is empty" } } else { json_text(s) },
+        .TextValue(x) => {
+            let o = std.json.object()
+            json_put(mut o, "text", json_text(x.text))
+            if x.language is .Some(l) { json_put(mut o, "language", json_text(l)) }
+            o.finish()
+        },
+        .BinaryValue(x) => {
+            let o = std.json.object()
+            json_put(mut o, "bytes", json_text(std.enc.base64_str(x.bytes, .UrlNoPad)))
+            if x.mime_type is .Some(m) {
+                if !is_mime(m) { fail expected("a media type, found `${m}`") }
+                json_put(mut o, "mimeType", json_text(m))
+            }
+            o.finish()
+        },
+        .UuidValue(u) => json_text(from_uuid(u).text()),
+        .DatetimeValue(d) => json_text(instant_text(d)?),
+        .DurationValue(d) => json_case("nanoseconds", json_text("${d.nanoseconds}")),
+        .QuantityValueNode(q) => {
+            let o = std.json.object()
+            json_put(mut o, "mantissa", json_text("${q.mantissa}"))
+            json_put(mut o, "scale", std.json.Value.from_i64(q.scale.to_i64()))
+            json_put(mut o, "unit", json_text(q.unit))
+            o.finish()
+        },
+        .SecretValue(_) => fail no_json("a secret"),
+        .QuotaTokenHandle(_) => fail no_json("a quota"),
+        .PermissionCardHandle(_) => fail no_json("a permission card"),
+        .StreamValue(_) => fail no_json("a stream"),
+        _ => fail wrong_value(),
+    }
+}
+
+// ---- JSON to values
+
+fn read_value(
+    g: golem.core.types.SchemaGraph,
+    ty: i32,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    if left == 0 { fail too_deep() }
+    let rest = left - 1
+
+    match type_at(g, ty)? {
+        .RecordType(fields) => read_record(g, fields, json, mut t, rest)?,
+        .VariantType(cases) => read_variant(g, cases, json, mut t, rest)?,
+        .UnionType(of) => read_union(g, of.branches, json, mut t, rest)?,
+        .TupleType(of) => read_tuple(g, of, json, mut t, rest)?,
+        .ListType(of) => read_list(g, of, .None, json, mut t, rest)?,
+        .FixedListType(of) => read_list(g, of.element, .Some(of.length), json, mut t, rest)?,
+        .MapType(of) => read_map(g, of.key, of.value, json, mut t, rest)?,
+        .OptionType(of) => read_option(g, of, json, mut t, rest)?,
+        .ResultType(of) => read_result(g, of.ok, of.err, json, mut t, rest)?,
+        .EnumType(names) => read_enum(names, json, mut t)?,
+        .FlagsType(names) => read_flags(names, json, mut t)?,
+        _ => put_simple(type_at(g, ty)?, json, mut t)?,
+    }
+}
+
+@inline(never)
+fn read_option(
+    g: golem.core.types.SchemaGraph,
+    of: i32,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    if json.is_null() { return put(mut t, .OptionValue(.None)) }
+    let at = read_value(g, of, json, mut t, left)?
+    put(mut t, .OptionValue(.Some(at)))
+}
+
+@inline(never)
+fn read_union(
+    g: golem.core.types.SchemaGraph,
+    branches: Vec<golem.core.types.UnionBranch>,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    let at = which_branch(branches, json)?
+    let body = read_value(g, branches[at].body, json, mut t, left)?
+    put_branch(mut t, branches[at].tag, body)
+}
+
+/// A list, with `length` for one of a fixed length.
+@inline(never)
+fn read_list(
+    g: golem.core.types.SchemaGraph,
+    of: i32,
+    length: Option<u32>,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    let .List { items } = json else { fail expected("a list") }
+    if length is .Some(n) && items.len() != n.to_u64() { fail expected("a list of ${n} items") }
+
+    let out: Vec<i32> = []
+    for i in 0..items.len() {
+        out.push(read_value(g, of, items[i], mut t, left) catch { e => fail within("[${i}]", e) })
+    }
+    put(mut t, if length.is_some() { .FixedListValue(move out) } else { .ListValue(move out) })
+}
+
+@inline(never)
+fn put_simple(
+    ty: golem.core.types.SchemaTypeBody,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+) -> i32 fails { BadValue } {
+    let v = read_simple(ty, json)?
+    put(mut t, move v)
+}
+
+@inline(never)
+fn read_record(
+    g: golem.core.types.SchemaGraph,
+    fields: Vec<golem.core.types.NamedFieldType>,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    let .Object { keys, .. } = json else { fail expected("an object") }
+    for i in 0..keys.len() {
+        let known = false
+        for f in fields { if f.name == keys[i] { known = true } }
+        if !known { fail BadValue { reason: "unknown field `${keys[i]}`" } }
+    }
+
+    let items: Vec<i32> = []
+    for f in fields {
+        match json.get_view(f.name) {
+            .Some(value) => items.push(read_value(g, f.body, value, mut t, left) catch { e => fail within(".${f.name}", e) }),
+            .None => {
+                if !can_be_left_out(g, f.body) { fail BadValue { reason: "missing field `${f.name}`" } }
+                items.push(put(mut t, .OptionValue(.None)))
+            },
+        }
+    }
+    put(mut t, .RecordValue(move items))
+}
+
+@inline(never)
+fn read_variant(
+    g: golem.core.types.SchemaGraph,
+    cases: Vec<golem.core.types.VariantCaseType>,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    let (name, payload) = read_case(json)?
+    for i in 0..cases.len() {
+        if cases[i].name != name { continue }
+        match cases[i].payload {
+            .Some(of) => {
+                let .Some(value) = payload else { fail BadValue { reason: "`${name}` needs a value" } }
+                let at = read_value(g, of, value, mut t, left) catch { e => fail within(".${name}", e) }
+                return put_case(mut t, i.to_u32(), at)
+            },
+            .None => {
+                if payload.is_some() { fail BadValue { reason: "`${name}` takes no value" } }
+                return put_unit_case(mut t, i.to_u32(), false)
+            },
+        }
+    }
+    fail BadValue { reason: "unknown case `${name}`" }
+}
+
+@inline(never)
+fn read_enum(
+    names: Vec<str>,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+) -> i32 fails { BadValue } {
+    let .Str { value } = json else { fail expected("one of ${std.text.join(names, ", ")}") }
+    for i in 0..names.len() { if names[i] == value { return put(mut t, .EnumValue(i.to_u32())) } }
+    fail expected("one of ${std.text.join(names, ", ")}")
+}
+
+@inline(never)
+fn read_flags(
+    names: Vec<str>,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+) -> i32 fails { BadValue } {
+    let .List { items } = json else { fail expected("a list of names") }
+    let set = [false for _ in 0..names.len()]
+    for i in 0..items.len() {
+        let .Str { value } = items[i] else { fail within("[${i}]", expected("a name")) }
+        let found = false
+        for j in 0..names.len() {
+            if names[j] != value { continue }
+            if set[j] { fail within("[${i}]", BadValue { reason: "`${value}` is there twice" }) }
+            set[j] = true
+            found = true
+        }
+        if !found { fail within("[${i}]", expected("one of ${std.text.join(names, ", ")}")) }
+    }
+    put(mut t, .FlagsValue(move set))
+}
+
+@inline(never)
+fn read_tuple(
+    g: golem.core.types.SchemaGraph,
+    of: Vec<i32>,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    let .List { items } = json else { fail expected("a list") }
+    if items.len() != of.len() { fail expected("${of.len()} items, found ${items.len()}") }
+
+    let out: Vec<i32> = []
+    for i in 0..of.len() {
+        out.push(read_value(g, of[i], items[i], mut t, left) catch { e => fail within("[${i}]", e) })
+    }
+    put(mut t, .TupleValue(move out))
+}
+
+@inline(never)
+fn read_map(
+    g: golem.core.types.SchemaGraph,
+    key_type: i32,
+    value_type: i32,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    let .List { items } = json else { fail expected("a list of pairs") }
+
+    let entries: Vec<golem.core.types.MapEntry> = []
+    for i in 0..items.len() {
+        let .List { items: pair } = items[i] else { fail within("[${i}]", expected("a pair")) }
+        if pair.len() != 2 { fail within("[${i}]", expected("a pair")) }
+        let key = read_value(g, key_type, pair[0], mut t, left) catch { e => fail within("[${i}][0]", e) }
+        let value = read_value(g, value_type, pair[1], mut t, left) catch { e => fail within("[${i}][1]", e) }
+        entries.push(golem.core.types.MapEntry { key, value })
+    }
+    put(mut t, .MapValue(move entries))
+}
+
+/// Reads `"Name"` or `{"Name": value}`.
+@inline(never)
+fn read_case(json: std.json.Value) -> (str, Option<std.json.Value>) fails { BadValue } {
+    match json {
+        .Str { value } => (value.clone(), .None),
+        .Object { keys, values } if keys.len() == 1 => (keys[0].clone(), .Some(values[0].clone())),
+        _ => fail expected("a name, or an object with a single name"),
+    }
+}
+
+@inline(never)
+fn read_result(
+    g: golem.core.types.SchemaGraph,
+    ok: Option<i32>,
+    err: Option<i32>,
+    json: std.json.Value,
+    mut t: golem.core.types.SchemaValueTree,
+    left: u32,
+) -> i32 fails { BadValue } {
+    let (side, value) = read_case(json)?
+    let .Some(value) = value else { fail expected("`{\"ok\": ..}` or `{\"err\": ..}`") }
+    if side != "ok" && side != "err" { fail expected("`ok` or `err`, found `${side}`") }
+
+    let of = if side == "ok" { ok } else { err }
+    let at: Option<i32> = match of {
+        .Some(of) => .Some(read_value(g, of, value, mut t, left) catch { e => fail within(".${side}", e) }),
+        .None => if value.is_null() { .None } else { fail within(".${side}", expected("null")) },
+    }
+    put(mut t, .ResultValue(if side == "ok" { .OkValue(at) } else { .ErrValue(at) }))
+}
+
+/// The case of a union that a value belongs to. When only a regular expression
+/// could tell, and it is the only one left, Golem gets to check it.
+@inline(never)
+fn which_branch(branches: Vec<golem.core.types.UnionBranch>, json: std.json.Value) -> u64 fails { BadValue } {
+    let text = json.as_str()
+    let found: Vec<u64> = []
+    let maybe: Vec<u64> = []
+
+    for i in 0..branches.len() {
+        let fits = match branches[i].discriminator {
+            .Prefix(x) => if text is .Some(s) { s.starts_with(x) } else { false },
+            .Suffix(x) => if text is .Some(s) { s.ends_with(x) } else { false },
+            .Contains(x) => if text is .Some(s) { s.contains(x) } else { false },
+            .Regex(_) => {
+                if text.is_some() { maybe.push(i) }
+                false
+            },
+            .FieldAbsent(name) => json.is_object() && json.get_view(name).is_none(),
+            .FieldEquals(want) => match json.get_view(want.field_name) {
+                .Some(value) => match want.literal {
+                    .Some(literal) => if value.as_str() is .Some(s) { s == literal } else { false },
+                    .None => true,
+                },
+                .None => false,
+            },
+        }
+        if fits { found.push(i) }
+    }
+
+    if found.len() == 1 { return found[0] }
+    if found.is_empty() && maybe.len() == 1 { return maybe[0] }
+    let names = std.text.join([b.tag.clone() for b in branches], ", ")
+    if found.is_empty() && !maybe.is_empty() {
+        fail BadValue { reason: "only regular expressions tell ${names} apart, and those cannot be checked here" }
+    }
+    fail BadValue { reason: "it is not clear which of ${names} this is" }
+}
+
+// ---- values without parts
+
+@inline(never)
+fn read_simple(
+    ty: golem.core.types.SchemaTypeBody,
+    json: std.json.Value,
+) -> golem.core.types.SchemaValueNode fails { BadValue } {
+    match ty {
+        .BoolType => if json is .Bool { value } { .BoolValue(value) } else { fail expected("true or false") },
+
+        .S8Type(r) => .S8Value(read_signed(json, -128, 127, r)?.to_i8()),
+        .S16Type(r) => .S16Value(read_signed(json, -32768, 32767, r)?.to_i16()),
+        .S32Type(r) => .S32Value(read_signed(json, -2147483648, 2147483647, r)?.to_i32()),
+        .S64Type(r) => {
+            let n = read_i64_text(json)?
+            check_number(.Signed(n), r)?
+            .S64Value(n)
+        },
+        .U8Type(r) => .U8Value(read_unsigned(json, 255, r)?.to_u8()),
+        .U16Type(r) => .U16Value(read_unsigned(json, 65535, r)?.to_u16()),
+        .U32Type(r) => .U32Value(read_unsigned(json, 4294967295, r)?.to_u32()),
+        .U64Type(r) => {
+            let n = read_u64_text(json)?
+            check_number(.Unsigned(n), r)?
+            .U64Value(n)
+        },
+        .F32Type(r) => {
+            let .Some(x) = json.as_f64() else { fail expected("a number") }
+            if !x.to_f32().is_finite() { fail expected("a number that fits into 32 bits") }
+            // Golem compares what is left after rounding.
+            check_number(.FloatBits(x.to_f32().to_f64().to_bits()), r)?
+            .F32Value(x.to_f32())
+        },
+        .F64Type(r) => {
+            let .Some(x) = json.as_f64() else { fail expected("a number") }
+            check_number(.FloatBits(x.to_bits()), r)?
+            .F64Value(x)
+        },
+
+        .CharType => {
+            let s = read_text(json, "a character")?
+            if std.text.char_count(s) != 1 { fail expected("a single character") }
+            .CharValue(std.text.decode_char(s, 0).c)
+        },
+        .StringType => .StringValue(read_text(json, "a string")?),
+        .TextType(r) => .TextValue(read_language_text(json, r)?),
+        .BinaryType(r) => .BinaryValue(read_binary(json, r)?),
+        .PathType(r) => .PathValue(read_path(json, r)?),
+        .UrlType(r) => .UrlValue(read_url(json, r)?),
+
+        .UuidType => {
+            let s = read_text(json, "a UUID")?
+            let id = std.Uuid.parse(plain_uuid(s)) catch { _ => fail expected("a UUID, found `${s}`") }
+            .UuidValue(to_uuid(id))
+        },
+        .DatetimeType => .DatetimeValue(read_instant(read_text(json, "a time")?)?),
+        .DurationType => {
+            only_fields(json, ["nanoseconds"])?
+            let n = read_i64_text(want_field(json, "nanoseconds")?) catch { e => fail within(".nanoseconds", e) }
+            .DurationValue(golem.core.types.DurationValuePayload { nanoseconds: n })
+        },
+        .QuantityType(r) => .QuantityValueNode(read_quantity(json, r)?),
+        .SecretType(_) => fail no_json("a secret"),
+        .QuotaTokenType(_) => fail no_json("a quota"),
+        .PermissionCardType(_) => fail no_json("a permission card"),
+        .StreamType(_) => fail no_json("a stream"),
+        .FutureType(_) => fail no_json("a future"),
+        _ => fail wrong_value(),
+    }
+}
+
+/// Golem also takes a UUID in braces, after `urn:uuid:`, or without its dashes.
+fn plain_uuid(s: str) -> str {
+    if s.starts_with("urn:uuid:") { return s[9..].clone() }
+    if s.len() == 38 && s.starts_with("{") && s.ends_with("}") { return s[1..37].clone() }
+    if s.len() != 32 { return s.clone() }
+    for i in 0..32u64 { if !std.text.is_ascii_alnum(std.text.byte(s, i)) { return s.clone() } }
+    "${s[0..8]}-${s[8..12]}-${s[12..16]}-${s[16..20]}-${s[20..]}"
+}
+
+fn read_text(json: std.json.Value, what: str) -> str fails { BadValue } {
+    if json is .Str { value } { value.clone() } else { fail expected(what) }
+}
+
+/// Refuses an object with other fields than these, or something else.
+fn only_fields(json: std.json.Value, names: [str]) fails { BadValue } {
+    let .Object { keys, .. } = json else { fail expected("an object") }
+    for i in 0..keys.len() {
+        let known = false
+        for name in names { if name == keys[i] { known = true } }
+        if !known { fail BadValue { reason: "unknown field `${keys[i]}`" } }
+    }
+}
+
+fn want_field(json: std.json.Value, name: str) -> view std.json.Value fails { BadValue } {
+    let .Some(value) = json.get_view(name) else { fail BadValue { reason: "missing field `${name}`" } }
+    value
+}
+
+/// A field that may be missing, but not `null`.
+fn text_field(json: std.json.Value, name: str) -> Option<str> fails { BadValue } {
+    let .Some(value) = json.get_view(name) else { return .None }
+    .Some(read_text(value, "a string") catch { e => fail within(".${name}", e) })
+}
+
+fn read_signed(
+    json: std.json.Value,
+    least: i64,
+    most: i64,
+    r: Option<golem.core.types.NumericRestrictions>,
+) -> i64 fails { BadValue } {
+    let .Some(n) = json.as_i64() else { fail expected("a whole number from ${least} to ${most}") }
+    if n < least || n > most { fail expected("a whole number from ${least} to ${most}, found ${n}") }
+    check_number(.Signed(n), r)?
+    n
+}
+
+fn read_unsigned(
+    json: std.json.Value,
+    most: u64,
+    r: Option<golem.core.types.NumericRestrictions>,
+) -> u64 fails { BadValue } {
+    let .Some(n) = json.as_u64() else { fail expected("a whole number from 0 to ${most}") }
+    if n > most { fail expected("a whole number from 0 to ${most}, found ${n}") }
+    check_number(.Unsigned(n), r)?
+    n
+}
+
+/// A number in a string, which has to be written like Golem writes it.
+fn read_i64_text(json: std.json.Value) -> i64 fails { BadValue } {
+    let bad = expected("a whole number in quotes, such as \"-5\"")
+    let .Str { value } = json else { fail bad }
+    let n = std.num.parse_i64(value) catch { _ => fail bad }
+    if "${n}" != value { fail bad }
+    n
+}
+
+fn read_u64_text(json: std.json.Value) -> u64 fails { BadValue } {
+    let bad = expected("a whole number in quotes, such as \"5\"")
+    let .Str { value } = json else { fail bad }
+    let n = std.num.parse_u64(value) catch { _ => fail bad }
+    if "${n}" != value { fail bad }
+    n
+}
+
+fn show_bound(b: golem.core.types.NumericBound) -> str {
+    match b { .Signed(x) => "${x}", .Unsigned(x) => "${x}", .FloatBits(x) => "${f64.from_bits(x)}" }
+}
+
+fn check_number(
+    n: golem.core.types.NumericBound,
+    r: Option<golem.core.types.NumericRestrictions>,
+) fails { BadValue } {
+    let .Some(r) = r else { return }
+    if r.min is .Some(least) && bound_less(n, least) { fail expected("at least ${show_bound(least)}") }
+    if r.max is .Some(most) && bound_less(most, n) { fail expected("at most ${show_bound(most)}") }
+}
+
+fn check_size(n: u64, least: Option<u32>, most: Option<u32>, what: str) fails { BadValue } {
+    if least is .Some(x) && n < x.to_u64() { fail expected("at least ${x} ${what}, found ${n}") }
+    if most is .Some(x) && n > x.to_u64() { fail expected("at most ${x} ${what}, found ${n}") }
+}
+
+fn check_listed(found: Option<str>, allowed: Option<Vec<str>>) fails { BadValue } {
+    if found is .Some(x) && allowed is .Some(names) && !names.contains(x) {
+        fail expected("one of ${std.text.join(names, ", ")}, found `${x}`")
+    }
+}
+
+fn read_language_text(
+    json: std.json.Value,
+    r: golem.core.types.TextRestrictions,
+) -> golem.core.types.TextValuePayload fails { BadValue } {
+    only_fields(json, ["text", "language"])?
+    let text = read_text(want_field(json, "text")?, "a string") catch { e => fail within(".text", e) }
+    let language = text_field(json, "language")?
+
+    check_size(std.text.char_count(text), r.min_length, r.max_length, "characters")?
+    check_listed(language, r.languages) catch { e => fail within(".language", e) }
+    golem.core.types.TextValuePayload { text, language }
+}
+
+fn read_binary(
+    json: std.json.Value,
+    r: golem.core.types.BinaryRestrictions,
+) -> golem.core.types.BinaryValuePayload fails { BadValue } {
+    only_fields(json, ["bytes", "mimeType"])?
+    let text = read_text(want_field(json, "bytes")?, "a string") catch { e => fail within(".bytes", e) }
+    let bytes = std.enc.base64_decode_vec(text, .UrlNoPad) catch { _ =>
+        fail within(".bytes", expected("base64 with `-` and `_`, and without `=`"))
+    }
+    let mime_type = text_field(json, "mimeType")?
+    if mime_type is .Some(m) && !is_mime(m) { fail within(".mimeType", expected("a media type such as `image/png`")) }
+
+    check_size(bytes.len(), r.min_bytes, r.max_bytes, "bytes")?
+    check_listed(mime_type, r.mime_types) catch { e => fail within(".mimeType", e) }
+    golem.core.types.BinaryValuePayload { bytes, mime_type }
+}
+
+/// Whether `m` is written like `image/png`.
+fn is_mime(m: str) -> bool {
+    let parts = m.split("/")
+    if parts.len() != 2 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            let c = std.text.byte(part, i)
+            let sign = c == '!' || c == '#' || c == '$' || c == '&' || c == '^'
+                || c == '_' || c == '.' || c == '+' || c == '-'
+            if !std.text.is_ascii_alnum(c) && !sign { return false }
+        }
+    }
+    true
+}
+
+fn read_path(json: std.json.Value, r: golem.core.types.PathSpec) -> str fails { BadValue } {
+    let path = read_text(json, "a path")?
+    if path.is_empty() { fail expected("a path, found nothing") }
+
+    // Like Golem, this looks only at names that have an extension.
+    let parts = path.split("/")
+    let pieces = parts[parts.len() - 1].split(".")
+    let last = pieces[pieces.len() - 1].clone()
+    if pieces.len() > 1 && !last.is_empty() { check_listed(.Some(last), r.allowed_extensions)? }
+    path
+}
+
+fn read_url(json: std.json.Value, r: golem.core.types.UrlRestrictions) -> str fails { BadValue } {
+    let text = read_text(json, "a URL")?
+    let url = std.url.parse(text) catch { _ => fail expected("a URL, found `${text}`") }
+    check_name(url.scheme, r.allowed_schemes)?
+    check_name(url.host, r.allowed_hosts)?
+    text
+}
+
+/// Like `check_listed`, for names where upper and lower case are the same.
+fn check_name(found: str, allowed: Option<Vec<str>>) fails { BadValue } {
+    let .Some(names) = allowed else { return }
+    for name in names { if std.text.eq_ignore_ascii_case(name, found) { return } }
+    fail expected("one of ${std.text.join(names, ", ")}, found `${found}`")
+}
+
+fn read_quantity(
+    json: std.json.Value,
+    r: golem.core.types.QuantitySpec,
+) -> golem.core.types.QuantityValue fails { BadValue } {
+    only_fields(json, ["mantissa", "scale", "unit"])?
+    let mantissa = read_i64_text(want_field(json, "mantissa")?) catch { e => fail within(".mantissa", e) }
+    let scale = read_signed(want_field(json, "scale")?, -2147483648, 2147483647, .None) catch { e =>
+        fail within(".scale", e)
+    }
+    let unit = read_text(want_field(json, "unit")?, "a unit") catch { e => fail within(".unit", e) }
+    let q = golem.core.types.QuantityValue { mantissa, scale: scale.to_i32(), unit }
+
+    let units = if r.allowed_suffixes.is_empty() { [r.base_unit.clone()].to_vec() } else { r.allowed_suffixes.clone() }
+    check_listed(.Some(q.unit.clone()), .Some(units)) catch { e => fail within(".unit", e) }
+    if r.min is .Some(least) && !at_most(least, q) { fail expected("at least ${show_quantity(least)}") }
+    if r.max is .Some(most) && !at_most(q, most) { fail expected("at most ${show_quantity(most)}") }
+    q
+}
+
+fn show_quantity(q: golem.core.types.QuantityValue) -> str {
+    // Another component can send any scale, and as digits this could be very long.
+    if q.scale > 18 || q.scale < -18 { return "${q.mantissa} / 10^${q.scale} ${q.unit}" }
+    Quantity { mantissa: q.mantissa, scale: q.scale, unit: q.unit.clone() }.text()
+}
+
+// ---- points in time
+//
+// Golem allows the years 0 to 9999, and Blood's `Timestamp` holds fewer than 600
+// years. The calendar repeats every 400 years, so a time is moved by a multiple
+// of them into the years 1800 to 2199, and its year is moved back in the text.
+
+const CYCLE_YEARS: i64 = 400
+const CYCLE_SECONDS: i64 = 12622780800
+
+/// The start of 1800.
+const WINDOW: i64 = -5364662400
+
+fn four_digits(n: i64) -> str {
+    let out = "${n}"
+    while out.len() < 4 { out = "0${out}" }
+    out
+}
+
+/// `n / by`, rounded down.
+fn floor_div(n: i64, by: i64) -> i64 { if n % by < 0 { n / by - 1 } else { n / by } }
+
+fn instant_text(d: golem.core.types.Datetime) -> str fails { BadValue } {
+    let bad = BadValue { reason: "JSON has only times in the years 0 to 9999" }
+    // The rough check keeps the arithmetic below from overflowing.
+    if d.seconds < -100000000000 || d.seconds > 300000000000 || d.nanoseconds > 999999999 { fail bad }
+
+    let cycles = floor_div(d.seconds - WINDOW, CYCLE_SECONDS)
+    let text = std.time.format_rfc3339(timestamp(d.seconds - cycles * CYCLE_SECONDS, d.nanoseconds))
+    let year = (std.num.parse_i64(text[0..4]) catch { _ => fail bad }) + cycles * CYCLE_YEARS
+    if year < 0 || year > 9999 { fail bad }
+    "${four_digits(year)}${text[4..]}"
+}
+
+fn read_instant(text: str) -> golem.core.types.Datetime fails { BadValue } {
+    let bad = expected("a time such as `2026-11-06T22:05:00Z`, found `${text}`")
+    if text.len() < 12 { fail bad }
+    for i in 0..4u64 {
+        let c = std.text.byte(text, i)
+        if c < '0' || c > '9' { fail bad }
+    }
+    let year = std.num.parse_i64(text[0..4]) catch { _ => fail bad }
+
+    // Golem also takes a space between the date and the time.
+    let rest: str = text[4..].clone()
+    if std.text.byte(text, 10) == ' ' { rest = "${text[4..10]}T${text[11..]}" }
+
+    let cycles = floor_div(year - 1800, CYCLE_YEARS)
+    let near = std.time.parse_rfc3339("${four_digits(year - cycles * CYCLE_YEARS)}${rest}") catch { _ => fail bad }
+    let d = to_datetime(near)
+    golem.core.types.Datetime { seconds: d.seconds + cycles * CYCLE_SECONDS, nanoseconds: d.nanoseconds }
+}

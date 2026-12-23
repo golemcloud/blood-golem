@@ -1,0 +1,56 @@
+/// Answers of a database, with every value as exact as Golem gives it.
+namespace golem.sql;
+
+/// A column of an answer.
+@derive(Eq, Show)
+pub struct Column {
+    pub name: str,
+    /// The name of its type in the database. Ignite does not tell it.
+    pub kind: str = "",
+}
+
+/// `V` is `PgValue`, `MysqlValue` or `IgniteValue`.
+pub struct Table<V> {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<V>>,
+}
+
+/// A value that also has a form in Blood's `sql` package.
+pub trait Value {
+    fn to_sql(v: Self) -> sql.Val fails { Problem }
+}
+
+/// The rows as a type with `@derive(sql.Row)`.
+pub fn Table.read<V: Value, T: sql.Row>(t: Table<V>) -> Vec<T> fails { Problem } {
+    let places = places_of<T>(t.columns)?
+    let out: Vec<T> = []
+    for row in t.rows { out.push(read_row<V, T>(row, places)?) }
+    out
+}
+
+/// The answer as `sql.Db` gives it.
+fn Table.to_rows<V: Value>(t: Table<V>) -> sql.Rows fails { Problem } {
+    let items: Vec<sql.Record> = []
+    for row in t.rows { items.push(record<V>(row)?) }
+    sql.Rows { columns: [c.name.clone() for c in t.columns], items }
+}
+
+fn record<V: Value>(row: Vec<V>) -> sql.Record fails { Problem } {
+    let vals: Vec<sql.Val> = []
+    for v in row { vals.push(V.to_sql(v)?) }
+    sql.Record { vals }
+}
+
+/// Where the fields of `T` are among the columns.
+fn places_of<T: sql.Row>(columns: Vec<Column>) -> Vec<u32> fails { Problem } {
+    let names = [c.name.clone() for c in columns]
+    sql.resolve_columns(T.columns(), names) catch {
+        _ => fail Problem.BadAnswer("the columns ${std.text.join(names, ", ")} do not have all of ${std.text.join(T.columns(), ", ")}")
+    }
+}
+
+fn read_row<V: Value, T: sql.Row>(row: Vec<V>, places: Vec<u32>) -> T fails { Problem } {
+    T.from_indexed(record<V>(row)?, places) catch {
+        _ => fail Problem.BadAnswer("a value of the row does not fit its field")
+    }
+}

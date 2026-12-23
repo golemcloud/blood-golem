@@ -1,0 +1,52 @@
+/// `golem:api/oplog-processor`: how Golem hands the logs of other agents to a plugin.
+/// Only components that are built as a `log-processor` have it.
+namespace user.golem.api.oplog_processor;
+
+fn failed(message: str) -> exports.golem.api.oplog_processor.Failed {
+    exports.golem.api.oplog_processor.Failed { message: message.clone() }
+}
+
+/// The handle to the state of the processor, which starts with the first entries.
+fn running(mut cx: golem.Cx<user.State>) -> u64
+    needs { golem.Api, golem.Component }
+    fails { golem.Cancelled, exports.golem.api.oplog_processor.Failed }
+{
+    let found = cx.with_state { mut s => s.running.clone() }
+    if found is .Some(r) { return r.state }
+
+    let (reply, _) = golem.answer(golem.Call.new(.Start, "", golem.new_tree(), .Anonymous, 0, []))?
+    if reply is .Started(state) {
+        golem.Reply.close(move reply)
+        cx.with_state { mut s => s.running = .Some(golem.Running { agent: "", state, principal: .Anonymous }) }
+        return state
+    }
+    let why = if reply is .NotProcessed(why) { why.clone() } else { "this component has no golem.LogProcessor" }
+    golem.Reply.close(move reply)
+    fail failed(why)
+}
+
+pub fn process(
+    mut cx: golem.Cx<user.State>,
+    account_info: exports.golem.api.oplog_processor.AccountInfo,
+    config: Vec<(str, str)>,
+    component_id: golem.core.types.ComponentId,
+    agent_id: golem.core.types.AgentId,
+    metadata: golem.api.host.AgentMetadata,
+    first_entry_index: u64,
+    move entries: Vec<golem.api.oplog.OplogEntry>,
+)
+    needs { golem.Api, golem.Component }
+    fails { golem.Cancelled, exports.golem.api.oplog_processor.Failed }
+{
+    // `component_id` and `agent_id` are in the metadata as well.
+    let batch = golem.LogBatch.new(account_info.account_id, config, metadata, first_entry_index, move entries)
+    let state = running(mut cx) catch {
+        golem.Cancelled {} => { golem.LogBatch.close(move batch); fail golem.Cancelled {} },
+        e => { golem.LogBatch.close(move batch); fail e },
+    }
+
+    let (reply, _) = golem.answer(golem.Call.of_log(state, move batch))?
+    let why: Option<str> = if reply is .NotProcessed(why) { .Some(why.clone()) } else { .None }
+    golem.Reply.close(move reply)
+    if why is .Some(w) { fail failed(w) }
+}

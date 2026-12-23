@@ -1,0 +1,392 @@
+/// Values that arrive one after the other. A stream can be a parameter or the
+/// result of a method, or a part of one, even an item of another stream.
+///
+/// A method that reads a stream:
+///
+/// ```
+/// fn sum(mut cx: golem.Cx<Total>, move numbers: golem.Stream<u32>) -> u64 fails { golem.Cancelled, Broken } {
+///     let input = golem.Stream.open(move numbers, mut cx.io)?
+///     defer golem.Reader.close(move input)
+///
+///     let sum = 0u64
+///     while input.next(mut cx.io)? is .Some(n) { sum = sum + n.to_u64() }
+///     sum
+/// }
+/// ```
+///
+/// `golem.Answer` shows a method that returns one.
+///
+/// Golem records what a stream carried, so it survives a crash like any other
+/// value. Streams cannot go to `new`, nor to a call that nobody waits for, and a
+/// durable step (`golem.durable`) cannot read or write one.
+///
+/// A `Reader` works only during the invocation that got the stream. Do not keep
+/// it in the agent's state.
+///
+/// A stream can be passed on until somebody starts to read it. After that, only
+/// `Reader.forward` can move the rest.
+namespace golem;
+
+// ---------------------------------------------------------------------------
+// The two ends
+// ---------------------------------------------------------------------------
+
+/// A stream that nobody has started to read. It can be passed on as it is, and
+/// its items then never go through this agent.
+pub linear struct Stream<T> { priv raw: golem.core.types.SchemaValueStream }
+
+/// For code that works with Golem's own streams. The items have to be `T`s.
+pub fn Stream.from_raw<T: ?Discard>(move raw: golem.core.types.SchemaValueStream) -> Stream<T> { Stream<T> { raw } }
+
+/// The end of a stream that receives the items.
+pub linear struct Reader<T> { priv items: golem.core.types.SchemaValueTreeStream }
+
+/// The end of a stream that sends the items. `finish` ends the stream, and
+/// `abort` says that the rest is missing.
+pub linear struct StreamWriter<T> {
+    priv items: golem.core.types.SchemaValueTreeStreamWriter,
+    /// An item was started, and nobody has asked yet whether it was sent.
+    priv open: bool,
+}
+
+/// A new stream and its writer.
+///
+/// Pass the stream on before you write. Golem takes a few dozen items without a
+/// reader, and then `write` waits for one.
+pub fn stream<T: ?Discard>(mut io: Io) -> (StreamWriter<T>, Stream<T>) needs { golem.Api } fails { Cancelled } {
+    let (writer, reader) = golem.core.types.SchemaValueTreeStream.pair()
+    errdefer golem.core.types.SchemaValueTreeStreamWriter.close(move writer)
+
+    let raw = golem.core.types.SchemaValueStream.wrap(mut io, move reader)?
+    (StreamWriter<T> { items: move writer, open: false }, Stream<T> { raw })
+}
+
+/// A stream of items that are there already. They are sent in the background,
+/// and the invocation stays open until the reader has them or is gone.
+pub fn Stream.of<T: Schema + ?Discard>(
+    mut io: Io,
+    move items: Vec<T>,
+) -> Stream<T> needs { golem.Api } fails { Cancelled } {
+    no_streams_in_steps()
+    let reader = golem.core.types.SchemaValueTreeStream.of(pack_items(move items))
+    Stream<T> { raw: golem.core.types.SchemaValueStream.wrap(mut io, move reader)? }
+}
+
+fn pack_items<T: Schema + ?Discard>(move items: Vec<T>) -> Vec<golem.core.types.SchemaValueTree> {
+    let out = Vec.new_linear<golem.core.types.SchemaValueTree>()
+    for i in 0..items.len() { out.push_linear(to_tree(items[i])) }
+    // The trees own the handles now.
+    Schema.forget(move items)
+    out
+}
+
+/// Tells the writer that nobody wants the items.
+pub fn Stream.close<T: ?Discard>(move s: Stream<T>) needs { golem.Api } {
+    let Stream { raw } = move s
+    golem.core.types.SchemaValueStream.close(move raw)
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+/// Starts to read.
+pub fn Stream.open<T: ?Discard>(move s: Stream<T>, mut io: Io) -> Reader<T> needs { golem.Api } fails { Cancelled } {
+    let Stream { raw } = move s
+    let items = golem.core.types.SchemaValueStream.unwrap(mut io, move raw)?
+    Reader<T> { items }
+}
+
+/// The next item, or `.None` at the end. An item that is no `T` fails with
+/// `BadValue`, and the ones after it can still be read.
+///
+/// Golem does not tell why a stream ended. A client that lost its connection ends
+/// it like one that is done. If an incomplete stream has to be noticed, let its
+/// last item say that it is the last.
+pub fn Reader.next<T: Schema + ?Discard>(
+    mut r: Reader<T>,
+    mut io: Io,
+) -> Option<T> needs { golem.Api } fails { Cancelled, BadValue } {
+    no_streams_in_steps()
+    match move r.items.next(mut io)? {
+        .Some(tree) => .Some(unpack<T>(move tree)?),
+        .None => .None,
+    }
+}
+
+/// All items up to the end. Only for a stream that is known to be short.
+pub fn Reader.collect<T: Schema + ?Discard>(
+    mut r: Reader<T>,
+    mut io: Io,
+) -> Vec<T> needs { golem.Api } fails { Cancelled, BadValue } {
+    unpack_items<T>(r.collect_trees(mut io)?)?
+}
+
+fn Reader.collect_trees<T: ?Discard>(
+    mut r: Reader<T>,
+    mut io: Io,
+) -> Vec<golem.core.types.SchemaValueTree> needs { golem.Api } fails { Cancelled } {
+    no_streams_in_steps()
+    let trees = Vec.new_linear<golem.core.types.SchemaValueTree>()
+    errdefer close_trees(move trees)
+
+    loop {
+        match move r.items.next(mut io)? {
+            .Some(tree) => trees.push_linear(move tree),
+            .None => break,
+        }
+    }
+    trees
+}
+
+/// Reads all trees or none, so that a bad one does not leave handles behind.
+fn unpack_items<T: Schema + ?Discard>(
+    move trees: Vec<golem.core.types.SchemaValueTree>,
+) -> Vec<T> needs { golem.Api } fails { BadValue } {
+    errdefer close_trees(move trees)
+
+    let out = Vec.new_linear<T>()
+    errdefer Schema.forget(move out)
+    for i in 0..trees.len() { out.push_linear(from_tree<T>(trees[i])?) }
+
+    Vec.drain_with(move trees) { move t => forget_tree(move t) }
+    out
+}
+
+fn close_trees(move trees: Vec<golem.core.types.SchemaValueTree>) needs { golem.Api } {
+    Vec.drain_with(move trees) { move t => golem.core.types.SchemaValueTree.close(move t) }
+}
+
+/// For `Io.any`: ready when `next` can answer at once.
+pub fn Reader.op<T: ?Discard>(r: Reader<T>) -> view golem.Op needs { golem.Api } {
+    no_streams_in_steps()
+    r.items.op()
+}
+
+/// Sends the rest of the items to `to`, without looking at them. `false` means
+/// that the reader of `to` is gone.
+///
+/// The method has to stay until this is done, so a method that returns the rest
+/// of its input uses a `golem.Answer`.
+pub fn Reader.forward<T: ?Discard>(
+    mut r: Reader<T>,
+    mut io: Io,
+    mut to: StreamWriter<T>,
+) -> bool needs { golem.Api } fails { Cancelled } {
+    no_streams_in_steps()
+    loop {
+        match move r.items.next(mut io)? {
+            .Some(tree) => {
+                to.send_tree(move tree)
+                if !to.sent(mut io)? { return false }
+            },
+            .None => return true,
+        }
+    }
+}
+
+/// Ends reading. A writer that is not done learns that nobody wants the rest.
+pub fn Reader.close<T: ?Discard>(move r: Reader<T>) needs { golem.Api } {
+    // `op` lets Golem fetch an item that nobody takes now. Golem records its
+    // arrival all the same, and a recovering agent that gave up before that point
+    // of the log could not go on. So give a waiting item the time to arrive.
+    if r.items.is_reading() {
+        let _ = try golem.blocking { mut io => recorded(mut io, "golem.stream.close", 0, [r.items.op()])? }
+    }
+    let Reader { items } = move r
+    golem.core.types.SchemaValueTreeStream.close(move items)
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// Sends an item, and waits until it is accepted. `false` means that the reader
+/// is gone, so there is no need for more.
+pub fn StreamWriter.write<T: Schema + ?Discard>(
+    mut w: StreamWriter<T>,
+    mut io: Io,
+    move item: T,
+) -> bool needs { golem.Api } fails { Cancelled } {
+    w.start(move item)
+    w.sent(mut io)?
+}
+
+/// Sends all items, in this order. This is faster than one `write` for each,
+/// because Golem's log gets a single note about all of them.
+pub fn StreamWriter.write_all<T: Schema + ?Discard>(
+    mut w: StreamWriter<T>,
+    mut io: Io,
+    move items: Vec<T>,
+) -> bool needs { golem.Api } fails { Cancelled } {
+    if items.is_empty() { return true }
+    w.begin(pack_items(move items))
+    w.sent(mut io)?
+}
+
+/// Starts to send an item while something else goes on. Wait for `op` with
+/// `golem.first_of`, and ask `sent` before you start the next one or finish:
+///
+/// ```
+/// out.start(move item)
+/// if golem.first_of(mut cx.io, [out.op(), input.op()])? == 0 { let wanted = out.sent(mut cx.io)? }
+/// ```
+pub fn StreamWriter.start<T: Schema + ?Discard>(mut w: StreamWriter<T>, move item: T) needs { golem.Api } {
+    w.send_tree(pack(move item))
+}
+
+fn StreamWriter.send_tree<T: ?Discard>(
+    mut w: StreamWriter<T>,
+    move tree: golem.core.types.SchemaValueTree,
+) needs { golem.Api } {
+    let one = Vec.new_linear<golem.core.types.SchemaValueTree>()
+    one.push_linear(move tree)
+    w.begin(move one)
+}
+
+fn StreamWriter.begin<T: ?Discard>(
+    mut w: StreamWriter<T>,
+    move trees: Vec<golem.core.types.SchemaValueTree>,
+) needs { golem.Api } {
+    no_streams_in_steps()
+    w.must_be_sent()
+    w.open = true
+    w.items.start(move trees)
+    // This is what makes Golem look at the items.
+    let _ = w.items.op()
+}
+
+/// Going on now could drop an item without a word.
+fn StreamWriter.must_be_sent<T: ?Discard>(w: StreamWriter<T>) needs { golem.Api } {
+    if w.open { stop_agent("ask `sent` about an item of a stream before the next one starts, or the stream ends") }
+}
+
+pub fn StreamWriter.op<T: ?Discard>(w: StreamWriter<T>) -> view golem.Op needs { golem.Api } { w.items.op() }
+
+/// Waits until what `start` sends is accepted. `false` means that the reader is
+/// gone.
+pub fn StreamWriter.sent<T: ?Discard>(
+    mut w: StreamWriter<T>,
+    mut io: Io,
+) -> bool needs { golem.Api } fails { Cancelled } {
+    no_streams_in_steps()
+    let accepted = {
+        defer w.items.stop()
+        while w.items.left() > 0 && !w.items.ended() { io.wait(w.items.op())? }
+        if w.items.left() == 0 { 1u64 } else { 0u64 }
+    }
+
+    // Golem does not record this. A recovering agent would learn at another item
+    // that its reader has left, and go another way than before.
+    w.open = false
+    recorded(mut io, "golem.stream.sent", accepted, [])? == 1
+}
+
+/// Waits until one of `ops` is ready, and returns its number. Use this instead of
+/// `Io.any` when a `StreamWriter.op` is among them: Golem does not record when a
+/// stream takes an item, so this writes down which one it was.
+pub fn first_of(mut io: Io, ops: [view Op]) -> u64 needs { golem.Api } fails { Cancelled } {
+    let ready = io.any(ops)?
+    let before = recorded(mut io, "golem.first_of", ready, ops)?
+    if before != ready { io.wait(ops[before])? }
+    before
+}
+
+/// Ends the stream. The reader gets to know that this was everything.
+pub fn StreamWriter.finish<T: ?Discard>(move w: StreamWriter<T>) needs { golem.Api } {
+    w.must_be_sent()
+    StreamWriter.end<T>(move w)
+}
+
+fn StreamWriter.end<T: ?Discard>(move w: StreamWriter<T>) needs { golem.Api } {
+    let StreamWriter { items, .. } = move w
+    golem.core.types.SchemaValueTreeStreamWriter.close(move items)
+}
+
+/// For `errdefer`: the rest of the stream will never come.
+///
+/// A stream has no way to say so, and simply ending it would look as if it were
+/// complete. So this stops the agent, unless the invocation was cancelled. If
+/// your readers should be able to go on, send failures as items instead, in a
+/// `Stream<Result<T, E>>`.
+pub fn StreamWriter.abort<T: ?Discard>(move w: StreamWriter<T>) needs { golem.Api } {
+    if golem.Rt.is_cancelled() == 0 {
+        stop_agent("a stream was given up before its end. Send failures as items, in a `Stream<Result<T, E>>`")
+    }
+    StreamWriter.end<T>(move w)
+}
+
+// ---------------------------------------------------------------------------
+// Streams as values
+// ---------------------------------------------------------------------------
+
+impl<T: Schema + ?Discard> Schema for Stream<T> {
+    fn type_id() -> str { "stream<${Schema.type_id<T>()}>" }
+
+    fn describe(mut g: TypeGraph) -> i32 {
+        let item = Schema.describe<T>(mut g)
+        g.add(.StreamType(.Some(item)))
+    }
+
+    fn encode(v: Stream<T>, mut t: golem.core.types.SchemaValueTree) -> i32 {
+        put(mut t, .StreamValue(golem.core.types.SchemaValueStream.from_raw(v.raw.raw())))
+    }
+
+    fn decode(t: golem.core.types.SchemaValueTree, at: i32) -> Stream<T> fails { BadValue } {
+        match node(t, at)? {
+            .StreamValue(h) => Stream<T> { raw: golem.core.types.SchemaValueStream.from_raw(h.raw()) },
+            _ => fail expected("a stream"),
+        }
+    }
+
+    fn forget(move v: Stream<T>) {
+        let Stream { raw } = move v
+        let _ = golem.core.types.SchemaValueStream.into_raw(move raw)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Answering before the method ends
+// ---------------------------------------------------------------------------
+
+/// Lets a method answer and go on. To its callers, it is a method that returns
+/// a `T`. That is how a method produces a stream:
+///
+/// ```
+/// fn count(mut cx: golem.Cx<S>, to: u32, mut answer: golem.Answer<golem.Stream<u32>>) fails { golem.Cancelled } {
+///     let out = answer.open(mut cx.io)?
+///     errdefer golem.StreamWriter.abort(move out)
+///
+///     for n in 1..=to { if !out.write(mut cx.io, n)? { break } }
+///     golem.StreamWriter.finish(move out)
+/// }
+/// ```
+///
+/// The method has to answer exactly once. Until then it can still fail in the
+/// ways that it declares. A failure after that reaches nobody, so it stops the
+/// agent, and so does a method that ends without an answer.
+///
+/// Golem gives the method 30 seconds after the answer, or after the last of its
+/// streams has ended. Then it interrupts it and starts it again. For longer work,
+/// call another method with `trigger`.
+pub struct Answer<T> { priv can_fail: bool, priv sent: bool }
+
+pub fn Answer.new<T: ?Discard>(can_fail: bool) -> Answer<T> { Answer<T> { can_fail, sent: false } }
+
+pub fn Answer.send<T: Schema + ?Discard>(mut a: Answer<T>, move value: T) needs { golem.Api } {
+    if a.sent { stop_agent("a method answered twice") }
+    a.sent = true
+
+    let tree = if a.can_fail { success_tree(move value) } else { pack(move value) }
+    golem.entry.return_golem_agent_guest_invoke(.Ok(.Some(move tree)))
+}
+
+/// Answers with a new stream, and returns its writer.
+pub fn Answer.open<T: Schema + ?Discard>(
+    mut a: Answer<Stream<T>>,
+    mut io: Io,
+) -> StreamWriter<T> needs { golem.Api } fails { Cancelled } {
+    let (writer, items) = golem.stream<T>(mut io)?
+    a.send(move items)
+    writer
+}

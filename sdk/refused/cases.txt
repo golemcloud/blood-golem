@@ -1,0 +1,949 @@
+# Code that has to be refused while it compiles. `check.sh` tries each case:
+# a line `== words of the message`, and then the code.
+
+== weight: a quantity needs a unit
+@derive(golem.Agent)
+pub service W {
+    fn new(name: str) -> str
+    fn weigh(state: str, weight: golem.Quantity) -> str
+}
+
+== weigh: a `golem.Quantity` cannot name its unit here
+@derive(golem.Agent)
+pub service W {
+    fn new(name: str) -> str
+    fn weigh(state: str) -> Option<golem.Quantity>
+}
+
+== a: a `golem.Quantity` cannot name its unit here
+@derive(golem.Schema)
+pub struct W { @golem.Schema(length: 2) pub a: Vec<golem.Quantity> }
+
+== x: a `golem.Quantity` cannot name its unit here
+@derive(golem.Config)
+pub struct A { pub x: golem.Quantity }
+
+== `@golem.param.unit` names `wieght`
+@derive(golem.Agent)
+pub service W {
+    fn new(name: str) -> str
+    @golem.param.unit(wieght: "kg")
+    fn weigh(state: str, weight: u32) -> str
+}
+
+== weight: `regex` does not fit here
+@derive(golem.Agent)
+pub service W {
+    fn new(name: str) -> str
+    @golem.param.regex(weight: "x")
+    fn weigh(state: str, weight: u32) -> str
+}
+
+== two of its `golem.Settings` have a setting `y`
+@derive(golem.Config)
+pub struct A { pub x: str, pub y: u32 }
+@derive(golem.Config)
+pub struct B { pub y: u32 }
+@derive(golem.Agent)
+pub service W {
+    fn new(a: golem.Settings<A>, b: golem.Settings<B>) -> str
+    fn weigh(state: str) -> str
+}
+
+== borrowed
+fn give_away(q: str) needs { golem.Api } fails { golem.QuotaExceeded } {
+    let quota = golem.Quota.new(q, 1)
+    let part = quota.reserve(1)?
+    golem.Quota.close(move quota)
+    golem.Reservation.commit(move part, 1)
+}
+
+== an option of an option
+@derive(golem.Schema)
+pub struct A { pub x: Vec<Option<Option<u8>>> }
+
+== the keys of a map
+@derive(golem.Schema)
+pub struct A { pub x: Map<(u8, u8), u8> }
+
+== the name `x` is taken already
+@derive(golem.Schema)
+pub struct A { pub x: u8, @golem.Schema(name: "x") pub y: u8 }
+
+== `min_length` is above `max_length`
+@derive(golem.Schema)
+pub struct A { @golem.Schema(min_length: 5, max_length: 4) pub x: str }
+
+== `min` is above `max`
+@derive(golem.Schema)
+pub struct A { @golem.Schema(unit: "kg", min: "1.5 kg", max: "1 kg") pub x: golem.Quantity }
+
+== borrowed
+fn close_first() needs { golem.Api } {
+    let promise = golem.Promise.new()
+    let wait = promise.start()
+    golem.Promise.close(move promise)
+    golem.PromiseWait.close(move wait)
+}
+
+== borrowed
+fn hang_up_first(url: str) needs { golem.Api } fails { golem.SocketError } {
+    let socket = golem.Socket.connect(url)?
+    let wait = socket.start_receive()
+    golem.Socket.close(move socket)
+    golem.SocketWait.close(move wait)
+}
+
+// --- HTTP
+
+== `/a/{x}/{x}` names `x` twice
+@derive(golem.Agent)
+@golem.Agent(mount: "/a/{x}/{x}")
+pub service W { fn new(x: str) -> str }
+
+== `at` comes from the path
+@derive(golem.Agent)
+@golem.Agent(mount: "/a/{at}")
+pub service W { fn new(at: std.Uuid) -> str }
+
+== `code` has a limited length
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/{code}")
+    @golem.param.max_length(code: 3)
+    fn find(s: str, code: str) -> str
+}
+
+== {*rest} is the rest of a path
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/{*rest}")
+    fn find(s: str, rest: u32) -> str
+}
+
+== `q` comes from a query or header
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/?q={q}")
+    fn find(s: str, q: Vec<Vec<str>>) -> str
+}
+
+== `q` comes from two places
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/{q}", headers: "X-Q=q")
+    fn find(s: str, q: str) -> str
+}
+
+== a get request has no body for it
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/x")
+    fn find(s: str, q: str) -> str
+}
+
+== `page` is a whole body
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.post(path: "/")
+    fn find(s: str, page: golem.Text, title: str) -> str
+}
+
+== cannot take `who` in `new`
+@derive(golem.Agent)
+@golem.Agent(mount: "/a", files: "/x=/y")
+pub service W { fn new(who: golem.agent.common.Principal) -> str }
+
+== Golem sets `ETag` itself
+@derive(golem.Agent)
+@golem.Agent(mount: "/a", files: "/x=/y", file_headers: "ETag: 1")
+pub service W { fn new() -> str }
+
+== `x` has to start with /
+@derive(golem.Agent)
+@golem.Agent(mount: "/a", files: "x=/y")
+pub service W { fn new() -> str }
+
+== `/hook/{x}` cannot have parameters
+@derive(golem.Agent)
+@golem.Agent(mount: "/a", webhook: "/hook/{x}")
+pub service W { fn new() -> str }
+
+== ?copy is the `phantom_id` already
+@derive(golem.Agent)
+@golem.Agent(mount: "/a", phantom_id: "?copy")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/?copy={c}")
+    fn find(s: str, c: str) -> str
+}
+
+// --- Methods
+
+== a method that can wait can be cancelled
+@derive(golem.Agent)
+pub service W {
+    fn new() -> str
+    fn find(mut cx: golem.Cx<str>) -> str
+}
+
+// --- From the second review
+
+== {copy} is the `phantom_id` already
+@derive(golem.Agent)
+@golem.Agent(mount: "/a/{copy}", phantom_id: "{copy}")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/{*copy}")
+    fn find(s: str, copy: str) -> str
+}
+
+== `new` has a parameter `copy` already
+@derive(golem.Agent)
+@golem.Agent(mount: "/a/{copy}", phantom_id: "{copy}")
+pub service W { fn new(copy: golem.agent.common.Principal) -> str }
+
+== has more than one ?
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.post(path: "/x?x={x}?y={y}")
+    fn find(s: str, x: str, y: str) -> str
+}
+
+== write query parameters as `key={param}`
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/z?q=xidx")
+    fn find(s: str, id: str) -> str
+}
+
+== another endpoint takes the same requests as `/{y}`
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/{x}")
+    fn one(s: str, x: str) -> str
+    @golem.get(path: "/{y}")
+    fn two(s: str, y: str) -> str
+}
+
+== `bad name` is no name of a header
+@derive(golem.Agent)
+@golem.Agent(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/", headers: "bad name=x")
+    fn one(s: str, x: str) -> str
+}
+
+// --- Streams
+
+== write `mut out: golem.Answer<..>`
+@derive(golem.Agent)
+pub service W {
+    fn new() -> str
+    fn go(mut cx: golem.Cx<str>, out: golem.Answer<u32>) fails { golem.Cancelled }
+}
+
+== only a method with `mut cx: golem.Cx<S>` can take a `golem.Answer`
+@derive(golem.Agent)
+pub service W {
+    fn new() -> str
+    fn go(state: str, mut out: golem.Answer<u32>)
+}
+
+== so it cannot return a value too
+@derive(golem.Agent)
+pub service W {
+    fn new() -> str
+    fn go(mut cx: golem.Cx<str>, mut out: golem.Answer<u32>) -> u32 fails { golem.Cancelled }
+}
+
+== linear value `out` must be consumed
+fn half(mut io: golem.Io, mut answer: golem.Answer<golem.Stream<u32>>) needs { golem.Api } fails { golem.Cancelled } {
+    let out = answer.open(mut io)?
+    let _ = out.write(mut io, 1)?
+}
+
+== `s` cannot be a stream
+@derive(golem.Agent)
+pub service W {
+    fn new(move s: golem.Stream<u32>) -> str
+    fn go(state: str) -> str
+}
+
+// --- Routers
+
+== a router needs `@golem.Router(mount:
+@derive(golem.Router)
+pub service W { fn new() -> str }
+
+== the path of a router cannot have parameters
+@derive(golem.Router)
+@golem.Router(mount: "/a/{agent-type}")
+pub service W { fn new() -> str }
+
+== `name`: a router has no parameters other than `golem.Settings`
+@derive(golem.Router)
+@golem.Router(mount: "/a")
+pub service W { fn new(name: str) -> str }
+
+== a handler takes `move request: golem.WebRequest`
+@derive(golem.Router)
+@golem.Router(mount: "/a")
+pub service W {
+    fn new() -> str
+    fn go(state: str, move r: golem.WebRequest) -> golem.WebResponse
+}
+
+== a handler answers with a `golem.WebResponse`
+@derive(golem.Router)
+@golem.Router(mount: "/a")
+pub service W {
+    fn new() -> str
+    fn go(state: str, move request: golem.WebRequest) -> str
+}
+
+== `one` handles the requests already
+@derive(golem.Router)
+@golem.Router(mount: "/a")
+pub service W {
+    fn new() -> str
+    fn one(state: str, move request: golem.WebRequest) -> golem.WebResponse
+    fn two(state: str, move request: golem.WebRequest) -> golem.WebResponse
+}
+
+== it takes nothing but the state, and returns a `str`
+@derive(golem.Router)
+@golem.Router(mount: "/a")
+pub service W {
+    fn new() -> str
+    fn openapi(state: str) -> u32
+}
+
+== `@golem.get` is for agents
+@derive(golem.Router)
+@golem.Router(mount: "/a")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/x")
+    fn go(state: str, move request: golem.WebRequest) -> golem.WebResponse
+}
+
+== `@golem.Router` has no `snapshot`
+@derive(golem.Router)
+@golem.Router(mount: "/a", snapshot: "default")
+pub service W { fn new() -> str }
+
+== `/x=/one` is there twice
+@derive(golem.Router)
+@golem.Router(mount: "/a", files: "/x=/one, /x=/two, /x=/one")
+pub service W { fn new() -> str }
+
+== `@golem.streams` needs an endpoint
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.streams(write: false)
+    fn go(state: str, move s: golem.Stream<str>) -> u32
+}
+
+== but it takes and returns no stream
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(max_readers: 2)
+    fn go(state: str) -> u32
+}
+
+== which is not one of its streams
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(names: "a=other")
+    fn go(state: str, move s: golem.Stream<str>) -> u32
+}
+
+== names `s` twice
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(names: "a=s, b=s")
+    fn go(state: str, move s: golem.Stream<str>) -> u32
+}
+
+== two of its streams are called `s`
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(names: "s=result")
+    fn go(state: str, move s: golem.Stream<str>) -> u32
+}
+
+== no stream can be called `streams`
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    fn go(state: str, move streams: golem.Stream<str>) -> u32
+}
+
+== `a/b` cannot be the name of a stream in a URL
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(names: "a/b=s")
+    fn go(state: str, move s: golem.Stream<str>) -> u32
+}
+
+== `s` is JSON; only a `golem.Stream<u8>` has another type
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(types: "image/png=s")
+    fn go(state: str, move s: golem.Stream<str>) -> u32
+}
+
+== `text/plain` has to be a media type of bytes
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(types: "text/plain=s")
+    fn go(state: str, move s: golem.Stream<u8>) -> u32
+}
+
+== `write`, but it takes no stream
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(write: true)
+    fn go(state: str) -> golem.Stream<u8>
+}
+
+== `max_readers` goes from 1 to 16
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(max_readers: 17)
+    fn go(state: str) -> golem.Stream<u8>
+}
+
+== does not go with `write: false`
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    @golem.streams(write: false, max_writes: 1)
+    fn go(state: str, move s: golem.Stream<str>) -> u32
+}
+
+== an endpoint that returns a stream cannot fail
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    fn go(state: str) -> golem.Stream<u8> fails { golem.BadValue }
+}
+
+== an endpoint returns only streams, or no stream
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    fn go(state: str) -> Both
+}
+
+@derive(golem.Schema)
+pub linear struct Both { pub n: u32, pub s: golem.Stream<u8> }
+
+== return a struct
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    fn go(state: str) -> (golem.Stream<u8>, golem.Stream<u8>)
+}
+
+== the items of `s` are streams
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    fn go(state: str, move s: golem.Stream<golem.Stream<u8>>) -> u32
+}
+
+== because the URLs of its streams go on after
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x/{*rest}")
+    fn go(state: str, rest: str) -> golem.Stream<u8>
+}
+
+== {forks} is a word that the URLs of its streams need
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x/{forks}")
+    fn go(state: str, forks: str) -> golem.Stream<u8>
+}
+
+== `s` is a stream, which has a URL of its own
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x?s={s}")
+    fn go(state: str, move s: golem.Stream<str>) -> u32
+}
+
+== another endpoint takes the same requests as `/x`
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.post(path: "/x")
+    @golem.put_(path: "/x")
+    fn go(state: str) -> golem.Stream<u8>
+}
+
+== the URLs of its streams use `?live`
+@derive(golem.Agent)
+@golem.Agent(mount: "/w", phantom_id: "?live")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    fn go(state: str) -> golem.Stream<u8>
+}
+
+== `@golem.streams` is for agents
+@derive(golem.Router)
+@golem.Router(mount: "/w")
+pub service W {
+    fn new() -> u8
+    @golem.streams(write: false)
+    fn go(state: u8, move request: golem.WebRequest) -> golem.WebResponse
+}
+
+== `s` holds a stream
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.post(path: "/x")
+    fn go(state: str, move s: Option<golem.Stream<u32>>) -> u32
+}
+
+== `s` holds a stream
+@derive(golem.Schema)
+pub struct Inside { pub label: str, pub items: golem.Stream<u32> }
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.post(path: "/x")
+    fn go(state: str, move s: Inside) -> u32
+}
+
+== an endpoint returns a stream, or a struct
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.post(path: "/x")
+    fn go(state: str) -> Vec<golem.Stream<u32>>
+}
+
+== the same requests as the streams of `/x`
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.get(path: "/x/invocations/{id}")
+    fn see(state: str, id: str) -> str
+    @golem.put_(path: "/x")
+    fn go(state: str) -> golem.Stream<u8>
+}
+
+== another endpoint takes the same requests as `/x/forks/{a}/invocations/{b}`
+@derive(golem.Agent)
+@golem.Agent(mount: "/w")
+pub service W {
+    fn new() -> str
+    @golem.put_(path: "/x")
+    fn go(state: str) -> golem.Stream<u8>
+    @golem.get(path: "/x/forks/{a}/invocations/{b}")
+    fn see(state: str, a: str, b: str) -> str
+}
+
+== write the name as it is
+@derive(golem.Agent)
+@golem.Agent(mount: "/w", files: "/my%20logo.png=/logo.png")
+pub service W {
+    fn new() -> str
+    fn go(state: str) -> u8
+}
+
+== names `size`, which is no parameter
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.arg.short(size: "s")
+    fn go(n: u32) -> u32
+}
+
+== only a `Vec` can be the tail
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.arg.tail(n: true)
+    fn go(n: u32) -> u32
+}
+
+== only a `u32` can count a flag
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.arg.count(n: true)
+    fn go(n: str) -> u32
+}
+
+== so it needs no `Option`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.arg.default(n: 3)
+    fn go(n: Option<u32>) -> u32
+}
+
+== a command has no streams but the standard ones
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    fn go(move n: golem.Stream<u8>) -> u32
+}
+
+== write the standard streams as
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    fn go(mut io: golem.Io, mut input: golem.Input) -> u32 fails { golem.Cancelled }
+}
+
+== add `fails { golem.Cancelled }`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    fn go(mut io: golem.Io) -> u32
+}
+
+== expands duplicate output `fn W.Client.close`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    fn close(n: u32) -> u32
+}
+
+== Blood cannot call an operation with this name
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    fn copy(n: u32) -> u32
+}
+
+== cannot be the name of a command
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.command(path: "Go")
+    fn go(n: u32) -> u32
+}
+
+== a command cannot return a stream
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    fn go(n: u32) -> golem.Stream<u8>
+}
+
+== a rule names `x`, which is no parameter
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.rules(must: "x")
+    fn go(n: Option<u32>) -> u32
+}
+
+== write `implies: "a -> b"`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.rules(implies: "a, b")
+    fn go(a: bool, b: bool) -> u32
+}
+
+== an exit code is a number from 0 to 255
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.exit_codes(BadValue: 256)
+    fn go(n: u32) -> u32 fails { golem.BadValue }
+}
+
+== there is nothing to format
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.formatters(json: "x")
+    fn go(n: u32)
+}
+
+== write an example as `What it does: the command`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.command(examples: "w go 3")
+    fn go(n: u32) -> u32
+}
+
+== is the command `go` already
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    fn go(n: u32) -> u32
+    @golem.command(path: "go")
+    fn gone(n: u32) -> u32
+}
+
+== a tool needs a version
+@derive(golem.Tool)
+pub service W { fn go(n: u32) -> u32 }
+
+== a tool needs a command
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {}
+
+== cannot be the name of a tool
+@derive(golem.Tool)
+@golem.Tool(version: "1", name: "My Tool")
+pub service W { fn go(n: u32) -> u32 }
+
+== requires a `service` target
+@derive(golem.Tool)
+pub struct W { pub n: u32 }
+
+== without `mut` or `move`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    fn go(mut io: golem.Io, mut next: S.Client, n: u32) -> u32 fails { golem.Cancelled }
+}
+
+== has to take `next: T.Client`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    fn go(n: u32) -> u32
+}
+
+== has to be a struct
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    fn go(next: S.Client, installed: golem.Installed<u8>) -> u32
+    fn run(next: S.Client, installed: golem.Installed<u16>)
+}
+
+== all operations take the same `golem.Installed<S>`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Schema)
+pub struct One { pub n: u32 }
+@derive(golem.Schema)
+pub struct Two { pub n: u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    fn go(next: S.Client, installed: golem.Installed<One>) -> u32
+    fn run(next: S.Client, installed: golem.Installed<Two>)
+}
+
+== a parameter with a default cannot be `move`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service W {
+    @golem.arg.default(n: "x")
+    fn go(move n: str) -> u32
+}
+
+== has no effect here, because the tool below
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    @golem.arg.short(n: "n")
+    fn go(next: S.Client, n: u32) -> u32
+}
+
+== has a single operation
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    fn go(mut io: golem.Io, mut call: golem.WrappedCall) fails { golem.Cancelled }
+    fn run(next: S.Client)
+}
+
+== has to be `mut`
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    fn go(mut io: golem.Io, call: golem.WrappedCall) fails { golem.Cancelled }
+}
+
+== does not fit here; it takes
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    fn go(mut io: golem.Io, mut call: golem.WrappedCall, n: u32) fails { golem.Cancelled }
+}
+
+== which the tool does not declare
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+@golem.Middleware(version: "1")
+pub service W {
+    fn go(mut io: golem.Io, mut call: golem.WrappedCall) fails { golem.Cancelled, golem.InputFailed }
+}
+
+== a middleware needs a version
+@derive(golem.Tool)
+@golem.Tool(version: "1")
+pub service S { fn go(n: u32) -> u32 }
+@derive(golem.Middleware)
+pub service W { fn go(next: S.Client, n: u32) -> u32 }
+
+== shows the tool below it
+@derive(golem.Middleware)
+@golem.Middleware(version: "1", presents: "x")
+pub service W { fn go(mut io: golem.Io, mut call: golem.WrappedCall) fails { golem.Cancelled } }
+
+== only has `new` and `process`
+@derive(golem.LogProcessor)
+pub service W {
+    fn new() -> u64
+    fn process(mut cx: golem.Cx<u64>, mut batch: golem.LogBatch) fails { golem.Cancelled }
+    fn other() -> u64
+}
+
+== a log processor has no use for `@golem.Agent`
+@derive(golem.LogProcessor)
+@golem.Agent(snapshot: "every 3")
+pub service W {
+    fn new() -> u64
+    fn process(mut cx: golem.Cx<u64>, mut batch: golem.LogBatch) fails { golem.Cancelled }
+}
+
+== a log processor has no use for `@golem.get`
+@derive(golem.LogProcessor)
+pub service W {
+    fn new() -> u64
+    @golem.get(path: "/x")
+    fn process(mut cx: golem.Cx<u64>, mut batch: golem.LogBatch) fails { golem.Cancelled }
+}
+
+== a log processor needs `fn new() -> S`
+@derive(golem.LogProcessor)
+pub service W { fn process(mut cx: golem.Cx<u64>, mut batch: golem.LogBatch) fails { golem.Cancelled } }
+
+== a log processor needs `fn process(
+@derive(golem.LogProcessor)
+pub service W { fn new() -> u64 }
+
+== nobody could give it anything
+@derive(golem.LogProcessor)
+pub service W {
+    fn new(name: str) -> u64
+    fn process(mut cx: golem.Cx<u64>, mut batch: golem.LogBatch) fails { golem.Cancelled }
+}
+
+== where `new` returns the `S`
+@derive(golem.LogProcessor)
+pub service W {
+    fn new() -> u64
+    fn process(mut cx: golem.Cx<str>, mut batch: golem.LogBatch) fails { golem.Cancelled }
+}
+
+== it cannot fail with
+@derive(golem.LogProcessor)
+pub service W {
+    fn new() -> u64
+    fn process(mut cx: golem.Cx<u64>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.BadValue }
+}

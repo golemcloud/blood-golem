@@ -1,0 +1,17 @@
+/// Property tests of the parts that only work on Golem. `check.sh` runs them.
+namespace checks.main;
+
+layer App: golem.Component needs { golem.Api, checks.Checks } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        checks.Checks.serve(mut call)?
+    }
+}
+
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, checks.Checks.Live, App } {
+            golem.entry.dispatch(export, state, args)
+        }
+    }
+}

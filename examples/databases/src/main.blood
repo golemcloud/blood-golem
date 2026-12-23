@@ -1,0 +1,42 @@
+/// The entry point of the component.
+namespace databases.main;
+
+layer App: golem.Component needs {
+    golem.Api,
+    databases.Shop,
+    databases.PostgresProbe,
+    databases.MysqlProbe,
+    databases.IgniteProbe,
+} {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        databases.Shop.serve(mut call)?
+        databases.PostgresProbe.serve(mut call)?
+        databases.MysqlProbe.serve(mut call)?
+        databases.IgniteProbe.serve(mut call)?
+    }
+}
+
+/// Where the shop keeps its things. `golem.yaml` sets the variable.
+fn shop_database() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("SHOP_DATABASE") { .Some(url) => url, .None => "" }
+}
+
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine } {
+            // The connection opens with the first statement, so the agents
+            // that do not need it lose nothing.
+            provide {
+                golem.sql.PostgresDb(shop_database()),
+                databases.Shop.Live,
+                databases.PostgresProbe.Live,
+                databases.MysqlProbe.Live,
+                databases.IgniteProbe.Live,
+                App,
+            } {
+                golem.entry.dispatch(export, state, args)
+            }
+        }
+    }
+}

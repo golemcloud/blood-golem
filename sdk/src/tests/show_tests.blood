@@ -1,0 +1,34 @@
+/// How values look in messages. The expected texts are written by hand.
+namespace golem.tests;
+
+fn shown<T: golem.Schema>(v: T) -> str {
+    let g = golem.graph_of<T>()
+    let t = golem.to_tree(v)
+    defer forget(move t)
+    golem.show_value(g, t)
+}
+
+test "values look like Blood" {
+    assert shown(Tree.Named { left: 3, right: .Some("a \"b\"") }) == "Named({ left: 3, right: Some(\"a \\\"b\\\"\") })"
+    assert shown(Tree.Many([.Leaf, .Suit(.Hearts)])) == "Many([Leaf, Suit(Hearts)])"
+    assert shown((true, -7i8)) == "(true, -7)"
+    assert shown(Box2<u8, str> { first: 1, second: ["x"] }) == "Box2 { first: 1, second: [\"x\"] }"
+    assert shown(Empty {}) == "Empty {}"
+    assert shown(Option<u8>.None) == "None"
+}
+
+test "no value of a described type shows as unknown" {
+    verify.property(seed: 81, trials: 300) { mut t =>
+        let v = t.draw<Scalars>()
+        let text = shown(v)
+        text.starts_with("Scalars { a: ${v.a}, b: ${v.b}, ") && text.contains(std.json.encode(v.j))
+    }
+    // A type and a tree that do not belong together must not trap.
+    verify.property(seed: 82, trials: 300) { mut t =>
+        let tree = golem.to_tree(t.draw<Everything>())
+        defer forget(move tree)
+        let _ = golem.show_value(golem.graph_of<Tree>(), tree)
+        let _ = golem.show_value(golem.graph_of<Box2<Vec<u8>, str>>(), tree)
+        true
+    }
+}
