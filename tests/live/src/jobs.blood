@@ -1,0 +1,208 @@
+/// Runs groups of tests, and the deployments that they need, as many as possible at the same
+/// time. Each one is a program, so the runner only starts them and looks after them.
+namespace live;
+
+/// A deployment or a group of tests that is at work.
+struct Job {
+    /// The example that is deployed, or nothing.
+    app: str = "",
+    group: Option<Group> = .None,
+    running: Running,
+    began: std.time.Timer,
+    /// Tests of which the runner has said that they started.
+    started: Vec<str> = [],
+    /// The verdicts that it has shown.
+    seen: Vec<Verdict> = [],
+}
+
+/// All that is to do, and what has come out of it.
+struct Run {
+    waiting: Vec<Group>,
+    jobs: Vec<Job> = [],
+    verdicts: Vec<Verdict> = [],
+    /// Examples whose deployment has begun, and those where it has ended, also badly.
+    begun: Vec<str> = [],
+    ended: Vec<str> = [],
+    /// How many groups have started, and how many tests have ended.
+    groups: u64 = 0,
+    tests: u64 = 0,
+    all_groups: u64,
+    all_tests: u64,
+    /// The most jobs at the same time.
+    most: u64,
+}
+
+/// Runs the groups to their end. A signal, such as Ctrl-C, is a failure.
+fn run_groups(
+    waiting: Vec<Group>,
+    signals: std.sys.SignalWatcher,
+) -> Vec<Verdict> needs { Machine, std.sys.Signals } fails { Wrong } {
+    let all_tests = 0u64
+    for g in waiting { all_tests += g.tests.len() }
+    let cores = std.text.parse_u64(run_ok(".", 30, ["getconf", "_NPROCESSORS_ONLN"], Suite.find()?.env())?.trim()) ?? 4
+    let run = Run { waiting: waiting.clone(), all_groups: waiting.len(), all_tests, most: std.num.max(cores / 3, 3) }
+
+    loop {
+        run.start_groups()?
+        run.start_deployments()?
+        if run.jobs.is_empty() && run.waiting.is_empty() { return run.verdicts.clone() }
+
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(_) {
+            announce("interrupted, cleaning up")
+            fail Wrong { why: "interrupted" }
+        }
+        std.time.sleep(std.time.millis(100))
+        run.look()?
+    }
+}
+
+fn Run.start_groups(mut run: Run) needs { Machine } fails { Wrong } {
+    let later: Vec<Group> = []
+    for g in run.waiting {
+        if !run.can_start(g, later) {
+            later.push(g.clone())
+            continue
+        }
+        if g.server || !g.apps.is_empty() { start_server()? }
+        run.groups += 1
+        announce("[${run.groups}/${run.all_groups}] ${g.name}: ${g.tests.len()} tests")
+        run.jobs.push(Job { group: .Some(g.clone()), running: start_tests(g)?, began: std.time.Timer.start() })
+    }
+    run.waiting = later
+}
+
+/// `before` are the groups that have to wait and come before `g`.
+fn Run.can_start(run: Run, g: Group, before: Vec<Group>) -> bool {
+    for app in g.apps { if !run.ended.contains(app) { return false } }
+    if g.needs_quiet is .Everywhere { return run.jobs.is_empty() && before.is_empty() }
+
+    if run.jobs.len() >= run.most { return false }
+    for job in run.jobs { if job.group is .Some(other) && other.disturbs(g) { return false } }
+    for other in before { if g.needs_quiet is .InItsExamples && other.disturbs(g) { return false } }
+    true
+}
+
+/// Whether `g` cannot run next to this group.
+fn Group.disturbs(other: Group, g: Group) -> bool {
+    if other.needs_quiet is .Everywhere { return true }
+    if other.needs_quiet is .No && g.needs_quiet is .No { return false }
+    for app in g.apps { if other.apps.contains(app) { return true } }
+    false
+}
+
+fn Run.start_deployments(mut run: Run) needs { Machine } fails { Wrong } {
+    for job in run.jobs { if job.group is .Some(g) && g.needs_quiet is .Everywhere { return } }
+    for g in run.waiting {
+        for app in g.apps {
+            if run.begun.contains(app) || run.jobs.len() >= run.most { continue }
+            start_server()?
+            run.begun.push(app.clone())
+            announce("START deploy/${app}")
+            let began = std.time.Timer.start()
+            match (try begin_deploy(app)) {
+                .Ok(running) => run.jobs.push(Job { app: app.clone(), running, began }),
+                .Err(e) => run.deployed(app, "FAIL", e.why, 0),
+            }
+        }
+    }
+}
+
+fn Run.deployed(mut run: Run, app: str, how: str, why: str, ms: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let v = Verdict { how: how.clone(), name: "deploy/${app}", why: why.clone(), ms }
+    show_verdict(v, seconds(ms))
+    run.ended.push(app.clone())
+    run.verdicts.push(v)
+}
+
+fn start_server() needs { Machine } fails { Wrong } {
+    let s = suite()?
+    if s.router > 0 { return }
+    s.serve()?
+    s.start_helper()?
+}
+
+/// Shows what is new, and takes away the jobs that have ended.
+fn Run.look(mut run: Run) needs { Machine } fails { Wrong } {
+    let left: Vec<Job> = []
+    for j in run.jobs.clone() {
+        let job = j.clone()
+        let ended = job.running.has_ended()
+        match job.group {
+            .Some(g) => {
+                run.look_at_logs(mut job, g)
+                if ended { for v in run.results(job, g)? { run.verdicts.push(v.clone()) } }
+            },
+            .None => if ended {
+                let ms = job.began.elapsed_ms()
+                match (try end_deploy(job.app, job.running)) {
+                    .Ok(_) => run.deployed(job.app, "PASS", "", ms),
+                    .Err(e) => run.deployed(job.app, "FAIL", e.why, ms),
+                }
+            },
+        }
+        if !ended { left.push(job) }
+    }
+    run.jobs = left
+}
+
+/// Shows each verdict as soon as the log of the test has it.
+fn Run.look_at_logs(mut run: Run, mut job: Job, g: Group) needs { Machine } {
+    for name in g.tests {
+        if job.seen.any({ v => v.name == name }) { continue }
+        if g.slow && !job.started.contains(name) && exists(log_of(name)) {
+            job.started.push(name.clone())
+            announce("START ${name}")
+        }
+        if verdict_so_far(name) is .Some(v) {
+            job.seen.push(v.clone())
+            run.tests += 1
+            show_verdict(v, "${seconds(v.ms)}, ${run.tests}/${run.all_tests}")
+        }
+    }
+}
+
+fn start_tests(g: Group) -> Running needs { Machine } fails { Wrong } {
+    let s = suite()?
+    let args: Vec<str> = [s.blood.clone(), "--json", "test", "--show-output", "--timeout", "1200"]
+    for name in g.tests { args.push("live.${name}") }
+    let env = s.env()
+    // The result depends on more than the code.
+    env.push("BLOOD_NO_VERDICT_CACHE=1")
+    env.push(if g.serial { "BLOOD_JOBS=1" } else { "BLOOD_JOBS=6" })
+    start(".", 7200, args, env)?
+}
+
+/// Blood has the last word: it also knows of tests that crashed, hung or did not compile.
+fn Run.results(mut run: Run, job: Job, g: Group) -> Vec<Verdict> needs { Machine } fails { Wrong } {
+    let choices = at(json(job.running.finish()?.out)?, ["choices"])?
+    let out: Vec<Verdict> = []
+    for i in 0..choices.len() {
+        let v = verdict_of(choices.at(i) ?? std.json.Value.Null)?
+        match job.seen.find({ old => old.name == v.name }) {
+            .Some(old) => {
+                v.ms = old.ms
+                if v.how != old.how { show_verdict(v, "after all") }
+            },
+            .None => {
+                if v.how == "PASS" { v = Verdict { how: "FAIL", name: v.name.clone(), why: "it has no `Watched(\"${v.name}\")`" } }
+                run.tests += 1
+                show_verdict(v, "${run.tests}/${run.all_tests}")
+            },
+        }
+        out.push(v)
+    }
+    if out.len() != g.tests.len() { fail wrong("${g.tests.len()} tests of ${g.name} were chosen, and ${out.len()} ran") }
+    out
+}
+
+/// Reads how Blood tells about one test, and keeps all that the test has said.
+fn verdict_of(choice: std.json.Value) -> Verdict needs { Machine } fails { Wrong } {
+    let name = short_name(plain_text(at(choice, ["name"])?))
+    let refusal = plain_text(at(choice, ["refusal"])?)
+    if !refusal.is_empty() { return Verdict { how: "FAIL", name, why: refusal } }
+
+    let seen = at(choice, ["observation"])?
+    let log = "${plain_text(at(seen, ["detail"])?)}\n${plain_text(at(seen, ["stderr"])?)}"
+    write_file(log_of(name), log)?
+    judge(name, log, plain_text(at(seen, ["stop"])?) != "Complete")
+}

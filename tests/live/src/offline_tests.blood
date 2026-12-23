@@ -1,11 +1,12 @@
-/// What needs no server: the compiler, the unit tests, and what the SDK has to refuse. All
-/// of it uses the same checkout, so it runs one after the other.
+/// What needs no server: the compiler, the unit tests, and what the SDK has to refuse.
 namespace live;
 
 /// Runs a program in the root of the repository, which has to succeed.
-fn succeeds(args: [str]) -> str needs { Machine } fails { Wrong } {
+fn succeeds(args: [str]) -> str needs { Machine } fails { Wrong } { succeeds_in(".", args)? }
+
+fn succeeds_in(place: str, args: [str]) -> str needs { Machine } fails { Wrong } {
     let s = Suite.find()?
-    let e = run(".", 3600, args, s.env())?
+    let e = run(place, 3600, args, s.env())?
     if e.code != 0 {
         let whole = e.out.concat(e.err)
         let from = if whole.len() > 6000 { whole.floor_char_boundary(whole.len() - 6000) } else { 0 }
@@ -37,10 +38,14 @@ test "offline/unit tests" {
     }
 }
 
-/// The compiler refuses each case of sdk/refused/cases.txt with its message.
+/// The compiler refuses each case of sdk/refused/cases.txt with its message. The SDK does not
+/// compile in the meantime, so this is in a copy: the examples are built at the same time.
 test "offline/refused cases" {
     provide { std.sys.Host, Watched("offline/refused cases") } {
-        let _ = succeeds(["blood", "run", "tools.refused.main"])?
+        let place = new_place()?
+        defer std.r#test.TempDir.close_quiet(move place)
+        copy_checkout(place.join("copy"))?
+        let _ = succeeds_in(place.join("copy"), ["blood", "run", "tools.refused.main"])?
     }
 }
 

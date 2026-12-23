@@ -84,7 +84,7 @@ test "streams/juggling" {
     }
 }
 
-/// The first number comes after 200 ms: later than a timer of 50 ms, and before one of 5 s.
+/// The first number comes after a second: later than a timer of 50 ms, and before one of 5 s.
 test "streams/timer next to a stream" {
     provide { std.sys.Host, Watched("streams/timer next to a stream") } {
         let r = agent("Relay")?

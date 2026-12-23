@@ -157,10 +157,28 @@ test "crash/tool with middleware" {
         t.reaches(1500)?
         crash_during(flood)?
 
-        let recovered = try { let _ = flood.again(60)?.value()? }
+        let recovered = try { let _ = flood.again(30)?.value()? }
         if recovered is .Err(e) { has(e.why, ["no answer in time"])? }
         known_bug("GOL-2374", "a call that streams through middleware does not end after a crash", recovered)
         // It would try again at each start of the server.
         let _ = golem("features", 60, ["agent", "delete", "--", t.id.clone()])?
+    }
+}
+
+/// An agent that has uploaded goes the same way again after a crash in a later call. When the
+/// server took the parts, and when it answered, has to be in Golem's log for that.
+test "crash/after uploads" {
+    provide { std.sys.Host, Watched("crash/after uploads") } {
+        let c = courier()?
+        let _ = c.call("upload", [address("/echo")?, "5", "40000"])?
+        // This server answers first, and reads the body afterwards.
+        c.expect("upload", [address("/eager")?, "10", "20000"], r#""reading""#)?
+
+        let visit = c.start("visit", [address("/slow")?])?
+        c.logs("\"AgentInvocationStarted\"", 4)?
+        ok("the visit is over too soon", visit.is_running())?
+        let _ = golem_ok(c.app, 60, ["agent", "simulate-crash", "--", c.id.clone()])?
+        has(visit.value()?, ["200"])?
+        c.expect("upload", [address("/note")?, "3", "70000"], r#""complete, 210000 bytes""#)?
     }
 }
