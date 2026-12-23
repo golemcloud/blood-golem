@@ -505,6 +505,9 @@ pub fn HttpRequest.upload(r: HttpRequest) -> HttpUpload needs { golem.Api } fail
 
 /// Sends the next part. Returns false when the server wants no more. It can
 /// answer early and still read on, so an answer alone does not end the upload.
+///
+/// Each call leaves a note in Golem's log, so a few large parts cost less than
+/// many small ones.
 pub fn HttpUpload.write(mut u: HttpUpload, mut io: golem.Io, data: [u8]) -> bool
     needs { golem.Api }
     fails { golem.Cancelled }
@@ -517,20 +520,61 @@ pub fn HttpUpload.write(mut u: HttpUpload, mut io: golem.Io, data: [u8]) -> bool
     u.rest.body.start(data)
     defer u.rest.body.stop()
 
-    while u.rest.body.left() > 0 {
-        if u.rest.body.ended() { return false }
-
-        if !u.answered {
-            if io.any([u.rest.body.op(), u.call.op()])? == 1 { u.answered = true }
-            continue
+    loop {
+        // Before the server answers, there is no limit for it to take the data.
+        let turn = if !u.answered {
+            u.rest.body.sent_before(mut io, u.call.op())?
+        } else {
+            let timer = Timer.after(u.patience)
+            defer Timer.close(move timer)
+            u.rest.body.sent_before(mut io, timer.op())?
         }
-
-        let timer = Timer.after(u.patience)
-        defer Timer.close(move timer)
-        if io.any([u.rest.body.op(), timer.op()])? == 1 { return false }
+        if turn == ALL_SENT { break }
+        if turn == NOT_WANTED || u.answered && turn == NONE_SENT { return false }
+        u.answered = true
     }
     u.cut = false
     true
+}
+
+// What `sent_before` returns, and writes to Golem's log.
+const ALL_SENT: u64 = 0
+/// The server takes no more.
+const NOT_WANTED: u64 = 1
+/// `other` came first, after a part of the data was sent, or none of it.
+const SOME_SENT: u64 = 2
+const NONE_SENT: u64 = 3
+
+/// Waits until a body has taken its data, or until `other` is ready.
+///
+/// Golem records the answer to a request, but not when it takes the body. A
+/// recovering agent gets the recorded answer before the body is read, whatever
+/// came first in reality. So this writes down what did, or else the agent would
+/// go another way than before.
+fn golem.U8StreamWriter.sent_before(
+    mut body: golem.U8StreamWriter,
+    mut io: golem.Io,
+    other: view golem.Op,
+) -> u64 needs { golem.Api } fails { golem.Cancelled } {
+    let before = body.left()
+    let turn = ALL_SENT
+    while body.left() > 0 {
+        if body.ended() {
+            turn = NOT_WANTED
+            break
+        }
+        if io.any([body.op(), other])? == 1 {
+            turn = if body.left() < before { SOME_SENT } else { NONE_SENT }
+            break
+        }
+    }
+    // A step runs again as a whole, or not at all.
+    if golem.Rt.note() == IN_STEP { return turn }
+
+    turn = recorded(mut io, "golem.upload", turn, [body.op(), other])?
+    if turn == ALL_SENT { while body.left() > 0 && !body.ended() { io.wait(body.op())? } }
+    if turn == SOME_SENT || turn == NONE_SENT { io.wait(other)? }
+    turn
 }
 
 /// Ends the body and waits for the answer. When the server did not want all of
