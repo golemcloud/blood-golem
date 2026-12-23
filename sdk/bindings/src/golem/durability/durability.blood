@@ -49,7 +49,7 @@ pub fn OplogEntryVersion.lower(v: OplogEntryVersion, p: u32) needs { golem.Api }
 /// contains a value and its schema graph together, making the user-defined payload observable by external tools.
 pub struct PersistedDurableFunctionInvocation {
     /// The timestamp of the invocation.
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     /// The invoked function's unique name
     pub function_name: str,
     /// Arbitrary structured value and schema graph describing the invocation's result
@@ -60,11 +60,11 @@ pub struct PersistedDurableFunctionInvocation {
     pub entry_version: golem.durability.durability.OplogEntryVersion,
 }
 pub fn PersistedDurableFunctionInvocation.lift(p: u32) -> PersistedDurableFunctionInvocation needs { golem.Api } {
-    PersistedDurableFunctionInvocation { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), function_name: golem.lift_str(p + 16), response: golem.core.types.TypedSchemaValue.lift(p + 24), function_type: golem.api.oplog.WrappedFunctionType.lift(p + 56), entry_version: golem.durability.durability.OplogEntryVersion.lift(p + 57) }
+    PersistedDurableFunctionInvocation { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), function_name: golem.lift_str(p + 16), response: golem.core.types.TypedSchemaValue.lift(p + 24), function_type: golem.api.oplog.WrappedFunctionType.lift(p + 56), entry_version: golem.durability.durability.OplogEntryVersion.lift(p + 57) }
 }
 pub fn PersistedDurableFunctionInvocation.lower(move v: PersistedDurableFunctionInvocation, p: u32) needs { golem.Api } {
     let PersistedDurableFunctionInvocation { timestamp: f0, function_name: f1, response: f2, function_type: f3, entry_version: f4 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.lower_str(p + 16, f1)
     golem.core.types.TypedSchemaValue.lower(move f2, p + 24)
     golem.api.oplog.WrappedFunctionType.lower(f3, p + 56)

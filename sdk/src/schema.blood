@@ -184,7 +184,7 @@ pub fn from_tree<T: Schema + ?Discard>(t: golem.core.types.SchemaValueTree) -> T
 /// The functions that read and write a value call each other once for each level.
 /// Inside of an agent they have a stack of 256 KB, and a value can come from
 /// anybody. The ones for JSON take at most 1.5 KB for a level, which
-/// `sdk/frames.py` can measure. So this leaves a quarter of the stack to the rest.
+/// `tools.frames` (in `tools/`) can measure. So this leaves a quarter of the stack to the rest.
 const MOST_LEVELS: u32 = 128
 
 fn too_deep() -> BadValue { BadValue { reason: "the value is nested too deeply" } }

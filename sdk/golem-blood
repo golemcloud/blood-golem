@@ -1,0 +1,179 @@
+#!/bin/sh
+# Golem applications in Blood. Each application keeps a copy of this script, so that everybody
+# who checks it out can build it:
+#
+#   golem-blood new DIR             start an application
+#   golem-blood component NAME DIR  add a component to it
+#   golem-blood add sql|http        add the package for databases, or for Blood's HTTP client
+#   golem-blood doctor              say which tools are missing
+#   golem-blood skills              install the coding agent skills of the SDK, or renew them
+#   golem-blood update TAG          move to another release of the SDK
+#   golem-blood build DIR OUT [log-processor]   what `golem build` runs
+#
+# Everything else comes from the version of the SDK that `package.lock` names.
+set -eu
+
+# Where `new` gets the SDK. Both can be set from outside.
+SDK=${GOLEM_BLOOD_SDK:-https://github.com/vigoo/blood-golem.git}
+TAG=${GOLEM_BLOOD_TAG:-v0.1.0}
+
+say() { echo "golem-blood: $*" >&2; }
+fail() { say "$*"; exit 1; }
+usage() { sed -n '2,/^set -eu/s/^# \{0,1\}//p' "$0" | sed '$d'; }
+
+# The folder of the SDK that the package in folder $1 uses. Blood keeps the packages next to
+# the workspace, which can be above the package.
+sdk_of() {
+  (
+    cd "$1"
+    [ -f package.blood ] || fail "there is no package.blood in $1"
+    blood pkg fetch > /dev/null || exit 1
+    cached=$(blood pkg info golem --json | sed -n 's/.*"cache_path":"\([^"]*\)".*/\1/p')
+    [ -n "$cached" ] || fail "the package in $1 does not depend on the SDK from Git"
+    case $cached in /*) echo "$cached"; exit ;; esac
+    while [ ! -d "$cached" ]; do
+      [ "$PWD" != / ] || fail "Blood has not fetched the SDK"
+      cd ..
+    done
+    echo "$PWD/$cached"
+  )
+}
+
+# my_shop to MyShop, and MyShop to my-shop.
+pascal() { echo "$1" | awk -F_ '{ for (i = 1; i <= NF; i++) printf "%s%s", toupper(substr($i, 1, 1)), substr($i, 2); print "" }'; }
+kebab() { echo "$1" | sed 's/\([a-z0-9]\)\([A-Z]\)/\1-\2/g' | tr 'A-Z' 'a-z'; }
+
+# The first package below the application, for the commands that need any.
+some_package() {
+  find . -name package.blood -not -path '*/.blood/*' -not -path './golem-temp/*' | sort | head -1 | xargs -r dirname
+}
+
+# Reads the source and the release of the SDK that the package in folder $1 is locked to.
+use_locked_sdk() {
+  [ -f "$1/package.lock" ] || return 0
+  locked=$(sed -n '/name: "golem"/,/hash:/p' "$1/package.lock")
+  url=$(echo "$locked" | sed -n 's/.*url: "\(.*\)".*/\1/p' | head -1)
+  tag=$(echo "$locked" | sed -n 's/.*ref: "refs\/tags\/\(.*\)".*/\1/p' | head -1)
+  SDK=${url:-$SDK}
+  TAG=${tag:-$TAG}
+}
+
+add_sdk() { blood pkg add "$SDK" --tag "$TAG" --name "$1" --path "$2" --allow-ffi ${3:+--caps "$3"} > /dev/null; }
+
+# Copies the template for one component, with its names filled in. The agent is called $3,
+# since an application cannot have two agents with the same name.
+component() {
+  name=$1 dir=$2 agent=$3
+  echo "$name" | grep -Eq '^[a-z][a-z0-9_]*$' || fail "a name has small letters, digits and _, but not: $name"
+  [ ! -e "$dir" ] || [ -z "$(ls -A "$dir")" ] || fail "$dir is not empty"
+  mkdir -p "$dir"
+  printf 'Package {\n    name: "%s"\n    test_deps: [Dep { name: "verify", source: .Blood }]\n    ffi: Ffi { symbols: ["blood_dispatch"] }\n}\n' "$name" > "$dir/package.blood"
+  (cd "$dir" && add_sdk golem sdk) || { rm -r "$dir"; fail "could not get the SDK $TAG from $SDK"; }
+  sdk=$(sdk_of "$dir")
+  mkdir -p "$dir/src"
+  for file in "$sdk"/template/src/*; do
+    sed -e "s/@NAME@/$name/g" -e "s/@AGENT@/$agent/g" -e "s/@PATH@/$(kebab "$agent")s/g" "$file" > "$dir/src/$(basename "$file" .in)"
+  done
+}
+
+skills() {
+  sdk=$1
+  for skill in "$sdk"/skills/*/; do
+    to=.agents/skills/$(basename "$skill")
+    rm -rf "$to" && mkdir -p "$to" && cp -R "$skill." "$to" && chmod -R u+w "$to"
+  done
+  # Claude Code looks somewhere else for the same skills.
+  [ -e .claude ] || { mkdir .claude && ln -s ../.agents/skills .claude/skills; }
+}
+
+command=${1:-help}
+[ $# = 0 ] || shift
+case $command in
+  new)
+    [ $# = 1 ] || fail "usage: golem-blood new DIR"
+    command -v blood > /dev/null || fail "Blood is missing: https://github.com/anomalyco/blood#get-started"
+    [ ! -e "$1/golem.yaml" ] || fail "$1 already has a golem.yaml"
+    script=$0
+    app=$(basename "$1") 
+    name=$(echo "$app" | tr 'A-Z-' 'a-z_')
+    component "$name" "$1" Counter
+    for file in golem.yaml AGENTS.md gitignore; do
+      sed -e "s/@NAME@/$name/g" -e "s/@APP@/$app/g" "$sdk/template/$file.in" > "$1/$file"
+    done
+    mv "$1/gitignore" "$1/.gitignore"
+    # The script can also have come through a pipe.
+    if [ -f "$script" ] && grep -q '^# Golem applications in Blood' "$script"; then cp "$script" "$1/golem-blood"
+    else cp "$sdk/golem-blood" "$1/golem-blood"; fi
+    chmod u+wx "$1/golem-blood"
+    (cd "$1" && skills "$sdk")
+    say "created $1. Next:"
+    printf '\n  cd %s\n  blood test              # without Golem\n  golem server run &      # a local Golem\n  golem deploy --yes\n  golem agent invoke '"'"'Counter("first")'"'"' add 2\n\n' "$1" >&2
+    ;;
+
+  component)
+    [ $# = 2 ] || fail "usage: golem-blood component NAME DIR"
+    [ -f golem.yaml ] || fail "run this next to golem.yaml"
+    use_locked_sdk "$(some_package)"
+    component "$1" "$2" "$(pascal "$1")Counter"
+    say "created $2. Add this to golem.yaml:"
+    printf '\ncomponents:\n  %s:%s:\n    dir: %s\n    templates: blood\n\nagents:\n  %s: {}\n\n' \
+      "$(sed -n 's/^app: *//p' golem.yaml | head -1)" "$1" "$2" "$agent"
+    ;;
+
+  add)
+    [ -f package.blood ] || fail "run this next to package.blood"
+    # Blood wants the root package to allow what `http` does. On Golem it does none of it.
+    grants='    grants: [\n        Grant { via: ["http", "schedule"], caps: [.Clock] }\n        Grant { via: ["http", "tls"], caps: [.Fs] }\n        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }\n    ]\n}'
+    use_locked_sdk .
+    case ${1:-} in
+      sql)
+        blood pkg add sql --caps Clock > /dev/null
+        add_sdk golem.sql sdk-sql Clock ;;
+      http)
+        if ! grep -q 'grants:' package.blood; then
+          awk -v g="$grants" '{ line[NR] = $0 } END { n = NR; while (line[n] !~ /^}/) n--; for (i = 1; i < n; i++) print line[i]; print g }' package.blood > package.blood.new
+          mv package.blood.new package.blood
+        fi
+        blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler > /dev/null
+        add_sdk golem.http sdk-http Clock,Fs,Net,Process,Random,Scheduler ;;
+      *) fail "usage: golem-blood add sql|http" ;;
+    esac
+    say "added golem.$1" ;;
+
+  update)
+    [ $# = 1 ] || fail "usage: golem-blood update TAG"
+    find . -name package.blood -not -path '*/.blood/*' -not -path './golem-temp/*' | while read -r file; do
+      sed "/name: \"golem/s/tag: \"[^\"]*\"/tag: \"$1\"/" "$file" > "$file.new" && mv "$file.new" "$file"
+      (cd "$(dirname "$file")" && blood pkg lock > /dev/null)
+    done
+    sdk=$(sdk_of "$(some_package)")
+    skills "$sdk"
+    # The shell is still reading this file, so the new one has to take its place at once.
+    cp "$sdk/golem-blood" "$0.new" && chmod u+wx "$0.new" && mv "$0.new" "$0"
+    say "now at $1"
+    exit ;;
+
+  skills) skills "$(sdk_of "$(some_package)")" ;;
+
+  build)
+    [ $# -ge 2 ] || fail "usage: golem-blood build DIR OUT [log-processor]"
+    sdk=$(sdk_of "$1")
+    exec "$sdk/build-component.sh" "$@" ;;
+
+  doctor)
+    missing=0
+    check() { # NAME WHY COMMAND..
+      name=$1 why=$2; shift 2
+      if found=$("$@" 2> /dev/null | head -1) && [ -n "$found" ]; then echo "ok       $name: $found"
+      else echo "missing  $name: $why"; missing=1; fi
+    }
+    check golem "https://golem.cloud, 1.6.5 or a later 1.6" golem --version
+    check blood "https://github.com/anomalyco/blood#get-started" blood --version
+    check clang "Clang 16 or later, from your package manager (on macOS: brew install llvm)" clang --version
+    check wasm-ld "part of LLD, from your package manager (on macOS: brew install lld)" wasm-ld --version
+    check curl "from your package manager" curl --version
+    exit $missing ;;
+
+  help | -h | --help) usage ;;
+  *) usage >&2; fail "there is no command $command" ;;
+esac

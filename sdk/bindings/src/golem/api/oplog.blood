@@ -216,7 +216,7 @@ pub fn OwnerKind.lower(v: OwnerKind, p: u32) needs { golem.Api } {
 }
 
 pub struct CreateParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub agent_id: golem.core.types.AgentId,
     pub owner_kind: golem.api.oplog.OwnerKind,
     pub agent_mode: golem.api.oplog.AgentMode,
@@ -233,11 +233,11 @@ pub struct CreateParameters {
     pub instance_id: golem.core.types.Uuid,
 }
 pub fn CreateParameters.lift(p: u32) -> CreateParameters needs { golem.Api } {
-    CreateParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), agent_id: golem.core.types.AgentId.lift(p + 16), owner_kind: golem.api.oplog.OwnerKind.lift(p + 40), agent_mode: golem.api.oplog.AgentMode.lift(p + 41), component_revision: golem.Rt.get_u64(p + 48), env: { let xs1_ = Vec.new<(str, str)>(); let b2_ = golem.Rt.get_u32(p + 56); for i3_ in 0u32..golem.Rt.get_u32(p + 60) { xs1_.push((golem.lift_str(b2_ + i3_ * 16), golem.lift_str(b2_ + i3_ * 16 + 8))) }; xs1_ }, created_by: golem.core.types.AccountId.lift(p + 64), environment_id: golem.api.host.EnvironmentId.lift(p + 80), parent: if golem.Rt.get_u8(p + 96) == 0 { .None } else { .Some(golem.core.types.AgentId.lift(p + 104)) }, component_size: golem.Rt.get_u64(p + 128), initial_total_linear_memory_size: golem.Rt.get_u64(p + 136), initial_active_plugins: { let xs8_ = Vec.new<golem.api.oplog.PluginInstallationDescription>(); let b9_ = golem.Rt.get_u32(p + 144); for i10_ in 0u32..golem.Rt.get_u32(p + 148) { xs8_.push(golem.api.oplog.PluginInstallationDescription.lift(b9_ + i10_ * 48)) }; xs8_ }, local_agent_config: { let xs14_ = Vec.new_linear<golem.api.oplog.LocalAgentConfigEntry>(); let b15_ = golem.Rt.get_u32(p + 152); for i16_ in 0u32..golem.Rt.get_u32(p + 156) { xs14_.push_linear(golem.api.oplog.LocalAgentConfigEntry.lift(b15_ + i16_ * 40)) }; move xs14_ }, original_phantom_id: if golem.Rt.get_u8(p + 160) == 0 { .None } else { .Some(golem.core.types.Uuid.lift(p + 168)) }, instance_id: golem.core.types.Uuid.lift(p + 184) }
+    CreateParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), agent_id: golem.core.types.AgentId.lift(p + 16), owner_kind: golem.api.oplog.OwnerKind.lift(p + 40), agent_mode: golem.api.oplog.AgentMode.lift(p + 41), component_revision: golem.Rt.get_u64(p + 48), env: { let xs1_ = Vec.new<(str, str)>(); let b2_ = golem.Rt.get_u32(p + 56); for i3_ in 0u32..golem.Rt.get_u32(p + 60) { xs1_.push((golem.lift_str(b2_ + i3_ * 16), golem.lift_str(b2_ + i3_ * 16 + 8))) }; xs1_ }, created_by: golem.core.types.AccountId.lift(p + 64), environment_id: golem.api.host.EnvironmentId.lift(p + 80), parent: if golem.Rt.get_u8(p + 96) == 0 { .None } else { .Some(golem.core.types.AgentId.lift(p + 104)) }, component_size: golem.Rt.get_u64(p + 128), initial_total_linear_memory_size: golem.Rt.get_u64(p + 136), initial_active_plugins: { let xs8_ = Vec.new<golem.api.oplog.PluginInstallationDescription>(); let b9_ = golem.Rt.get_u32(p + 144); for i10_ in 0u32..golem.Rt.get_u32(p + 148) { xs8_.push(golem.api.oplog.PluginInstallationDescription.lift(b9_ + i10_ * 48)) }; xs8_ }, local_agent_config: { let xs14_ = Vec.new_linear<golem.api.oplog.LocalAgentConfigEntry>(); let b15_ = golem.Rt.get_u32(p + 152); for i16_ in 0u32..golem.Rt.get_u32(p + 156) { xs14_.push_linear(golem.api.oplog.LocalAgentConfigEntry.lift(b15_ + i16_ * 40)) }; move xs14_ }, original_phantom_id: if golem.Rt.get_u8(p + 160) == 0 { .None } else { .Some(golem.core.types.Uuid.lift(p + 168)) }, instance_id: golem.core.types.Uuid.lift(p + 184) }
 }
 pub fn CreateParameters.lower(move v: CreateParameters, p: u32) needs { golem.Api } {
     let CreateParameters { timestamp: f0, agent_id: f1, owner_kind: f2, agent_mode: f3, component_revision: f4, env: f5, created_by: f6, environment_id: f7, parent: f8, component_size: f9, initial_total_linear_memory_size: f10, initial_active_plugins: f11, local_agent_config: f12, original_phantom_id: f13, instance_id: f14 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.core.types.AgentId.lower(f1, p + 16)
     golem.api.oplog.OwnerKind.lower(f2, p + 40)
     golem.api.oplog.AgentMode.lower(f3, p + 41)
@@ -344,12 +344,12 @@ pub struct SpanStarted {
     pub trace_states: Vec<str>,
     pub parent_span_id: Option<str>,
     pub links: Vec<golem.api.oplog.SpanLink>,
-    pub started_at: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub started_at: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub attributes: Vec<golem.api.context.Attribute>,
     pub kind: golem.api.oplog.SpanKind,
 }
 pub fn SpanStarted.lift(p: u32) -> SpanStarted needs { golem.Api } {
-    SpanStarted { span_id: golem.lift_str(p), trace_id: golem.lift_str(p + 8), trace_states: { let xs1_ = Vec.new<str>(); let b2_ = golem.Rt.get_u32(p + 16); for i3_ in 0u32..golem.Rt.get_u32(p + 20) { xs1_.push(golem.lift_str(b2_ + i3_ * 8)) }; xs1_ }, parent_span_id: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.lift_str(p + 28)) }, links: { let xs8_ = Vec.new<golem.api.oplog.SpanLink>(); let b9_ = golem.Rt.get_u32(p + 36); for i10_ in 0u32..golem.Rt.get_u32(p + 40) { xs8_.push(golem.api.oplog.SpanLink.lift(b9_ + i10_ * 24)) }; xs8_ }, started_at: wasi.clocks.system_clock.v0_3_0.Instant.lift(p + 48), attributes: { let xs14_ = Vec.new<golem.api.context.Attribute>(); let b15_ = golem.Rt.get_u32(p + 64); for i16_ in 0u32..golem.Rt.get_u32(p + 68) { xs14_.push(golem.api.context.Attribute.lift(b15_ + i16_ * 20)) }; xs14_ }, kind: golem.api.oplog.SpanKind.lift(p + 72) }
+    SpanStarted { span_id: golem.lift_str(p), trace_id: golem.lift_str(p + 8), trace_states: { let xs1_ = Vec.new<str>(); let b2_ = golem.Rt.get_u32(p + 16); for i3_ in 0u32..golem.Rt.get_u32(p + 20) { xs1_.push(golem.lift_str(b2_ + i3_ * 8)) }; xs1_ }, parent_span_id: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.lift_str(p + 28)) }, links: { let xs8_ = Vec.new<golem.api.oplog.SpanLink>(); let b9_ = golem.Rt.get_u32(p + 36); for i10_ in 0u32..golem.Rt.get_u32(p + 40) { xs8_.push(golem.api.oplog.SpanLink.lift(b9_ + i10_ * 24)) }; xs8_ }, started_at: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p + 48), attributes: { let xs14_ = Vec.new<golem.api.context.Attribute>(); let b15_ = golem.Rt.get_u32(p + 64); for i16_ in 0u32..golem.Rt.get_u32(p + 68) { xs14_.push(golem.api.context.Attribute.lift(b15_ + i16_ * 20)) }; xs14_ }, kind: golem.api.oplog.SpanKind.lift(p + 72) }
 }
 pub fn SpanStarted.lower(v: SpanStarted, p: u32) needs { golem.Api } {
     golem.lower_str(p, v.span_id)
@@ -357,7 +357,7 @@ pub fn SpanStarted.lower(v: SpanStarted, p: u32) needs { golem.Api } {
     let b4_ = golem.Rt.alloc(v.trace_states.len().to_u32() * 8); golem.Rt.set_u32(p + 16, b4_); golem.Rt.set_u32(p + 20, v.trace_states.len().to_u32()); let i5_ = 0u32; for x6_ in v.trace_states { golem.lower_str(b4_ + i5_ * 8, x6_); i5_ = i5_ + 1 }
     match v.parent_span_id { .None => golem.Rt.set_u8(p + 24, 0), .Some(x7_) => { golem.Rt.set_u8(p + 24, 1); golem.lower_str(p + 28, x7_) } }
     let b11_ = golem.Rt.alloc(v.links.len().to_u32() * 24); golem.Rt.set_u32(p + 36, b11_); golem.Rt.set_u32(p + 40, v.links.len().to_u32()); let i12_ = 0u32; for x13_ in v.links { golem.api.oplog.SpanLink.lower(x13_, b11_ + i12_ * 24); i12_ = i12_ + 1 }
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.started_at, p + 48)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.started_at, p + 48)
     let b17_ = golem.Rt.alloc(v.attributes.len().to_u32() * 20); golem.Rt.set_u32(p + 64, b17_); golem.Rt.set_u32(p + 68, v.attributes.len().to_u32()); let i18_ = 0u32; for x19_ in v.attributes { golem.api.context.Attribute.lower(x19_, b17_ + i18_ * 20); i18_ = i18_ + 1 }
     golem.api.oplog.SpanKind.lower(v.kind, p + 72)
 }
@@ -373,7 +373,7 @@ pub fn SpanStarted.lower(v: SpanStarted, p: u32) needs { golem.Api } {
 /// `denial` is the reason the host denied the call before it ran. A denied
 /// call never runs its operation, and its `end` holds the denied response.
 pub struct StartParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub parent_start_index: Option<u64>,
     pub function_name: str,
     pub invocation_id: Option<golem.api.oplog.DurableInvocationId>,
@@ -384,11 +384,11 @@ pub struct StartParameters {
     pub denial: Option<str>,
 }
 pub fn StartParameters.lift(p: u32) -> StartParameters needs { golem.Api } {
-    StartParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, function_name: golem.lift_str(p + 32), invocation_id: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.DurableInvocationId.lift(p + 48)) }, observational_owner: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 72)) }, request: if golem.Rt.get_u8(p + 80) == 0 { .None } else { .Some(golem.core.types.TypedSchemaValue.lift(p + 84)) }, durable_function_type: golem.api.oplog.WrappedFunctionType.lift(p + 116), span_started: if golem.Rt.get_u8(p + 120) == 0 { .None } else { .Some(golem.api.oplog.SpanStarted.lift(p + 128)) }, denial: if golem.Rt.get_u8(p + 208) == 0 { .None } else { .Some(golem.lift_str(p + 212)) } }
+    StartParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, function_name: golem.lift_str(p + 32), invocation_id: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.DurableInvocationId.lift(p + 48)) }, observational_owner: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 72)) }, request: if golem.Rt.get_u8(p + 80) == 0 { .None } else { .Some(golem.core.types.TypedSchemaValue.lift(p + 84)) }, durable_function_type: golem.api.oplog.WrappedFunctionType.lift(p + 116), span_started: if golem.Rt.get_u8(p + 120) == 0 { .None } else { .Some(golem.api.oplog.SpanStarted.lift(p + 128)) }, denial: if golem.Rt.get_u8(p + 208) == 0 { .None } else { .Some(golem.lift_str(p + 212)) } }
 }
 pub fn StartParameters.lower(move v: StartParameters, p: u32) needs { golem.Api } {
     let StartParameters { timestamp: f0, parent_start_index: f1, function_name: f2, invocation_id: f3, observational_owner: f4, request: f5, durable_function_type: f6, span_started: f7, denial: f8 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     match f1 { .None => golem.Rt.set_u8(p + 16, 0), .Some(x1_) => { golem.Rt.set_u8(p + 16, 1); golem.Rt.set_u64(p + 24, x1_) } }
     golem.lower_str(p + 32, f2)
     match f3 { .None => golem.Rt.set_u8(p + 40, 0), .Some(x2_) => { golem.Rt.set_u8(p + 40, 1); golem.api.oplog.DurableInvocationId.lower(x2_, p + 48) } }
@@ -408,15 +408,15 @@ pub fn StartParameters.close(move v: StartParameters) needs { golem.Api } {
 /// must not decode the opaque host request to manufacture one.
 pub struct SpanFinished {
     pub span_id: str,
-    pub finished_at: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub finished_at: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub outcome: golem.api.oplog.SpanOutcome,
 }
 pub fn SpanFinished.lift(p: u32) -> SpanFinished needs { golem.Api } {
-    SpanFinished { span_id: golem.lift_str(p), finished_at: wasi.clocks.system_clock.v0_3_0.Instant.lift(p + 8), outcome: golem.api.oplog.SpanOutcome.lift(p + 24) }
+    SpanFinished { span_id: golem.lift_str(p), finished_at: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p + 8), outcome: golem.api.oplog.SpanOutcome.lift(p + 24) }
 }
 pub fn SpanFinished.lower(v: SpanFinished, p: u32) needs { golem.Api } {
     golem.lower_str(p, v.span_id)
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.finished_at, p + 8)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.finished_at, p + 8)
     golem.api.oplog.SpanOutcome.lower(v.outcome, p + 24)
 }
 
@@ -424,17 +424,17 @@ pub fn SpanFinished.lower(v: SpanFinished, p: u32) needs { golem.Api } {
 /// `start` `request`, the optional recorded `partial` result surfaces as a
 /// generic `typed-schema-value` tree (no per-interface named WIT variants).
 pub struct CancelledParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub start_index: u64,
     pub partial: Option<golem.core.types.TypedSchemaValue>,
     pub span_finished: Option<golem.api.oplog.SpanFinished>,
 }
 pub fn CancelledParameters.lift(p: u32) -> CancelledParameters needs { golem.Api } {
-    CancelledParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16), partial: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.core.types.TypedSchemaValue.lift(p + 28)) }, span_finished: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.SpanFinished.lift(p + 72)) } }
+    CancelledParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16), partial: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.core.types.TypedSchemaValue.lift(p + 28)) }, span_finished: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.SpanFinished.lift(p + 72)) } }
 }
 pub fn CancelledParameters.lower(move v: CancelledParameters, p: u32) needs { golem.Api } {
     let CancelledParameters { timestamp: f0, start_index: f1, partial: f2, span_finished: f3 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.Rt.set_u64(p + 16, f1)
     match move f2 { .None => golem.Rt.set_u8(p + 24, 0), .Some(x1_) => { golem.Rt.set_u8(p + 24, 1); golem.core.types.TypedSchemaValue.lower(move x1_, p + 28) } }
     match f3 { .None => golem.Rt.set_u8(p + 64, 0), .Some(x2_) => { golem.Rt.set_u8(p + 64, 1); golem.api.oplog.SpanFinished.lower(x2_, p + 72) } }
@@ -462,7 +462,7 @@ pub fn SpanAttributes.lower(v: SpanAttributes, p: u32) needs { golem.Api } {
 /// `start` `request`, the recorded `response` payload surfaces as a generic
 /// `typed-schema-value` tree (no per-interface named WIT variants).
 pub struct EndParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub start_index: u64,
     pub response: Option<golem.core.types.TypedSchemaValue>,
     pub forced_commit: bool,
@@ -470,11 +470,11 @@ pub struct EndParameters {
     pub span_attributes: Option<golem.api.oplog.SpanAttributes>,
 }
 pub fn EndParameters.lift(p: u32) -> EndParameters needs { golem.Api } {
-    EndParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16), response: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.core.types.TypedSchemaValue.lift(p + 28)) }, forced_commit: golem.Rt.get_u8(p + 60) != 0, span_finished: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.SpanFinished.lift(p + 72)) }, span_attributes: if golem.Rt.get_u8(p + 104) == 0 { .None } else { .Some(golem.api.oplog.SpanAttributes.lift(p + 108)) } }
+    EndParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16), response: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.core.types.TypedSchemaValue.lift(p + 28)) }, forced_commit: golem.Rt.get_u8(p + 60) != 0, span_finished: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.SpanFinished.lift(p + 72)) }, span_attributes: if golem.Rt.get_u8(p + 104) == 0 { .None } else { .Some(golem.api.oplog.SpanAttributes.lift(p + 108)) } }
 }
 pub fn EndParameters.lower(move v: EndParameters, p: u32) needs { golem.Api } {
     let EndParameters { timestamp: f0, start_index: f1, response: f2, forced_commit: f3, span_finished: f4, span_attributes: f5 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.Rt.set_u64(p + 16, f1)
     match move f2 { .None => golem.Rt.set_u8(p + 24, 0), .Some(x1_) => { golem.Rt.set_u8(p + 24, 1); golem.core.types.TypedSchemaValue.lower(move x1_, p + 28) } }
     golem.Rt.set_u8(p + 60, if f3 { 1 } else { 0 })
@@ -492,14 +492,14 @@ pub fn EndParameters.close(move v: EndParameters) needs { golem.Api } {
 /// was never delivered to the agent, because the agent dropped the call's completion
 /// future after the `end` was already recorded.
 pub struct CompletionDiscardedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub start_index: u64,
 }
 pub fn CompletionDiscardedParameters.lift(p: u32) -> CompletionDiscardedParameters needs { golem.Api } {
-    CompletionDiscardedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16) }
+    CompletionDiscardedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16) }
 }
 pub fn CompletionDiscardedParameters.lower(v: CompletionDiscardedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.start_index)
 }
 
@@ -508,20 +508,20 @@ pub fn CompletionDiscardedParameters.lower(v: CompletionDiscardedParameters, p: 
 /// execution. Replay may prepare the recorded host result earlier, but does not hand it to the
 /// agent until this marker and prevents later oplog entries from advancing until that handoff.
 pub struct CompletionDeliveredParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub start_index: u64,
 }
 pub fn CompletionDeliveredParameters.lift(p: u32) -> CompletionDeliveredParameters needs { golem.Api } {
-    CompletionDeliveredParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16) }
+    CompletionDeliveredParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16) }
 }
 pub fn CompletionDeliveredParameters.lower(v: CompletionDeliveredParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.start_index)
 }
 
 pub struct LocalSpanData {
     pub span_id: str,
-    pub start: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub start: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub parent: Option<str>,
     /// Optionally an index of the invocation-context field within agent-invocation
     pub linked_context: Option<u64>,
@@ -529,11 +529,11 @@ pub struct LocalSpanData {
     pub inherited: bool,
 }
 pub fn LocalSpanData.lift(p: u32) -> LocalSpanData needs { golem.Api } {
-    LocalSpanData { span_id: golem.lift_str(p), start: wasi.clocks.system_clock.v0_3_0.Instant.lift(p + 8), parent: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.lift_str(p + 28)) }, linked_context: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 48)) }, attributes: { let xs3_ = Vec.new<golem.api.context.Attribute>(); let b4_ = golem.Rt.get_u32(p + 56); for i5_ in 0u32..golem.Rt.get_u32(p + 60) { xs3_.push(golem.api.context.Attribute.lift(b4_ + i5_ * 20)) }; xs3_ }, inherited: golem.Rt.get_u8(p + 64) != 0 }
+    LocalSpanData { span_id: golem.lift_str(p), start: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p + 8), parent: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.lift_str(p + 28)) }, linked_context: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 48)) }, attributes: { let xs3_ = Vec.new<golem.api.context.Attribute>(); let b4_ = golem.Rt.get_u32(p + 56); for i5_ in 0u32..golem.Rt.get_u32(p + 60) { xs3_.push(golem.api.context.Attribute.lift(b4_ + i5_ * 20)) }; xs3_ }, inherited: golem.Rt.get_u8(p + 64) != 0 }
 }
 pub fn LocalSpanData.lower(v: LocalSpanData, p: u32) needs { golem.Api } {
     golem.lower_str(p, v.span_id)
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.start, p + 8)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.start, p + 8)
     match v.parent { .None => golem.Rt.set_u8(p + 24, 0), .Some(x1_) => { golem.Rt.set_u8(p + 24, 1); golem.lower_str(p + 28, x1_) } }
     match v.linked_context { .None => golem.Rt.set_u8(p + 40, 0), .Some(x2_) => { golem.Rt.set_u8(p + 40, 1); golem.Rt.set_u64(p + 48, x2_) } }
     let b6_ = golem.Rt.alloc(v.attributes.len().to_u32() * 20); golem.Rt.set_u32(p + 56, b6_); golem.Rt.set_u32(p + 60, v.attributes.len().to_u32()); let i7_ = 0u32; for x8_ in v.attributes { golem.api.context.Attribute.lower(x8_, b6_ + i7_ * 20); i7_ = i7_ + 1 }
@@ -623,7 +623,7 @@ pub fn OplogErrorKind.lower(v: OplogErrorKind, p: u32) needs { golem.Api } {
 }
 
 pub struct ErrorParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub kind: golem.api.oplog.OplogErrorKind,
     pub error: str,
     pub retry_from: u64,
@@ -631,10 +631,10 @@ pub struct ErrorParameters {
     pub retry_policy_state: Option<golem.api.oplog.RetryPolicyState>,
 }
 pub fn ErrorParameters.lift(p: u32) -> ErrorParameters needs { golem.Api } {
-    ErrorParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), kind: golem.api.oplog.OplogErrorKind.lift(p + 16), error: golem.lift_str(p + 20), retry_from: golem.Rt.get_u64(p + 32), retry_policy_state: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.RetryPolicyState.lift(p + 44)) } }
+    ErrorParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), kind: golem.api.oplog.OplogErrorKind.lift(p + 16), error: golem.lift_str(p + 20), retry_from: golem.Rt.get_u64(p + 32), retry_policy_state: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.RetryPolicyState.lift(p + 44)) } }
 }
 pub fn ErrorParameters.lower(v: ErrorParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.OplogErrorKind.lower(v.kind, p + 16)
     golem.lower_str(p + 20, v.error)
     golem.Rt.set_u64(p + 32, v.retry_from)
@@ -654,40 +654,40 @@ pub fn OplogRegion.lower(v: OplogRegion, p: u32) needs { golem.Api } {
 }
 
 pub struct JumpParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub jump: golem.api.oplog.OplogRegion,
 }
 pub fn JumpParameters.lift(p: u32) -> JumpParameters needs { golem.Api } {
-    JumpParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), jump: golem.api.oplog.OplogRegion.lift(p + 16) }
+    JumpParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), jump: golem.api.oplog.OplogRegion.lift(p + 16) }
 }
 pub fn JumpParameters.lower(v: JumpParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.OplogRegion.lower(v.jump, p + 16)
 }
 
 /// Parameters for a set-retry-policy oplog entry.
 pub struct SetRetryPolicyParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub policy: golem.api.retry.NamedRetryPolicy,
 }
 pub fn SetRetryPolicyParameters.lift(p: u32) -> SetRetryPolicyParameters needs { golem.Api } {
-    SetRetryPolicyParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), policy: golem.api.retry.NamedRetryPolicy.lift(p + 16) }
+    SetRetryPolicyParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), policy: golem.api.retry.NamedRetryPolicy.lift(p + 16) }
 }
 pub fn SetRetryPolicyParameters.lower(v: SetRetryPolicyParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.retry.NamedRetryPolicy.lower(v.policy, p + 16)
 }
 
 /// Parameters for a remove-retry-policy oplog entry.
 pub struct RemoveRetryPolicyParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub name: str,
 }
 pub fn RemoveRetryPolicyParameters.lift(p: u32) -> RemoveRetryPolicyParameters needs { golem.Api } {
-    RemoveRetryPolicyParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), name: golem.lift_str(p + 16) }
+    RemoveRetryPolicyParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), name: golem.lift_str(p + 16) }
 }
 pub fn RemoveRetryPolicyParameters.lower(v: RemoveRetryPolicyParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.lower_str(p + 16, v.name)
 }
 
@@ -730,29 +730,29 @@ pub fn QueuedCardEvent.lower(v: QueuedCardEvent, p: u32) needs { golem.Api } {
 
 /// Parameters for a card-event-queued oplog entry.
 pub struct CardEventQueuedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub event: golem.api.oplog.QueuedCardEvent,
 }
 pub fn CardEventQueuedParameters.lift(p: u32) -> CardEventQueuedParameters needs { golem.Api } {
-    CardEventQueuedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), event: golem.api.oplog.QueuedCardEvent.lift(p + 16) }
+    CardEventQueuedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), event: golem.api.oplog.QueuedCardEvent.lift(p + 16) }
 }
 pub fn CardEventQueuedParameters.lower(v: CardEventQueuedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.QueuedCardEvent.lower(v.event, p + 16)
 }
 
 /// Parameters for a card-installed oplog entry.
 pub struct CardInstalledParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub queued_event_index: Option<u64>,
     pub card_id: golem.core.types.CardId,
     pub wallet_generation: u64,
 }
 pub fn CardInstalledParameters.lift(p: u32) -> CardInstalledParameters needs { golem.Api } {
-    CardInstalledParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), queued_event_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, card_id: golem.core.types.CardId.lift(p + 32), wallet_generation: golem.Rt.get_u64(p + 48) }
+    CardInstalledParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), queued_event_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, card_id: golem.core.types.CardId.lift(p + 32), wallet_generation: golem.Rt.get_u64(p + 48) }
 }
 pub fn CardInstalledParameters.lower(v: CardInstalledParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     match v.queued_event_index { .None => golem.Rt.set_u8(p + 16, 0), .Some(x1_) => { golem.Rt.set_u8(p + 16, 1); golem.Rt.set_u64(p + 24, x1_) } }
     golem.core.types.CardId.lower(v.card_id, p + 32)
     golem.Rt.set_u64(p + 48, v.wallet_generation)
@@ -760,16 +760,16 @@ pub fn CardInstalledParameters.lower(v: CardInstalledParameters, p: u32) needs {
 
 /// Raw parameters for a card-installed oplog entry.
 pub struct RawCardInstalledParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub queued_event_index: Option<u64>,
     pub card: Vec<u8>,
     pub wallet_generation: u64,
 }
 pub fn RawCardInstalledParameters.lift(p: u32) -> RawCardInstalledParameters needs { golem.Api } {
-    RawCardInstalledParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), queued_event_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, card: { let xs2_ = Vec.new<u8>(); let b3_ = golem.Rt.get_u32(p + 32); for i4_ in 0u32..golem.Rt.get_u32(p + 36) { xs2_.push(golem.Rt.get_u8(b3_ + i4_ * 1)) }; xs2_ }, wallet_generation: golem.Rt.get_u64(p + 40) }
+    RawCardInstalledParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), queued_event_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, card: { let xs2_ = Vec.new<u8>(); let b3_ = golem.Rt.get_u32(p + 32); for i4_ in 0u32..golem.Rt.get_u32(p + 36) { xs2_.push(golem.Rt.get_u8(b3_ + i4_ * 1)) }; xs2_ }, wallet_generation: golem.Rt.get_u64(p + 40) }
 }
 pub fn RawCardInstalledParameters.lower(v: RawCardInstalledParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     match v.queued_event_index { .None => golem.Rt.set_u8(p + 16, 0), .Some(x1_) => { golem.Rt.set_u8(p + 16, 1); golem.Rt.set_u64(p + 24, x1_) } }
     let b5_ = golem.Rt.alloc(v.card.len().to_u32() * 1); golem.Rt.set_u32(p + 32, b5_); golem.Rt.set_u32(p + 36, v.card.len().to_u32()); let i6_ = 0u32; for x7_ in v.card { golem.Rt.set_u8(b5_ + i6_ * 1, x7_); i6_ = i6_ + 1 }
     golem.Rt.set_u64(p + 40, v.wallet_generation)
@@ -800,16 +800,16 @@ pub fn CardInstallFailure.lower(v: CardInstallFailure, p: u32) needs { golem.Api
 
 /// Parameters for a card-install-failed oplog entry.
 pub struct CardInstallFailedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub queued_event_index: u64,
     pub card_id: golem.core.types.CardId,
     pub reason: golem.api.oplog.CardInstallFailure,
 }
 pub fn CardInstallFailedParameters.lift(p: u32) -> CardInstallFailedParameters needs { golem.Api } {
-    CardInstallFailedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), queued_event_index: golem.Rt.get_u64(p + 16), card_id: golem.core.types.CardId.lift(p + 24), reason: golem.api.oplog.CardInstallFailure.lift(p + 40) }
+    CardInstallFailedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), queued_event_index: golem.Rt.get_u64(p + 16), card_id: golem.core.types.CardId.lift(p + 24), reason: golem.api.oplog.CardInstallFailure.lift(p + 40) }
 }
 pub fn CardInstallFailedParameters.lower(v: CardInstallFailedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.queued_event_index)
     golem.core.types.CardId.lower(v.card_id, p + 24)
     golem.api.oplog.CardInstallFailure.lower(v.reason, p + 40)
@@ -817,16 +817,16 @@ pub fn CardInstallFailedParameters.lower(v: CardInstallFailedParameters, p: u32)
 
 /// Parameters for a card-revoked oplog entry.
 pub struct CardRevokedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub queued_event_index: u64,
     pub card_id: golem.core.types.CardId,
     pub wallet_generation: u64,
 }
 pub fn CardRevokedParameters.lift(p: u32) -> CardRevokedParameters needs { golem.Api } {
-    CardRevokedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), queued_event_index: golem.Rt.get_u64(p + 16), card_id: golem.core.types.CardId.lift(p + 24), wallet_generation: golem.Rt.get_u64(p + 40) }
+    CardRevokedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), queued_event_index: golem.Rt.get_u64(p + 16), card_id: golem.core.types.CardId.lift(p + 24), wallet_generation: golem.Rt.get_u64(p + 40) }
 }
 pub fn CardRevokedParameters.lower(v: CardRevokedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.queued_event_index)
     golem.core.types.CardId.lower(v.card_id, p + 24)
     golem.Rt.set_u64(p + 40, v.wallet_generation)
@@ -834,15 +834,15 @@ pub fn CardRevokedParameters.lower(v: CardRevokedParameters, p: u32) needs { gol
 
 /// Parameters for a card-expired oplog entry.
 pub struct CardExpiredParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub card_id: golem.core.types.CardId,
     pub wallet_generation: u64,
 }
 pub fn CardExpiredParameters.lift(p: u32) -> CardExpiredParameters needs { golem.Api } {
-    CardExpiredParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), card_id: golem.core.types.CardId.lift(p + 16), wallet_generation: golem.Rt.get_u64(p + 32) }
+    CardExpiredParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), card_id: golem.core.types.CardId.lift(p + 16), wallet_generation: golem.Rt.get_u64(p + 32) }
 }
 pub fn CardExpiredParameters.lower(v: CardExpiredParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.core.types.CardId.lower(v.card_id, p + 16)
     golem.Rt.set_u64(p + 32, v.wallet_generation)
 }
@@ -868,17 +868,17 @@ pub fn HostStreamKind.lower(v: HostStreamKind, p: u32) needs { golem.Api } {
 /// host-owned stream (e.g. the outgoing request body of a P3 HTTP client send),
 /// attached to the durable host call identified by its start entry's index.
 pub struct HostStreamFrameParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub parent_start_index: u64,
     pub kind: golem.api.oplog.HostStreamKind,
     pub payload: golem.core.types.TypedSchemaValue,
 }
 pub fn HostStreamFrameParameters.lift(p: u32) -> HostStreamFrameParameters needs { golem.Api } {
-    HostStreamFrameParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), parent_start_index: golem.Rt.get_u64(p + 16), kind: golem.api.oplog.HostStreamKind.lift(p + 24), payload: golem.core.types.TypedSchemaValue.lift(p + 28) }
+    HostStreamFrameParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), parent_start_index: golem.Rt.get_u64(p + 16), kind: golem.api.oplog.HostStreamKind.lift(p + 24), payload: golem.core.types.TypedSchemaValue.lift(p + 28) }
 }
 pub fn HostStreamFrameParameters.lower(move v: HostStreamFrameParameters, p: u32) needs { golem.Api } {
     let HostStreamFrameParameters { timestamp: f0, parent_start_index: f1, kind: f2, payload: f3 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.Rt.set_u64(p + 16, f1)
     golem.api.oplog.HostStreamKind.lower(f2, p + 24)
     golem.core.types.TypedSchemaValue.lower(move f3, p + 28)
@@ -891,16 +891,16 @@ pub fn HostStreamFrameParameters.close(move v: HostStreamFrameParameters) needs 
 
 /// A consumed attachment read with inline observation metadata.
 pub struct ToolAttachmentReadParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub observation: golem.core.types.TypedSchemaValue,
     pub payload: Option<Vec<u8>>,
 }
 pub fn ToolAttachmentReadParameters.lift(p: u32) -> ToolAttachmentReadParameters needs { golem.Api } {
-    ToolAttachmentReadParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), observation: golem.core.types.TypedSchemaValue.lift(p + 16), payload: if golem.Rt.get_u8(p + 48) == 0 { .None } else { .Some({ let xs1_ = Vec.new<u8>(); let b2_ = golem.Rt.get_u32(p + 52); for i3_ in 0u32..golem.Rt.get_u32(p + 56) { xs1_.push(golem.Rt.get_u8(b2_ + i3_ * 1)) }; xs1_ }) } }
+    ToolAttachmentReadParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), observation: golem.core.types.TypedSchemaValue.lift(p + 16), payload: if golem.Rt.get_u8(p + 48) == 0 { .None } else { .Some({ let xs1_ = Vec.new<u8>(); let b2_ = golem.Rt.get_u32(p + 52); for i3_ in 0u32..golem.Rt.get_u32(p + 56) { xs1_.push(golem.Rt.get_u8(b2_ + i3_ * 1)) }; xs1_ }) } }
 }
 pub fn ToolAttachmentReadParameters.lower(move v: ToolAttachmentReadParameters, p: u32) needs { golem.Api } {
     let ToolAttachmentReadParameters { timestamp: f0, observation: f1, payload: f2 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.core.types.TypedSchemaValue.lower(move f1, p + 16)
     match f2 { .None => golem.Rt.set_u8(p + 48, 0), .Some(x4_) => { golem.Rt.set_u8(p + 48, 1); let b5_ = golem.Rt.alloc(x4_.len().to_u32() * 1); golem.Rt.set_u32(p + 52, b5_); golem.Rt.set_u32(p + 56, x4_.len().to_u32()); let i6_ = 0u32; for x7_ in x4_ { golem.Rt.set_u8(b5_ + i6_ * 1, x7_); i6_ = i6_ + 1 } } }
 }
@@ -912,16 +912,16 @@ pub fn ToolAttachmentReadParameters.close(move v: ToolAttachmentReadParameters) 
 
 /// An effective attachment control transition without a byte payload.
 pub struct ToolAttachmentControlParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub attachment: golem.core.types.TypedSchemaValue,
     pub transition: golem.core.types.TypedSchemaValue,
 }
 pub fn ToolAttachmentControlParameters.lift(p: u32) -> ToolAttachmentControlParameters needs { golem.Api } {
-    ToolAttachmentControlParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), attachment: golem.core.types.TypedSchemaValue.lift(p + 16), transition: golem.core.types.TypedSchemaValue.lift(p + 48) }
+    ToolAttachmentControlParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), attachment: golem.core.types.TypedSchemaValue.lift(p + 16), transition: golem.core.types.TypedSchemaValue.lift(p + 48) }
 }
 pub fn ToolAttachmentControlParameters.lower(move v: ToolAttachmentControlParameters, p: u32) needs { golem.Api } {
     let ToolAttachmentControlParameters { timestamp: f0, attachment: f1, transition: f2 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.core.types.TypedSchemaValue.lower(move f1, p + 16)
     golem.core.types.TypedSchemaValue.lower(move f2, p + 48)
 }
@@ -934,15 +934,15 @@ pub fn ToolAttachmentControlParameters.close(move v: ToolAttachmentControlParame
 
 /// A public durable-stream producer record rendered as a typed schema value.
 pub struct DurableStreamRecordParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub record: golem.core.types.TypedSchemaValue,
 }
 pub fn DurableStreamRecordParameters.lift(p: u32) -> DurableStreamRecordParameters needs { golem.Api } {
-    DurableStreamRecordParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), record: golem.core.types.TypedSchemaValue.lift(p + 16) }
+    DurableStreamRecordParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), record: golem.core.types.TypedSchemaValue.lift(p + 16) }
 }
 pub fn DurableStreamRecordParameters.lower(move v: DurableStreamRecordParameters, p: u32) needs { golem.Api } {
     let DurableStreamRecordParameters { timestamp: f0, record: f1 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.core.types.TypedSchemaValue.lower(move f1, p + 16)
 }
 /// Releases the handles in the value.
@@ -1146,16 +1146,16 @@ pub fn UpdateDescription.lower(v: UpdateDescription, p: u32) needs { golem.Api }
 }
 
 pub struct PendingUpdateParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub target_revision: u64,
     pub description: golem.api.oplog.UpdateDescription,
     pub update_attempt_index: u64,
 }
 pub fn PendingUpdateParameters.lift(p: u32) -> PendingUpdateParameters needs { golem.Api } {
-    PendingUpdateParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), target_revision: golem.Rt.get_u64(p + 16), description: golem.api.oplog.UpdateDescription.lift(p + 24), update_attempt_index: golem.Rt.get_u64(p + 56) }
+    PendingUpdateParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), target_revision: golem.Rt.get_u64(p + 16), description: golem.api.oplog.UpdateDescription.lift(p + 24), update_attempt_index: golem.Rt.get_u64(p + 56) }
 }
 pub fn PendingUpdateParameters.lower(v: PendingUpdateParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.target_revision)
     golem.api.oplog.UpdateDescription.lower(v.description, p + 24)
     golem.Rt.set_u64(p + 56, v.update_attempt_index)
@@ -1178,17 +1178,17 @@ pub fn SnapshotAssistedUpdateDetails.lower(v: SnapshotAssistedUpdateDetails, p: 
 }
 
 pub struct SuccessfulUpdateParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub target_revision: u64,
     pub new_component_size: u64,
     pub new_active_plugins: Vec<golem.api.oplog.PluginInstallationDescription>,
     pub snapshot_assisted_details: Option<golem.api.oplog.SnapshotAssistedUpdateDetails>,
 }
 pub fn SuccessfulUpdateParameters.lift(p: u32) -> SuccessfulUpdateParameters needs { golem.Api } {
-    SuccessfulUpdateParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), target_revision: golem.Rt.get_u64(p + 16), new_component_size: golem.Rt.get_u64(p + 24), new_active_plugins: { let xs1_ = Vec.new<golem.api.oplog.PluginInstallationDescription>(); let b2_ = golem.Rt.get_u32(p + 32); for i3_ in 0u32..golem.Rt.get_u32(p + 36) { xs1_.push(golem.api.oplog.PluginInstallationDescription.lift(b2_ + i3_ * 48)) }; xs1_ }, snapshot_assisted_details: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.SnapshotAssistedUpdateDetails.lift(p + 48)) } }
+    SuccessfulUpdateParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), target_revision: golem.Rt.get_u64(p + 16), new_component_size: golem.Rt.get_u64(p + 24), new_active_plugins: { let xs1_ = Vec.new<golem.api.oplog.PluginInstallationDescription>(); let b2_ = golem.Rt.get_u32(p + 32); for i3_ in 0u32..golem.Rt.get_u32(p + 36) { xs1_.push(golem.api.oplog.PluginInstallationDescription.lift(b2_ + i3_ * 48)) }; xs1_ }, snapshot_assisted_details: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.SnapshotAssistedUpdateDetails.lift(p + 48)) } }
 }
 pub fn SuccessfulUpdateParameters.lower(v: SuccessfulUpdateParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.target_revision)
     golem.Rt.set_u64(p + 24, v.new_component_size)
     let b4_ = golem.Rt.alloc(v.new_active_plugins.len().to_u32() * 48); golem.Rt.set_u32(p + 32, b4_); golem.Rt.set_u32(p + 36, v.new_active_plugins.len().to_u32()); let i5_ = 0u32; for x6_ in v.new_active_plugins { golem.api.oplog.PluginInstallationDescription.lower(x6_, b4_ + i5_ * 48); i5_ = i5_ + 1 }
@@ -1212,17 +1212,17 @@ pub fn FailedSnapshotAssistedUpdateDetails.lower(v: FailedSnapshotAssistedUpdate
 }
 
 pub struct FailedUpdateParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub target_revision: u64,
     pub details: Option<str>,
     pub snapshot_assisted_details: Option<golem.api.oplog.FailedSnapshotAssistedUpdateDetails>,
     pub update_attempt_index: Option<u64>,
 }
 pub fn FailedUpdateParameters.lift(p: u32) -> FailedUpdateParameters needs { golem.Api } {
-    FailedUpdateParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), target_revision: golem.Rt.get_u64(p + 16), details: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.lift_str(p + 28)) }, snapshot_assisted_details: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.FailedSnapshotAssistedUpdateDetails.lift(p + 48)) }, update_attempt_index: if golem.Rt.get_u8(p + 80) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 88)) } }
+    FailedUpdateParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), target_revision: golem.Rt.get_u64(p + 16), details: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.lift_str(p + 28)) }, snapshot_assisted_details: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.FailedSnapshotAssistedUpdateDetails.lift(p + 48)) }, update_attempt_index: if golem.Rt.get_u8(p + 80) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 88)) } }
 }
 pub fn FailedUpdateParameters.lower(v: FailedUpdateParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.target_revision)
     match v.details { .None => golem.Rt.set_u8(p + 24, 0), .Some(x1_) => { golem.Rt.set_u8(p + 24, 1); golem.lower_str(p + 28, x1_) } }
     match v.snapshot_assisted_details { .None => golem.Rt.set_u8(p + 40, 0), .Some(x2_) => { golem.Rt.set_u8(p + 40, 1); golem.api.oplog.FailedSnapshotAssistedUpdateDetails.lower(x2_, p + 48) } }
@@ -1230,44 +1230,44 @@ pub fn FailedUpdateParameters.lower(v: FailedUpdateParameters, p: u32) needs { g
 }
 
 pub struct GrowMemoryParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub delta: u64,
 }
 pub fn GrowMemoryParameters.lift(p: u32) -> GrowMemoryParameters needs { golem.Api } {
-    GrowMemoryParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), delta: golem.Rt.get_u64(p + 16) }
+    GrowMemoryParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), delta: golem.Rt.get_u64(p + 16) }
 }
 pub fn GrowMemoryParameters.lower(v: GrowMemoryParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.delta)
 }
 
 pub struct CreateResourceParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub id: u64,
     pub name: str,
     pub owner: str,
 }
 pub fn CreateResourceParameters.lift(p: u32) -> CreateResourceParameters needs { golem.Api } {
-    CreateResourceParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), id: golem.Rt.get_u64(p + 16), name: golem.lift_str(p + 24), owner: golem.lift_str(p + 32) }
+    CreateResourceParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), id: golem.Rt.get_u64(p + 16), name: golem.lift_str(p + 24), owner: golem.lift_str(p + 32) }
 }
 pub fn CreateResourceParameters.lower(v: CreateResourceParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.id)
     golem.lower_str(p + 24, v.name)
     golem.lower_str(p + 32, v.owner)
 }
 
 pub struct DropResourceParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub id: u64,
     pub name: str,
     pub owner: str,
 }
 pub fn DropResourceParameters.lift(p: u32) -> DropResourceParameters needs { golem.Api } {
-    DropResourceParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), id: golem.Rt.get_u64(p + 16), name: golem.lift_str(p + 24), owner: golem.lift_str(p + 32) }
+    DropResourceParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), id: golem.Rt.get_u64(p + 16), name: golem.lift_str(p + 24), owner: golem.lift_str(p + 32) }
 }
 pub fn DropResourceParameters.lower(v: DropResourceParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.id)
     golem.lower_str(p + 24, v.name)
     golem.lower_str(p + 32, v.owner)
@@ -1321,17 +1321,17 @@ pub fn LogTraceContext.lower(v: LogTraceContext, p: u32) needs { golem.Api } {
 }
 
 pub struct LogParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub level: golem.api.oplog.LogLevel,
     pub context: str,
     pub message: str,
     pub trace_context: Option<golem.api.oplog.LogTraceContext>,
 }
 pub fn LogParameters.lift(p: u32) -> LogParameters needs { golem.Api } {
-    LogParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), level: golem.api.oplog.LogLevel.lift(p + 16), context: golem.lift_str(p + 20), message: golem.lift_str(p + 28), trace_context: if golem.Rt.get_u8(p + 36) == 0 { .None } else { .Some(golem.api.oplog.LogTraceContext.lift(p + 40)) } }
+    LogParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), level: golem.api.oplog.LogLevel.lift(p + 16), context: golem.lift_str(p + 20), message: golem.lift_str(p + 28), trace_context: if golem.Rt.get_u8(p + 36) == 0 { .None } else { .Some(golem.api.oplog.LogTraceContext.lift(p + 40)) } }
 }
 pub fn LogParameters.lower(v: LogParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.LogLevel.lower(v.level, p + 16)
     golem.lower_str(p + 20, v.context)
     golem.lower_str(p + 28, v.message)
@@ -1339,74 +1339,74 @@ pub fn LogParameters.lower(v: LogParameters, p: u32) needs { golem.Api } {
 }
 
 pub struct ActivatePluginParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub plugin: golem.api.oplog.PluginInstallationDescription,
 }
 pub fn ActivatePluginParameters.lift(p: u32) -> ActivatePluginParameters needs { golem.Api } {
-    ActivatePluginParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin: golem.api.oplog.PluginInstallationDescription.lift(p + 16) }
+    ActivatePluginParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin: golem.api.oplog.PluginInstallationDescription.lift(p + 16) }
 }
 pub fn ActivatePluginParameters.lower(v: ActivatePluginParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.PluginInstallationDescription.lower(v.plugin, p + 16)
 }
 
 pub struct DeactivatePluginParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub plugin: golem.api.oplog.PluginInstallationDescription,
 }
 pub fn DeactivatePluginParameters.lift(p: u32) -> DeactivatePluginParameters needs { golem.Api } {
-    DeactivatePluginParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin: golem.api.oplog.PluginInstallationDescription.lift(p + 16) }
+    DeactivatePluginParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin: golem.api.oplog.PluginInstallationDescription.lift(p + 16) }
 }
 pub fn DeactivatePluginParameters.lower(v: DeactivatePluginParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.PluginInstallationDescription.lower(v.plugin, p + 16)
 }
 
 pub struct RevertParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub dropped_region: golem.api.oplog.OplogRegion,
 }
 pub fn RevertParameters.lift(p: u32) -> RevertParameters needs { golem.Api } {
-    RevertParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), dropped_region: golem.api.oplog.OplogRegion.lift(p + 16) }
+    RevertParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), dropped_region: golem.api.oplog.OplogRegion.lift(p + 16) }
 }
 pub fn RevertParameters.lower(v: RevertParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.OplogRegion.lower(v.dropped_region, p + 16)
 }
 
 pub struct CancelPendingInvocationParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub idempotency_key: str,
 }
 pub fn CancelPendingInvocationParameters.lift(p: u32) -> CancelPendingInvocationParameters needs { golem.Api } {
-    CancelPendingInvocationParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), idempotency_key: golem.lift_str(p + 16) }
+    CancelPendingInvocationParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), idempotency_key: golem.lift_str(p + 16) }
 }
 pub fn CancelPendingInvocationParameters.lower(v: CancelPendingInvocationParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.lower_str(p + 16, v.idempotency_key)
 }
 
 pub struct BeginRemoteTransactionParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub transaction_id: str,
 }
 pub fn BeginRemoteTransactionParameters.lift(p: u32) -> BeginRemoteTransactionParameters needs { golem.Api } {
-    BeginRemoteTransactionParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), transaction_id: golem.lift_str(p + 16) }
+    BeginRemoteTransactionParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), transaction_id: golem.lift_str(p + 16) }
 }
 pub fn BeginRemoteTransactionParameters.lower(v: BeginRemoteTransactionParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.lower_str(p + 16, v.transaction_id)
 }
 
 pub struct RemoteTransactionParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub begin_index: u64,
 }
 pub fn RemoteTransactionParameters.lift(p: u32) -> RemoteTransactionParameters needs { golem.Api } {
-    RemoteTransactionParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), begin_index: golem.Rt.get_u64(p + 16) }
+    RemoteTransactionParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), begin_index: golem.Rt.get_u64(p + 16) }
 }
 pub fn RemoteTransactionParameters.lower(v: RemoteTransactionParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.begin_index)
 }
 
@@ -1477,16 +1477,16 @@ pub fn AgentInvocation.close(move v: AgentInvocation) needs { golem.Api } {
 }
 
 pub struct AgentInvocationStartedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub invocation: golem.api.oplog.AgentInvocation,
     pub wallet_pin: golem.api.oplog.PublicInvocationWalletPin,
 }
 pub fn AgentInvocationStartedParameters.lift(p: u32) -> AgentInvocationStartedParameters needs { golem.Api } {
-    AgentInvocationStartedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), invocation: golem.api.oplog.AgentInvocation.lift(p + 16), wallet_pin: golem.api.oplog.PublicInvocationWalletPin.lift(p + 104) }
+    AgentInvocationStartedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), invocation: golem.api.oplog.AgentInvocation.lift(p + 16), wallet_pin: golem.api.oplog.PublicInvocationWalletPin.lift(p + 104) }
 }
 pub fn AgentInvocationStartedParameters.lower(move v: AgentInvocationStartedParameters, p: u32) needs { golem.Api } {
     let AgentInvocationStartedParameters { timestamp: f0, invocation: f1, wallet_pin: f2 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.api.oplog.AgentInvocation.lower(move f1, p + 16)
     golem.api.oplog.PublicInvocationWalletPin.lower(f2, p + 104)
 }
@@ -1551,18 +1551,18 @@ pub fn AgentInvocationResult.close(move v: AgentInvocationResult) needs { golem.
 }
 
 pub struct AgentInvocationFinishedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub result: golem.api.oplog.AgentInvocationResult,
     pub method_name: Option<str>,
     pub consumed_fuel: i64,
     pub component_revision: u64,
 }
 pub fn AgentInvocationFinishedParameters.lift(p: u32) -> AgentInvocationFinishedParameters needs { golem.Api } {
-    AgentInvocationFinishedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), result: golem.api.oplog.AgentInvocationResult.lift(p + 16), method_name: if golem.Rt.get_u8(p + 72) == 0 { .None } else { .Some(golem.lift_str(p + 76)) }, consumed_fuel: golem.Rt.get_i64(p + 88), component_revision: golem.Rt.get_u64(p + 96) }
+    AgentInvocationFinishedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), result: golem.api.oplog.AgentInvocationResult.lift(p + 16), method_name: if golem.Rt.get_u8(p + 72) == 0 { .None } else { .Some(golem.lift_str(p + 76)) }, consumed_fuel: golem.Rt.get_i64(p + 88), component_revision: golem.Rt.get_u64(p + 96) }
 }
 pub fn AgentInvocationFinishedParameters.lower(move v: AgentInvocationFinishedParameters, p: u32) needs { golem.Api } {
     let AgentInvocationFinishedParameters { timestamp: f0, result: f1, method_name: f2, consumed_fuel: f3, component_revision: f4 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.api.oplog.AgentInvocationResult.lower(move f1, p + 16)
     match f2 { .None => golem.Rt.set_u8(p + 72, 0), .Some(x1_) => { golem.Rt.set_u8(p + 72, 1); golem.lower_str(p + 76, x1_) } }
     golem.Rt.set_i64(p + 88, f3)
@@ -1575,15 +1575,15 @@ pub fn AgentInvocationFinishedParameters.close(move v: AgentInvocationFinishedPa
 }
 
 pub struct PendingAgentInvocationParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub invocation: golem.api.oplog.AgentInvocation,
 }
 pub fn PendingAgentInvocationParameters.lift(p: u32) -> PendingAgentInvocationParameters needs { golem.Api } {
-    PendingAgentInvocationParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), invocation: golem.api.oplog.AgentInvocation.lift(p + 16) }
+    PendingAgentInvocationParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), invocation: golem.api.oplog.AgentInvocation.lift(p + 16) }
 }
 pub fn PendingAgentInvocationParameters.lower(move v: PendingAgentInvocationParameters, p: u32) needs { golem.Api } {
     let PendingAgentInvocationParameters { timestamp: f0, invocation: f1 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.api.oplog.AgentInvocation.lower(move f1, p + 16)
 }
 /// Releases the handles in the value.
@@ -1593,51 +1593,51 @@ pub fn PendingAgentInvocationParameters.close(move v: PendingAgentInvocationPara
 }
 
 pub struct SnapshotParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub data: golem.api.oplog.SnapshotData,
     /// The filesystem snapshot taken with the application snapshot, if any
     pub filesystem_snapshot: Option<str>,
 }
 pub fn SnapshotParameters.lift(p: u32) -> SnapshotParameters needs { golem.Api } {
-    SnapshotParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), data: golem.api.oplog.SnapshotData.lift(p + 16), filesystem_snapshot: if golem.Rt.get_u8(p + 32) == 0 { .None } else { .Some(golem.lift_str(p + 36)) } }
+    SnapshotParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), data: golem.api.oplog.SnapshotData.lift(p + 16), filesystem_snapshot: if golem.Rt.get_u8(p + 32) == 0 { .None } else { .Some(golem.lift_str(p + 36)) } }
 }
 pub fn SnapshotParameters.lower(v: SnapshotParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.SnapshotData.lower(v.data, p + 16)
     match v.filesystem_snapshot { .None => golem.Rt.set_u8(p + 32, 0), .Some(x1_) => { golem.Rt.set_u8(p + 32, 1); golem.lower_str(p + 36, x1_) } }
 }
 
 /// The store holds the named filesystem snapshot from this point
 pub struct SnapshotConfirmedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub filesystem_snapshot: str,
 }
 pub fn SnapshotConfirmedParameters.lift(p: u32) -> SnapshotConfirmedParameters needs { golem.Api } {
-    SnapshotConfirmedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), filesystem_snapshot: golem.lift_str(p + 16) }
+    SnapshotConfirmedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), filesystem_snapshot: golem.lift_str(p + 16) }
 }
 pub fn SnapshotConfirmedParameters.lower(v: SnapshotConfirmedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.lower_str(p + 16, v.filesystem_snapshot)
 }
 
 /// The agent released a host resource whose only durable content is its span, and the
 /// span closed. `resource-start-index` is the `start` that opened the span.
 pub struct SpanClosedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub resource_start_index: Option<u64>,
     pub span_finished: golem.api.oplog.SpanFinished,
 }
 pub fn SpanClosedParameters.lift(p: u32) -> SpanClosedParameters needs { golem.Api } {
-    SpanClosedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), resource_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, span_finished: golem.api.oplog.SpanFinished.lift(p + 32) }
+    SpanClosedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), resource_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, span_finished: golem.api.oplog.SpanFinished.lift(p + 32) }
 }
 pub fn SpanClosedParameters.lower(v: SpanClosedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     match v.resource_start_index { .None => golem.Rt.set_u8(p + 16, 0), .Some(x1_) => { golem.Rt.set_u8(p + 16, 1); golem.Rt.set_u64(p + 24, x1_) } }
     golem.api.oplog.SpanFinished.lower(v.span_finished, p + 32)
 }
 
 pub struct OplogProcessorCheckpointParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub plugin: golem.api.oplog.PluginInstallationDescription,
     pub target_agent_id: golem.core.types.AgentId,
     pub confirmed_up_to: u64,
@@ -1645,10 +1645,10 @@ pub struct OplogProcessorCheckpointParameters {
     pub last_batch_start: u64,
 }
 pub fn OplogProcessorCheckpointParameters.lift(p: u32) -> OplogProcessorCheckpointParameters needs { golem.Api } {
-    OplogProcessorCheckpointParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin: golem.api.oplog.PluginInstallationDescription.lift(p + 16), target_agent_id: golem.core.types.AgentId.lift(p + 64), confirmed_up_to: golem.Rt.get_u64(p + 88), sending_up_to: golem.Rt.get_u64(p + 96), last_batch_start: golem.Rt.get_u64(p + 104) }
+    OplogProcessorCheckpointParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin: golem.api.oplog.PluginInstallationDescription.lift(p + 16), target_agent_id: golem.core.types.AgentId.lift(p + 64), confirmed_up_to: golem.Rt.get_u64(p + 88), sending_up_to: golem.Rt.get_u64(p + 96), last_batch_start: golem.Rt.get_u64(p + 104) }
 }
 pub fn OplogProcessorCheckpointParameters.lower(v: OplogProcessorCheckpointParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.PluginInstallationDescription.lower(v.plugin, p + 16)
     golem.core.types.AgentId.lower(v.target_agent_id, p + 64)
     golem.Rt.set_u64(p + 88, v.confirmed_up_to)
@@ -1657,13 +1657,13 @@ pub fn OplogProcessorCheckpointParameters.lower(v: OplogProcessorCheckpointParam
 }
 
 pub struct Timestamp {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
 }
 pub fn Timestamp.lift(p: u32) -> Timestamp needs { golem.Api } {
-    Timestamp { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p) }
+    Timestamp { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p) }
 }
 pub fn Timestamp.lower(v: Timestamp, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
 }
 
 pub struct OplogExternalPayload {
@@ -1816,7 +1816,7 @@ pub fn WorkerError.lower(v: WorkerError, p: u32) needs { golem.Api } {
 }
 
 pub struct RawCreateParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub agent_id: golem.core.types.AgentId,
     pub owner_kind: golem.api.oplog.OwnerKind,
     pub agent_mode: golem.api.oplog.AgentMode,
@@ -1833,11 +1833,11 @@ pub struct RawCreateParameters {
     pub instance_id: golem.core.types.Uuid,
 }
 pub fn RawCreateParameters.lift(p: u32) -> RawCreateParameters needs { golem.Api } {
-    RawCreateParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), agent_id: golem.core.types.AgentId.lift(p + 16), owner_kind: golem.api.oplog.OwnerKind.lift(p + 40), agent_mode: golem.api.oplog.AgentMode.lift(p + 41), component_revision: golem.Rt.get_u64(p + 48), env: { let xs1_ = Vec.new<(str, str)>(); let b2_ = golem.Rt.get_u32(p + 56); for i3_ in 0u32..golem.Rt.get_u32(p + 60) { xs1_.push((golem.lift_str(b2_ + i3_ * 16), golem.lift_str(b2_ + i3_ * 16 + 8))) }; xs1_ }, environment_id: golem.api.host.EnvironmentId.lift(p + 64), created_by: golem.core.types.AccountId.lift(p + 80), parent: if golem.Rt.get_u8(p + 96) == 0 { .None } else { .Some(golem.core.types.AgentId.lift(p + 104)) }, component_size: golem.Rt.get_u64(p + 128), initial_total_linear_memory_size: golem.Rt.get_u64(p + 136), initial_active_plugins: { let xs8_ = Vec.new<golem.api.oplog.EnvironmentPluginGrantId>(); let b9_ = golem.Rt.get_u32(p + 144); for i10_ in 0u32..golem.Rt.get_u32(p + 148) { xs8_.push(golem.api.oplog.EnvironmentPluginGrantId.lift(b9_ + i10_ * 16)) }; xs8_ }, local_agent_config: { let xs14_ = Vec.new_linear<golem.api.oplog.RawLocalAgentConfigEntry>(); let b15_ = golem.Rt.get_u32(p + 152); for i16_ in 0u32..golem.Rt.get_u32(p + 156) { xs14_.push_linear(golem.api.oplog.RawLocalAgentConfigEntry.lift(b15_ + i16_ * 20)) }; move xs14_ }, original_phantom_id: if golem.Rt.get_u8(p + 160) == 0 { .None } else { .Some(golem.core.types.Uuid.lift(p + 168)) }, instance_id: golem.core.types.Uuid.lift(p + 184) }
+    RawCreateParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), agent_id: golem.core.types.AgentId.lift(p + 16), owner_kind: golem.api.oplog.OwnerKind.lift(p + 40), agent_mode: golem.api.oplog.AgentMode.lift(p + 41), component_revision: golem.Rt.get_u64(p + 48), env: { let xs1_ = Vec.new<(str, str)>(); let b2_ = golem.Rt.get_u32(p + 56); for i3_ in 0u32..golem.Rt.get_u32(p + 60) { xs1_.push((golem.lift_str(b2_ + i3_ * 16), golem.lift_str(b2_ + i3_ * 16 + 8))) }; xs1_ }, environment_id: golem.api.host.EnvironmentId.lift(p + 64), created_by: golem.core.types.AccountId.lift(p + 80), parent: if golem.Rt.get_u8(p + 96) == 0 { .None } else { .Some(golem.core.types.AgentId.lift(p + 104)) }, component_size: golem.Rt.get_u64(p + 128), initial_total_linear_memory_size: golem.Rt.get_u64(p + 136), initial_active_plugins: { let xs8_ = Vec.new<golem.api.oplog.EnvironmentPluginGrantId>(); let b9_ = golem.Rt.get_u32(p + 144); for i10_ in 0u32..golem.Rt.get_u32(p + 148) { xs8_.push(golem.api.oplog.EnvironmentPluginGrantId.lift(b9_ + i10_ * 16)) }; xs8_ }, local_agent_config: { let xs14_ = Vec.new_linear<golem.api.oplog.RawLocalAgentConfigEntry>(); let b15_ = golem.Rt.get_u32(p + 152); for i16_ in 0u32..golem.Rt.get_u32(p + 156) { xs14_.push_linear(golem.api.oplog.RawLocalAgentConfigEntry.lift(b15_ + i16_ * 20)) }; move xs14_ }, original_phantom_id: if golem.Rt.get_u8(p + 160) == 0 { .None } else { .Some(golem.core.types.Uuid.lift(p + 168)) }, instance_id: golem.core.types.Uuid.lift(p + 184) }
 }
 pub fn RawCreateParameters.lower(move v: RawCreateParameters, p: u32) needs { golem.Api } {
     let RawCreateParameters { timestamp: f0, agent_id: f1, owner_kind: f2, agent_mode: f3, component_revision: f4, env: f5, environment_id: f6, created_by: f7, parent: f8, component_size: f9, initial_total_linear_memory_size: f10, initial_active_plugins: f11, local_agent_config: f12, original_phantom_id: f13, instance_id: f14 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     golem.core.types.AgentId.lower(f1, p + 16)
     golem.api.oplog.OwnerKind.lower(f2, p + 40)
     golem.api.oplog.AgentMode.lower(f3, p + 41)
@@ -1860,7 +1860,7 @@ pub fn RawCreateParameters.close(move v: RawCreateParameters) needs { golem.Api 
 }
 
 pub struct RawStartParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub parent_start_index: Option<u64>,
     pub function_name: str,
     pub invocation_id: Option<golem.api.oplog.DurableInvocationId>,
@@ -1871,10 +1871,10 @@ pub struct RawStartParameters {
     pub denial: Option<str>,
 }
 pub fn RawStartParameters.lift(p: u32) -> RawStartParameters needs { golem.Api } {
-    RawStartParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, function_name: golem.lift_str(p + 32), invocation_id: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.DurableInvocationId.lift(p + 48)) }, observational_owner: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 72)) }, request: if golem.Rt.get_u8(p + 80) == 0 { .None } else { .Some(golem.api.oplog.OplogPayload.lift(p + 88)) }, durable_function_type: golem.api.oplog.WrappedFunctionType.lift(p + 120), span_started: if golem.Rt.get_u8(p + 128) == 0 { .None } else { .Some(golem.api.oplog.SpanStarted.lift(p + 136)) }, denial: if golem.Rt.get_u8(p + 216) == 0 { .None } else { .Some(golem.lift_str(p + 220)) } }
+    RawStartParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, function_name: golem.lift_str(p + 32), invocation_id: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.DurableInvocationId.lift(p + 48)) }, observational_owner: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 72)) }, request: if golem.Rt.get_u8(p + 80) == 0 { .None } else { .Some(golem.api.oplog.OplogPayload.lift(p + 88)) }, durable_function_type: golem.api.oplog.WrappedFunctionType.lift(p + 120), span_started: if golem.Rt.get_u8(p + 128) == 0 { .None } else { .Some(golem.api.oplog.SpanStarted.lift(p + 136)) }, denial: if golem.Rt.get_u8(p + 216) == 0 { .None } else { .Some(golem.lift_str(p + 220)) } }
 }
 pub fn RawStartParameters.lower(v: RawStartParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     match v.parent_start_index { .None => golem.Rt.set_u8(p + 16, 0), .Some(x1_) => { golem.Rt.set_u8(p + 16, 1); golem.Rt.set_u64(p + 24, x1_) } }
     golem.lower_str(p + 32, v.function_name)
     match v.invocation_id { .None => golem.Rt.set_u8(p + 40, 0), .Some(x2_) => { golem.Rt.set_u8(p + 40, 1); golem.api.oplog.DurableInvocationId.lower(x2_, p + 48) } }
@@ -1886,7 +1886,7 @@ pub fn RawStartParameters.lower(v: RawStartParameters, p: u32) needs { golem.Api
 }
 
 pub struct RawEndParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub start_index: u64,
     pub response: Option<golem.api.oplog.OplogPayload>,
     pub forced_commit: bool,
@@ -1894,10 +1894,10 @@ pub struct RawEndParameters {
     pub span_attributes: Option<golem.api.oplog.SpanAttributes>,
 }
 pub fn RawEndParameters.lift(p: u32) -> RawEndParameters needs { golem.Api } {
-    RawEndParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16), response: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.api.oplog.OplogPayload.lift(p + 32)) }, forced_commit: golem.Rt.get_u8(p + 64) != 0, span_finished: if golem.Rt.get_u8(p + 72) == 0 { .None } else { .Some(golem.api.oplog.SpanFinished.lift(p + 80)) }, span_attributes: if golem.Rt.get_u8(p + 112) == 0 { .None } else { .Some(golem.api.oplog.SpanAttributes.lift(p + 116)) } }
+    RawEndParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16), response: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.api.oplog.OplogPayload.lift(p + 32)) }, forced_commit: golem.Rt.get_u8(p + 64) != 0, span_finished: if golem.Rt.get_u8(p + 72) == 0 { .None } else { .Some(golem.api.oplog.SpanFinished.lift(p + 80)) }, span_attributes: if golem.Rt.get_u8(p + 112) == 0 { .None } else { .Some(golem.api.oplog.SpanAttributes.lift(p + 116)) } }
 }
 pub fn RawEndParameters.lower(v: RawEndParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.start_index)
     match v.response { .None => golem.Rt.set_u8(p + 24, 0), .Some(x1_) => { golem.Rt.set_u8(p + 24, 1); golem.api.oplog.OplogPayload.lower(x1_, p + 32) } }
     golem.Rt.set_u8(p + 64, if v.forced_commit { 1 } else { 0 })
@@ -1906,58 +1906,58 @@ pub fn RawEndParameters.lower(v: RawEndParameters, p: u32) needs { golem.Api } {
 }
 
 pub struct RawCancelledParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub start_index: u64,
     pub partial: Option<golem.api.oplog.OplogPayload>,
     pub span_finished: Option<golem.api.oplog.SpanFinished>,
 }
 pub fn RawCancelledParameters.lift(p: u32) -> RawCancelledParameters needs { golem.Api } {
-    RawCancelledParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16), partial: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.api.oplog.OplogPayload.lift(p + 32)) }, span_finished: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.SpanFinished.lift(p + 72)) } }
+    RawCancelledParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16), partial: if golem.Rt.get_u8(p + 24) == 0 { .None } else { .Some(golem.api.oplog.OplogPayload.lift(p + 32)) }, span_finished: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.SpanFinished.lift(p + 72)) } }
 }
 pub fn RawCancelledParameters.lower(v: RawCancelledParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.start_index)
     match v.partial { .None => golem.Rt.set_u8(p + 24, 0), .Some(x1_) => { golem.Rt.set_u8(p + 24, 1); golem.api.oplog.OplogPayload.lower(x1_, p + 32) } }
     match v.span_finished { .None => golem.Rt.set_u8(p + 64, 0), .Some(x2_) => { golem.Rt.set_u8(p + 64, 1); golem.api.oplog.SpanFinished.lower(x2_, p + 72) } }
 }
 
 pub struct RawCompletionDiscardedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub start_index: u64,
 }
 pub fn RawCompletionDiscardedParameters.lift(p: u32) -> RawCompletionDiscardedParameters needs { golem.Api } {
-    RawCompletionDiscardedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16) }
+    RawCompletionDiscardedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16) }
 }
 pub fn RawCompletionDiscardedParameters.lower(v: RawCompletionDiscardedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.start_index)
 }
 
 pub struct RawCompletionDeliveredParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub start_index: u64,
 }
 pub fn RawCompletionDeliveredParameters.lift(p: u32) -> RawCompletionDeliveredParameters needs { golem.Api } {
-    RawCompletionDeliveredParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16) }
+    RawCompletionDeliveredParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), start_index: golem.Rt.get_u64(p + 16) }
 }
 pub fn RawCompletionDeliveredParameters.lower(v: RawCompletionDeliveredParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.start_index)
 }
 
 /// Parameters for a host-stream-frame oplog entry, with the frame payload in raw
 /// (possibly externally stored) form.
 pub struct RawHostStreamFrameParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub parent_start_index: u64,
     pub kind: golem.api.oplog.HostStreamKind,
     pub payload: golem.api.oplog.OplogPayload,
 }
 pub fn RawHostStreamFrameParameters.lift(p: u32) -> RawHostStreamFrameParameters needs { golem.Api } {
-    RawHostStreamFrameParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), parent_start_index: golem.Rt.get_u64(p + 16), kind: golem.api.oplog.HostStreamKind.lift(p + 24), payload: golem.api.oplog.OplogPayload.lift(p + 32) }
+    RawHostStreamFrameParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), parent_start_index: golem.Rt.get_u64(p + 16), kind: golem.api.oplog.HostStreamKind.lift(p + 24), payload: golem.api.oplog.OplogPayload.lift(p + 32) }
 }
 pub fn RawHostStreamFrameParameters.lower(v: RawHostStreamFrameParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.parent_start_index)
     golem.api.oplog.HostStreamKind.lower(v.kind, p + 24)
     golem.api.oplog.OplogPayload.lower(v.payload, p + 32)
@@ -1965,17 +1965,17 @@ pub fn RawHostStreamFrameParameters.lower(v: RawHostStreamFrameParameters, p: u3
 
 /// A consumed attachment read; only original data observations own payloads.
 pub struct RawToolAttachmentReadParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub entity_parent_start_index: Option<u64>,
     pub observation: golem.core.types.TypedSchemaValue,
     pub payload: Option<golem.api.oplog.OplogPayload>,
 }
 pub fn RawToolAttachmentReadParameters.lift(p: u32) -> RawToolAttachmentReadParameters needs { golem.Api } {
-    RawToolAttachmentReadParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), entity_parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, observation: golem.core.types.TypedSchemaValue.lift(p + 32), payload: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.OplogPayload.lift(p + 72)) } }
+    RawToolAttachmentReadParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), entity_parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, observation: golem.core.types.TypedSchemaValue.lift(p + 32), payload: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.OplogPayload.lift(p + 72)) } }
 }
 pub fn RawToolAttachmentReadParameters.lower(move v: RawToolAttachmentReadParameters, p: u32) needs { golem.Api } {
     let RawToolAttachmentReadParameters { timestamp: f0, entity_parent_start_index: f1, observation: f2, payload: f3 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     match f1 { .None => golem.Rt.set_u8(p + 16, 0), .Some(x1_) => { golem.Rt.set_u8(p + 16, 1); golem.Rt.set_u64(p + 24, x1_) } }
     golem.core.types.TypedSchemaValue.lower(move f2, p + 32)
     match f3 { .None => golem.Rt.set_u8(p + 64, 0), .Some(x2_) => { golem.Rt.set_u8(p + 64, 1); golem.api.oplog.OplogPayload.lower(x2_, p + 72) } }
@@ -1988,16 +1988,16 @@ pub fn RawToolAttachmentReadParameters.close(move v: RawToolAttachmentReadParame
 
 /// A released host resource whose span closed, attributed to the entity scope it ran in.
 pub struct RawSpanClosedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub entity_parent_start_index: Option<u64>,
     pub resource_start_index: Option<u64>,
     pub span_finished: golem.api.oplog.SpanFinished,
 }
 pub fn RawSpanClosedParameters.lift(p: u32) -> RawSpanClosedParameters needs { golem.Api } {
-    RawSpanClosedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), entity_parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, resource_start_index: if golem.Rt.get_u8(p + 32) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 40)) }, span_finished: golem.api.oplog.SpanFinished.lift(p + 48) }
+    RawSpanClosedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), entity_parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, resource_start_index: if golem.Rt.get_u8(p + 32) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 40)) }, span_finished: golem.api.oplog.SpanFinished.lift(p + 48) }
 }
 pub fn RawSpanClosedParameters.lower(v: RawSpanClosedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     match v.entity_parent_start_index { .None => golem.Rt.set_u8(p + 16, 0), .Some(x1_) => { golem.Rt.set_u8(p + 16, 1); golem.Rt.set_u64(p + 24, x1_) } }
     match v.resource_start_index { .None => golem.Rt.set_u8(p + 32, 0), .Some(x2_) => { golem.Rt.set_u8(p + 32, 1); golem.Rt.set_u64(p + 40, x2_) } }
     golem.api.oplog.SpanFinished.lower(v.span_finished, p + 48)
@@ -2005,17 +2005,17 @@ pub fn RawSpanClosedParameters.lower(v: RawSpanClosedParameters, p: u32) needs {
 
 /// An effective attachment control transition without a byte payload.
 pub struct RawToolAttachmentControlParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub entity_parent_start_index: Option<u64>,
     pub attachment: golem.core.types.TypedSchemaValue,
     pub transition: golem.core.types.TypedSchemaValue,
 }
 pub fn RawToolAttachmentControlParameters.lift(p: u32) -> RawToolAttachmentControlParameters needs { golem.Api } {
-    RawToolAttachmentControlParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), entity_parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, attachment: golem.core.types.TypedSchemaValue.lift(p + 32), transition: golem.core.types.TypedSchemaValue.lift(p + 64) }
+    RawToolAttachmentControlParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), entity_parent_start_index: if golem.Rt.get_u8(p + 16) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 24)) }, attachment: golem.core.types.TypedSchemaValue.lift(p + 32), transition: golem.core.types.TypedSchemaValue.lift(p + 64) }
 }
 pub fn RawToolAttachmentControlParameters.lower(move v: RawToolAttachmentControlParameters, p: u32) needs { golem.Api } {
     let RawToolAttachmentControlParameters { timestamp: f0, entity_parent_start_index: f1, attachment: f2, transition: f3 } = move v
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(f0, p)
     match f1 { .None => golem.Rt.set_u8(p + 16, 0), .Some(x1_) => { golem.Rt.set_u8(p + 16, 1); golem.Rt.set_u64(p + 24, x1_) } }
     golem.core.types.TypedSchemaValue.lower(move f2, p + 32)
     golem.core.types.TypedSchemaValue.lower(move f3, p + 64)
@@ -2081,21 +2081,21 @@ pub fn DurableStreamEventSummary.lower(v: DurableStreamEventSummary, p: u32) nee
 
 /// A raw durable-stream producer record, stored inline or in external payload storage.
 pub struct RawDurableStreamRecordParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub record: golem.api.oplog.OplogPayload,
     pub summary: Option<golem.api.oplog.DurableStreamEventSummary>,
 }
 pub fn RawDurableStreamRecordParameters.lift(p: u32) -> RawDurableStreamRecordParameters needs { golem.Api } {
-    RawDurableStreamRecordParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), record: golem.api.oplog.OplogPayload.lift(p + 16), summary: if golem.Rt.get_u8(p + 48) == 0 { .None } else { .Some(golem.api.oplog.DurableStreamEventSummary.lift(p + 56)) } }
+    RawDurableStreamRecordParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), record: golem.api.oplog.OplogPayload.lift(p + 16), summary: if golem.Rt.get_u8(p + 48) == 0 { .None } else { .Some(golem.api.oplog.DurableStreamEventSummary.lift(p + 56)) } }
 }
 pub fn RawDurableStreamRecordParameters.lower(v: RawDurableStreamRecordParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.OplogPayload.lower(v.record, p + 16)
     match v.summary { .None => golem.Rt.set_u8(p + 48, 0), .Some(x1_) => { golem.Rt.set_u8(p + 48, 1); golem.api.oplog.DurableStreamEventSummary.lower(x1_, p + 56) } }
 }
 
 pub struct RawAgentInvocationStartedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub idempotency_key: str,
     pub payload: golem.api.oplog.OplogPayload,
     pub trace_id: str,
@@ -2104,10 +2104,10 @@ pub struct RawAgentInvocationStartedParameters {
     pub wallet_pin: golem.api.oplog.RawInvocationWalletPin,
 }
 pub fn RawAgentInvocationStartedParameters.lift(p: u32) -> RawAgentInvocationStartedParameters needs { golem.Api } {
-    RawAgentInvocationStartedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), idempotency_key: golem.lift_str(p + 16), payload: golem.api.oplog.OplogPayload.lift(p + 24), trace_id: golem.lift_str(p + 56), trace_states: { let xs1_ = Vec.new<str>(); let b2_ = golem.Rt.get_u32(p + 64); for i3_ in 0u32..golem.Rt.get_u32(p + 68) { xs1_.push(golem.lift_str(b2_ + i3_ * 8)) }; xs1_ }, invocation_context: { let xs7_ = Vec.new<golem.api.oplog.SpanData>(); let b8_ = golem.Rt.get_u32(p + 72); for i9_ in 0u32..golem.Rt.get_u32(p + 76) { xs7_.push(golem.api.oplog.SpanData.lift(b8_ + i9_ * 80)) }; xs7_ }, wallet_pin: golem.api.oplog.RawInvocationWalletPin.lift(p + 80) }
+    RawAgentInvocationStartedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), idempotency_key: golem.lift_str(p + 16), payload: golem.api.oplog.OplogPayload.lift(p + 24), trace_id: golem.lift_str(p + 56), trace_states: { let xs1_ = Vec.new<str>(); let b2_ = golem.Rt.get_u32(p + 64); for i3_ in 0u32..golem.Rt.get_u32(p + 68) { xs1_.push(golem.lift_str(b2_ + i3_ * 8)) }; xs1_ }, invocation_context: { let xs7_ = Vec.new<golem.api.oplog.SpanData>(); let b8_ = golem.Rt.get_u32(p + 72); for i9_ in 0u32..golem.Rt.get_u32(p + 76) { xs7_.push(golem.api.oplog.SpanData.lift(b8_ + i9_ * 80)) }; xs7_ }, wallet_pin: golem.api.oplog.RawInvocationWalletPin.lift(p + 80) }
 }
 pub fn RawAgentInvocationStartedParameters.lower(v: RawAgentInvocationStartedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.lower_str(p + 16, v.idempotency_key)
     golem.api.oplog.OplogPayload.lower(v.payload, p + 24)
     golem.lower_str(p + 56, v.trace_id)
@@ -2117,17 +2117,17 @@ pub fn RawAgentInvocationStartedParameters.lower(v: RawAgentInvocationStartedPar
 }
 
 pub struct RawAgentInvocationFinishedParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub result: golem.api.oplog.OplogPayload,
     pub method_name: Option<str>,
     pub consumed_fuel: i64,
     pub component_revision: u64,
 }
 pub fn RawAgentInvocationFinishedParameters.lift(p: u32) -> RawAgentInvocationFinishedParameters needs { golem.Api } {
-    RawAgentInvocationFinishedParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), result: golem.api.oplog.OplogPayload.lift(p + 16), method_name: if golem.Rt.get_u8(p + 48) == 0 { .None } else { .Some(golem.lift_str(p + 52)) }, consumed_fuel: golem.Rt.get_i64(p + 64), component_revision: golem.Rt.get_u64(p + 72) }
+    RawAgentInvocationFinishedParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), result: golem.api.oplog.OplogPayload.lift(p + 16), method_name: if golem.Rt.get_u8(p + 48) == 0 { .None } else { .Some(golem.lift_str(p + 52)) }, consumed_fuel: golem.Rt.get_i64(p + 64), component_revision: golem.Rt.get_u64(p + 72) }
 }
 pub fn RawAgentInvocationFinishedParameters.lower(v: RawAgentInvocationFinishedParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.OplogPayload.lower(v.result, p + 16)
     match v.method_name { .None => golem.Rt.set_u8(p + 48, 0), .Some(x1_) => { golem.Rt.set_u8(p + 48, 1); golem.lower_str(p + 52, x1_) } }
     golem.Rt.set_i64(p + 64, v.consumed_fuel)
@@ -2135,7 +2135,7 @@ pub fn RawAgentInvocationFinishedParameters.lower(v: RawAgentInvocationFinishedP
 }
 
 pub struct RawErrorParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub kind: golem.api.oplog.OplogErrorKind,
     pub error: golem.api.oplog.WorkerError,
     pub retry_from: u64,
@@ -2143,10 +2143,10 @@ pub struct RawErrorParameters {
     pub retry_policy_state: Option<golem.api.oplog.RetryPolicyState>,
 }
 pub fn RawErrorParameters.lift(p: u32) -> RawErrorParameters needs { golem.Api } {
-    RawErrorParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), kind: golem.api.oplog.OplogErrorKind.lift(p + 16), error: golem.api.oplog.WorkerError.lift(p + 24), retry_from: golem.Rt.get_u64(p + 56), retry_policy_state: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.RetryPolicyState.lift(p + 68)) } }
+    RawErrorParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), kind: golem.api.oplog.OplogErrorKind.lift(p + 16), error: golem.api.oplog.WorkerError.lift(p + 24), retry_from: golem.Rt.get_u64(p + 56), retry_policy_state: if golem.Rt.get_u8(p + 64) == 0 { .None } else { .Some(golem.api.oplog.RetryPolicyState.lift(p + 68)) } }
 }
 pub fn RawErrorParameters.lower(v: RawErrorParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.OplogErrorKind.lower(v.kind, p + 16)
     golem.api.oplog.WorkerError.lower(v.error, p + 24)
     golem.Rt.set_u64(p + 56, v.retry_from)
@@ -2154,7 +2154,7 @@ pub fn RawErrorParameters.lower(v: RawErrorParameters, p: u32) needs { golem.Api
 }
 
 pub struct RawPendingAgentInvocationParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub idempotency_key: str,
     pub payload: golem.api.oplog.OplogPayload,
     pub trace_id: str,
@@ -2162,10 +2162,10 @@ pub struct RawPendingAgentInvocationParameters {
     pub invocation_context: Vec<golem.api.oplog.SpanData>,
 }
 pub fn RawPendingAgentInvocationParameters.lift(p: u32) -> RawPendingAgentInvocationParameters needs { golem.Api } {
-    RawPendingAgentInvocationParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), idempotency_key: golem.lift_str(p + 16), payload: golem.api.oplog.OplogPayload.lift(p + 24), trace_id: golem.lift_str(p + 56), trace_states: { let xs1_ = Vec.new<str>(); let b2_ = golem.Rt.get_u32(p + 64); for i3_ in 0u32..golem.Rt.get_u32(p + 68) { xs1_.push(golem.lift_str(b2_ + i3_ * 8)) }; xs1_ }, invocation_context: { let xs7_ = Vec.new<golem.api.oplog.SpanData>(); let b8_ = golem.Rt.get_u32(p + 72); for i9_ in 0u32..golem.Rt.get_u32(p + 76) { xs7_.push(golem.api.oplog.SpanData.lift(b8_ + i9_ * 80)) }; xs7_ } }
+    RawPendingAgentInvocationParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), idempotency_key: golem.lift_str(p + 16), payload: golem.api.oplog.OplogPayload.lift(p + 24), trace_id: golem.lift_str(p + 56), trace_states: { let xs1_ = Vec.new<str>(); let b2_ = golem.Rt.get_u32(p + 64); for i3_ in 0u32..golem.Rt.get_u32(p + 68) { xs1_.push(golem.lift_str(b2_ + i3_ * 8)) }; xs1_ }, invocation_context: { let xs7_ = Vec.new<golem.api.oplog.SpanData>(); let b8_ = golem.Rt.get_u32(p + 72); for i9_ in 0u32..golem.Rt.get_u32(p + 76) { xs7_.push(golem.api.oplog.SpanData.lift(b8_ + i9_ * 80)) }; xs7_ } }
 }
 pub fn RawPendingAgentInvocationParameters.lower(v: RawPendingAgentInvocationParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.lower_str(p + 16, v.idempotency_key)
     golem.api.oplog.OplogPayload.lower(v.payload, p + 24)
     golem.lower_str(p + 56, v.trace_id)
@@ -2235,31 +2235,31 @@ pub fn RawUpdateDescription.lower(v: RawUpdateDescription, p: u32) needs { golem
 }
 
 pub struct RawPendingUpdateParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub description: golem.api.oplog.RawUpdateDescription,
     pub update_attempt_index: Option<u64>,
 }
 pub fn RawPendingUpdateParameters.lift(p: u32) -> RawPendingUpdateParameters needs { golem.Api } {
-    RawPendingUpdateParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), description: golem.api.oplog.RawUpdateDescription.lift(p + 16), update_attempt_index: if golem.Rt.get_u8(p + 88) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 96)) } }
+    RawPendingUpdateParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), description: golem.api.oplog.RawUpdateDescription.lift(p + 16), update_attempt_index: if golem.Rt.get_u8(p + 88) == 0 { .None } else { .Some(golem.Rt.get_u64(p + 96)) } }
 }
 pub fn RawPendingUpdateParameters.lower(v: RawPendingUpdateParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.RawUpdateDescription.lower(v.description, p + 16)
     match v.update_attempt_index { .None => golem.Rt.set_u8(p + 88, 0), .Some(x1_) => { golem.Rt.set_u8(p + 88, 1); golem.Rt.set_u64(p + 96, x1_) } }
 }
 
 pub struct RawSuccessfulUpdateParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub target_revision: u64,
     pub new_component_size: u64,
     pub new_active_plugins: Vec<golem.api.oplog.EnvironmentPluginGrantId>,
     pub snapshot_assisted_details: Option<golem.api.oplog.SnapshotAssistedUpdateDetails>,
 }
 pub fn RawSuccessfulUpdateParameters.lift(p: u32) -> RawSuccessfulUpdateParameters needs { golem.Api } {
-    RawSuccessfulUpdateParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), target_revision: golem.Rt.get_u64(p + 16), new_component_size: golem.Rt.get_u64(p + 24), new_active_plugins: { let xs1_ = Vec.new<golem.api.oplog.EnvironmentPluginGrantId>(); let b2_ = golem.Rt.get_u32(p + 32); for i3_ in 0u32..golem.Rt.get_u32(p + 36) { xs1_.push(golem.api.oplog.EnvironmentPluginGrantId.lift(b2_ + i3_ * 16)) }; xs1_ }, snapshot_assisted_details: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.SnapshotAssistedUpdateDetails.lift(p + 48)) } }
+    RawSuccessfulUpdateParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), target_revision: golem.Rt.get_u64(p + 16), new_component_size: golem.Rt.get_u64(p + 24), new_active_plugins: { let xs1_ = Vec.new<golem.api.oplog.EnvironmentPluginGrantId>(); let b2_ = golem.Rt.get_u32(p + 32); for i3_ in 0u32..golem.Rt.get_u32(p + 36) { xs1_.push(golem.api.oplog.EnvironmentPluginGrantId.lift(b2_ + i3_ * 16)) }; xs1_ }, snapshot_assisted_details: if golem.Rt.get_u8(p + 40) == 0 { .None } else { .Some(golem.api.oplog.SnapshotAssistedUpdateDetails.lift(p + 48)) } }
 }
 pub fn RawSuccessfulUpdateParameters.lower(v: RawSuccessfulUpdateParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.target_revision)
     golem.Rt.set_u64(p + 24, v.new_component_size)
     let b4_ = golem.Rt.alloc(v.new_active_plugins.len().to_u32() * 16); golem.Rt.set_u32(p + 32, b4_); golem.Rt.set_u32(p + 36, v.new_active_plugins.len().to_u32()); let i5_ = 0u32; for x6_ in v.new_active_plugins { golem.api.oplog.EnvironmentPluginGrantId.lower(x6_, b4_ + i5_ * 16); i5_ = i5_ + 1 }
@@ -2279,73 +2279,73 @@ pub fn ResourceTypeId.lower(v: ResourceTypeId, p: u32) needs { golem.Api } {
 }
 
 pub struct RawCreateResourceParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub id: u64,
     pub resource_type_id: golem.api.oplog.ResourceTypeId,
 }
 pub fn RawCreateResourceParameters.lift(p: u32) -> RawCreateResourceParameters needs { golem.Api } {
-    RawCreateResourceParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), id: golem.Rt.get_u64(p + 16), resource_type_id: golem.api.oplog.ResourceTypeId.lift(p + 24) }
+    RawCreateResourceParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), id: golem.Rt.get_u64(p + 16), resource_type_id: golem.api.oplog.ResourceTypeId.lift(p + 24) }
 }
 pub fn RawCreateResourceParameters.lower(v: RawCreateResourceParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.id)
     golem.api.oplog.ResourceTypeId.lower(v.resource_type_id, p + 24)
 }
 
 pub struct RawDropResourceParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub id: u64,
     pub resource_type_id: golem.api.oplog.ResourceTypeId,
 }
 pub fn RawDropResourceParameters.lift(p: u32) -> RawDropResourceParameters needs { golem.Api } {
-    RawDropResourceParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), id: golem.Rt.get_u64(p + 16), resource_type_id: golem.api.oplog.ResourceTypeId.lift(p + 24) }
+    RawDropResourceParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), id: golem.Rt.get_u64(p + 16), resource_type_id: golem.api.oplog.ResourceTypeId.lift(p + 24) }
 }
 pub fn RawDropResourceParameters.lower(v: RawDropResourceParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.Rt.set_u64(p + 16, v.id)
     golem.api.oplog.ResourceTypeId.lower(v.resource_type_id, p + 24)
 }
 
 pub struct RawActivatePluginParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId,
 }
 pub fn RawActivatePluginParameters.lift(p: u32) -> RawActivatePluginParameters needs { golem.Api } {
-    RawActivatePluginParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId.lift(p + 16) }
+    RawActivatePluginParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId.lift(p + 16) }
 }
 pub fn RawActivatePluginParameters.lower(v: RawActivatePluginParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.EnvironmentPluginGrantId.lower(v.plugin_grant_id, p + 16)
 }
 
 pub struct RawDeactivatePluginParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId,
 }
 pub fn RawDeactivatePluginParameters.lift(p: u32) -> RawDeactivatePluginParameters needs { golem.Api } {
-    RawDeactivatePluginParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId.lift(p + 16) }
+    RawDeactivatePluginParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId.lift(p + 16) }
 }
 pub fn RawDeactivatePluginParameters.lower(v: RawDeactivatePluginParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.EnvironmentPluginGrantId.lower(v.plugin_grant_id, p + 16)
 }
 
 pub struct RawBeginRemoteTransactionParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub transaction_id: str,
     pub original_begin_index: u64,
 }
 pub fn RawBeginRemoteTransactionParameters.lift(p: u32) -> RawBeginRemoteTransactionParameters needs { golem.Api } {
-    RawBeginRemoteTransactionParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), transaction_id: golem.lift_str(p + 16), original_begin_index: golem.Rt.get_u64(p + 24) }
+    RawBeginRemoteTransactionParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), transaction_id: golem.lift_str(p + 16), original_begin_index: golem.Rt.get_u64(p + 24) }
 }
 pub fn RawBeginRemoteTransactionParameters.lower(v: RawBeginRemoteTransactionParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.lower_str(p + 16, v.transaction_id)
     golem.Rt.set_u64(p + 24, v.original_begin_index)
 }
 
 pub struct RawSnapshotParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub data: golem.api.oplog.OplogPayload,
     pub mime_type: str,
     pub active_cards: Vec<Vec<u8>>,
@@ -2353,10 +2353,10 @@ pub struct RawSnapshotParameters {
     pub filesystem_snapshot: Option<str>,
 }
 pub fn RawSnapshotParameters.lift(p: u32) -> RawSnapshotParameters needs { golem.Api } {
-    RawSnapshotParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), data: golem.api.oplog.OplogPayload.lift(p + 16), mime_type: golem.lift_str(p + 48), active_cards: { let xs1_ = Vec.new<Vec<u8>>(); let b2_ = golem.Rt.get_u32(p + 56); for i3_ in 0u32..golem.Rt.get_u32(p + 60) { xs1_.push({ let xs4_ = Vec.new<u8>(); let b5_ = golem.Rt.get_u32(b2_ + i3_ * 8); for i6_ in 0u32..golem.Rt.get_u32(b2_ + i3_ * 8 + 4) { xs4_.push(golem.Rt.get_u8(b5_ + i6_ * 1)) }; xs4_ }) }; xs1_ }, wallet_generation: golem.Rt.get_u64(p + 64), filesystem_snapshot: if golem.Rt.get_u8(p + 72) == 0 { .None } else { .Some(golem.lift_str(p + 76)) } }
+    RawSnapshotParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), data: golem.api.oplog.OplogPayload.lift(p + 16), mime_type: golem.lift_str(p + 48), active_cards: { let xs1_ = Vec.new<Vec<u8>>(); let b2_ = golem.Rt.get_u32(p + 56); for i3_ in 0u32..golem.Rt.get_u32(p + 60) { xs1_.push({ let xs4_ = Vec.new<u8>(); let b5_ = golem.Rt.get_u32(b2_ + i3_ * 8); for i6_ in 0u32..golem.Rt.get_u32(b2_ + i3_ * 8 + 4) { xs4_.push(golem.Rt.get_u8(b5_ + i6_ * 1)) }; xs4_ }) }; xs1_ }, wallet_generation: golem.Rt.get_u64(p + 64), filesystem_snapshot: if golem.Rt.get_u8(p + 72) == 0 { .None } else { .Some(golem.lift_str(p + 76)) } }
 }
 pub fn RawSnapshotParameters.lower(v: RawSnapshotParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.OplogPayload.lower(v.data, p + 16)
     golem.lower_str(p + 48, v.mime_type)
     let b7_ = golem.Rt.alloc(v.active_cards.len().to_u32() * 8); golem.Rt.set_u32(p + 56, b7_); golem.Rt.set_u32(p + 60, v.active_cards.len().to_u32()); let i8_ = 0u32; for x9_ in v.active_cards { let b10_ = golem.Rt.alloc(x9_.len().to_u32() * 1); golem.Rt.set_u32(b7_ + i8_ * 8, b10_); golem.Rt.set_u32(b7_ + i8_ * 8 + 4, x9_.len().to_u32()); let i11_ = 0u32; for x12_ in x9_ { golem.Rt.set_u8(b10_ + i11_ * 1, x12_); i11_ = i11_ + 1 }; i8_ = i8_ + 1 }
@@ -2365,7 +2365,7 @@ pub fn RawSnapshotParameters.lower(v: RawSnapshotParameters, p: u32) needs { gol
 }
 
 pub struct RawOplogProcessorCheckpointParameters {
-    pub timestamp: wasi.clocks.system_clock.v0_3_0.Instant,
+    pub timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant,
     pub plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId,
     pub target_agent_id: golem.core.types.AgentId,
     pub confirmed_up_to: u64,
@@ -2373,10 +2373,10 @@ pub struct RawOplogProcessorCheckpointParameters {
     pub last_batch_start: u64,
 }
 pub fn RawOplogProcessorCheckpointParameters.lift(p: u32) -> RawOplogProcessorCheckpointParameters needs { golem.Api } {
-    RawOplogProcessorCheckpointParameters { timestamp: wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId.lift(p + 16), target_agent_id: golem.core.types.AgentId.lift(p + 32), confirmed_up_to: golem.Rt.get_u64(p + 56), sending_up_to: golem.Rt.get_u64(p + 64), last_batch_start: golem.Rt.get_u64(p + 72) }
+    RawOplogProcessorCheckpointParameters { timestamp: golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(p), plugin_grant_id: golem.api.oplog.EnvironmentPluginGrantId.lift(p + 16), target_agent_id: golem.core.types.AgentId.lift(p + 32), confirmed_up_to: golem.Rt.get_u64(p + 56), sending_up_to: golem.Rt.get_u64(p + 64), last_batch_start: golem.Rt.get_u64(p + 72) }
 }
 pub fn RawOplogProcessorCheckpointParameters.lower(v: RawOplogProcessorCheckpointParameters, p: u32) needs { golem.Api } {
-    wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(v.timestamp, p)
     golem.api.oplog.EnvironmentPluginGrantId.lower(v.plugin_grant_id, p + 16)
     golem.core.types.AgentId.lower(v.target_agent_id, p + 32)
     golem.Rt.set_u64(p + 56, v.confirmed_up_to)

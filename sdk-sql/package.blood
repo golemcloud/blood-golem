@@ -4,7 +4,7 @@
 Package {
     name: "golem.sql"
     deps: [
-        Dep { name: "golem", source: .Path { path: "../sdk" }, allow_ffi: true }
+        Dep { name: "golem", allow_ffi: true }  // No path: a package that comes from Git may only name others.
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]

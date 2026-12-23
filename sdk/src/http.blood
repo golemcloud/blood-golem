@@ -25,7 +25,7 @@ pub enum HttpError {
 @derive(Copy, Eq, Show)
 pub enum HttpPhase { Connection, Answer, Part }
 
-fn http_error(e: wasi.http.types.v0_3_0.ErrorCode) -> HttpError {
+fn http_error(e: golem.wasi.http.types.v0_3_0.ErrorCode) -> HttpError {
     match e {
         .DnsTimeout | .ConnectionTimeout => .TimedOut(.Connection),
         .HttpResponseTimeout => .TimedOut(.Answer),
@@ -67,7 +67,7 @@ fn http_error(e: wasi.http.types.v0_3_0.ErrorCode) -> HttpError {
 
 /// The error of a request whose answer has not begun. Golem says that a part is
 /// late even when it is the first one.
-fn head_error(e: wasi.http.types.v0_3_0.ErrorCode) -> HttpError {
+fn head_error(e: golem.wasi.http.types.v0_3_0.ErrorCode) -> HttpError {
     match http_error(e) { .TimedOut(.Part) => .TimedOut(.Answer), other => other.clone() }
 }
 
@@ -160,14 +160,14 @@ pub fn HttpRequest.send(r: HttpRequest, mut io: golem.Io) -> HttpResponse
 }
 
 /// A request that is on its way. Several can be at the same time.
-pub linear struct HttpCall { priv call: wasi.http.client.v0_3_0.Send }
+pub linear struct HttpCall { priv call: golem.wasi.http.client.v0_3_0.Send }
 
 /// Sends the request without waiting for the answer.
 pub fn HttpRequest.start(r: HttpRequest) -> HttpCall needs { golem.Api } fails { HttpError } {
     let size: Option<u64> = if r.body.is_empty() { .None } else { .Some(r.body.len()) }
     let body: Option<golem.U8Stream> = if r.body.is_empty() { .None } else { .Some(golem.U8Stream.of(r.body)) }
     let trailers = golem.FieldsOptionErrorCodeResultFuture.of(.Ok(.None))
-    HttpCall { call: wasi.http.client.v0_3_0.send_start(raw_request(r, size, move body, move trailers)?) }
+    HttpCall { call: golem.wasi.http.client.v0_3_0.send_start(raw_request(r, size, move body, move trailers)?) }
 }
 
 /// For `Io.any`.
@@ -188,10 +188,10 @@ pub fn HttpCall.wait(mut c: HttpCall, mut io: golem.Io) -> HttpResponse
 /// Gives up the request, unless its answer has been taken.
 pub fn HttpCall.close(move c: HttpCall) needs { golem.Api } {
     let HttpCall { call } = move c
-    wasi.http.client.v0_3_0.Send.close(move call)
+    golem.wasi.http.client.v0_3_0.Send.close(move call)
 }
 
-fn method_of(name: str) -> wasi.http.types.v0_3_0.Method {
+fn method_of(name: str) -> golem.wasi.http.types.v0_3_0.Method {
     match name {
         "GET" => .Get,
         "HEAD" => .Head,
@@ -228,8 +228,8 @@ fn raw_request(
     size: Option<u64>,
     move body: Option<golem.U8Stream>,
     move trailers: golem.FieldsOptionErrorCodeResultFuture,
-) -> wasi.http.types.v0_3_0.Request needs { golem.Api } fails { HttpError } {
-    let made: Result<(wasi.http.types.v0_3_0.Fields, wasi.http.types.v0_3_0.RequestOptions), HttpError> =
+) -> golem.wasi.http.types.v0_3_0.Request needs { golem.Api } fails { HttpError } {
+    let made: Result<(golem.wasi.http.types.v0_3_0.Fields, golem.wasi.http.types.v0_3_0.RequestOptions), HttpError> =
         try raw_parts(r, size)
     match move made {
         .Err(e) => {
@@ -239,14 +239,14 @@ fn raw_request(
         },
         .Ok(parts) => {
             let (headers, options) = move parts
-            let (raw, transmitted) = wasi.http.types.v0_3_0.Request.new(
+            let (raw, transmitted) = golem.wasi.http.types.v0_3_0.Request.new(
                 move headers,
                 move body,
                 move trailers,
                 .Some(move options),
             )
             golem.UnitErrorCodeResultFuture_.close(move transmitted)
-            errdefer wasi.http.types.v0_3_0.Request.close(move raw)
+            errdefer golem.wasi.http.types.v0_3_0.Request.close(move raw)
 
             let (scheme, server, path) = http_target(r.url)?
             raw.set_method(method_of(r.method)) catch { _ => fail HttpError.BadRequest("wrong method") }
@@ -261,13 +261,13 @@ fn raw_request(
 }
 
 fn raw_parts(r: HttpRequest, size: Option<u64>) -> (
-    wasi.http.types.v0_3_0.Fields,
-    wasi.http.types.v0_3_0.RequestOptions,
+    golem.wasi.http.types.v0_3_0.Fields,
+    golem.wasi.http.types.v0_3_0.RequestOptions,
 ) needs { golem.Api } fails { HttpError } {
-    let headers = wasi.http.types.v0_3_0.Fields.from_list(sent_headers(r, size)) catch {
+    let headers = golem.wasi.http.types.v0_3_0.Fields.from_list(sent_headers(r, size)) catch {
         _ => fail HttpError.BadRequest("a header is not allowed")
     }
-    errdefer wasi.http.types.v0_3_0.Fields.close(move headers)
+    errdefer golem.wasi.http.types.v0_3_0.Fields.close(move headers)
     let options = raw_options(r.limits)?
     (move headers, move options)
 }
@@ -304,9 +304,9 @@ pub fn url_login(url: str) -> Option<str> {
 
 fn raw_options(
     limits: HttpLimits,
-) -> wasi.http.types.v0_3_0.RequestOptions needs { golem.Api } fails { HttpError } {
-    let options = wasi.http.types.v0_3_0.RequestOptions.new()
-    errdefer wasi.http.types.v0_3_0.RequestOptions.close(move options)
+) -> golem.wasi.http.types.v0_3_0.RequestOptions needs { golem.Api } fails { HttpError } {
+    let options = golem.wasi.http.types.v0_3_0.RequestOptions.new()
+    errdefer golem.wasi.http.types.v0_3_0.RequestOptions.close(move options)
 
     // Without its limit, a request could wait forever, so it is not sent at all.
     let unknown = "Golem does not support this time limit"
@@ -344,18 +344,18 @@ pub linear struct HttpResponse {
 enum BodyEnd { Complete, Broken(HttpError) }
 
 fn response(
-    move raw: wasi.http.types.v0_3_0.Response,
+    move raw: golem.wasi.http.types.v0_3_0.Response,
     move unsent: Option<Unsent>,
 ) -> HttpResponse needs { golem.Api } {
     let status = raw.get_status_code()
     let fields = raw.get_headers()
-    defer wasi.http.types.v0_3_0.Fields.close(move fields)
+    defer golem.wasi.http.types.v0_3_0.Fields.close(move fields)
     let raw_headers = fields.copy_all()
     let headers: Vec<(str, str)> = [
         (name.clone(), std.text.from_utf8_lossy(value)) for (name, value) in raw_headers
     ]
 
-    let (body, trailers) = wasi.http.types.v0_3_0.Response.consume_body(
+    let (body, trailers) = golem.wasi.http.types.v0_3_0.Response.consume_body(
         move raw,
         golem.UnitErrorCodeResultFuture_.of(.Ok(())),
     )
@@ -411,7 +411,7 @@ pub fn HttpResponse.next(mut r: HttpResponse, mut io: golem.Io) -> Option<Vec<u8
         // The body also ends when the connection breaks. The trailers tell.
         r.end = .Some(match move r.trailers.wait(mut io)? {
             .Ok(fields) => {
-                match move fields { .Some(f) => wasi.http.types.v0_3_0.Fields.close(move f), .None => () }
+                match move fields { .Some(f) => golem.wasi.http.types.v0_3_0.Fields.close(move f), .None => () }
                 .Complete
             },
             .Err(e) => .Broken(http_error(e)),
@@ -459,7 +459,7 @@ pub fn HttpResponse.read_json<T: std.Json>(mut r: HttpResponse, mut io: golem.Io
 /// ```
 pub linear struct HttpUpload {
     priv rest: Unsent,
-    priv call: wasi.http.client.v0_3_0.Send,
+    priv call: golem.wasi.http.client.v0_3_0.Send,
 
     /// The server has begun to answer.
     priv answered: bool,
@@ -496,7 +496,7 @@ pub fn HttpRequest.upload(r: HttpRequest) -> HttpUpload needs { golem.Api } fail
     let raw = raw_request(r, .None, .Some(move reader), move trailers)?
     HttpUpload {
         rest: move rest,
-        call: wasi.http.client.v0_3_0.send_start(move raw),
+        call: golem.wasi.http.client.v0_3_0.send_start(move raw),
         answered: false,
         cut: false,
         patience: r.limits.part ?? std.time.Duration { ns: 5000000000 },
@@ -540,7 +540,7 @@ pub fn HttpUpload.finish(move u: HttpUpload, mut io: golem.Io) -> HttpResponse
     fails { golem.Cancelled, HttpError }
 {
     let HttpUpload { rest, call, cut, .. } = move u
-    defer wasi.http.client.v0_3_0.Send.close(move call)
+    defer golem.wasi.http.client.v0_3_0.Send.close(move call)
     let unsent: Option<Unsent> = if cut { .Some(move rest) } else { Unsent.complete(move rest); .None }
     errdefer { match move unsent { .Some(rest) => Unsent.give_up(move rest), .None => () } }
 
@@ -555,5 +555,5 @@ pub fn HttpUpload.finish(move u: HttpUpload, mut io: golem.Io) -> HttpResponse
 pub fn HttpUpload.close(move u: HttpUpload) needs { golem.Api } {
     let HttpUpload { rest, call, .. } = move u
     Unsent.give_up(move rest)
-    wasi.http.client.v0_3_0.Send.close(move call)
+    golem.wasi.http.client.v0_3_0.Send.close(move call)
 }

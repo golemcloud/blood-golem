@@ -93,7 +93,7 @@ pub fn repeat_saga<U, T, X>(
     work: (mut Io, mut Steps<U>) -> Result<T, X> from {} fails E,
     undo: (mut Io, U) -> Result<(), X> from {} fails E,
 ) -> Result<T, RepeatError<X>> needs { golem.Api } fails { Cancelled, E } {
-    let started = wasi.clocks.monotonic_clock.v0_3_0.now()
+    let started = golem.wasi.clocks.monotonic_clock.v0_3_0.now()
     let state: Vec<u8> = []
     let attempt = 0i64
     loop {
@@ -104,7 +104,7 @@ pub fn repeat_saga<U, T, X>(
                 .Stuck { failure, undo, left } => return .Err(.Stuck { failure: move failure, undo: move undo, left }),
                 .Undone(failure) => match move next_attempt(
                     state,
-                    wasi.clocks.monotonic_clock.v0_3_0.now() - started,
+                    golem.wasi.clocks.monotonic_clock.v0_3_0.now() - started,
                     attempt,
                 ) {
                     .Err(reason) => return .Err(.BadPolicy { failure: move failure, reason: move reason }),
@@ -112,7 +112,7 @@ pub fn repeat_saga<U, T, X>(
                         .None => return .Err(.GaveUp(move failure)),
                         .Some(ns) => {
                             state = next.state.clone()
-                            wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, ns)?
+                            golem.wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, ns)?
                         },
                     },
                 },

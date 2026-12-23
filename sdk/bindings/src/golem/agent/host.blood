@@ -350,10 +350,10 @@ pub fn WasmRpc.async_invoke_and_await(this: golem.agent.host.WasmRpc, method_nam
 
 /// Schedules an invocation for later and returns its final identity.
 /// Scope lending is not supported: `scope-card` must be `none`.
-pub fn WasmRpc.schedule_invocation(this: golem.agent.host.WasmRpc, scheduled_time: wasi.clocks.system_clock.v0_3_0.Instant, method_name: str, move input: golem.core.types.SchemaValueTree, scope_card: Option<view golem.core.types.PermissionCard>) -> Result<golem.agent.host.ScheduledInvocationReceipt, golem.agent.host.RpcError> needs { golem.Api } {
+pub fn WasmRpc.schedule_invocation(this: golem.agent.host.WasmRpc, scheduled_time: golem.wasi.clocks.system_clock.v0_3_0.Instant, method_name: str, move input: golem.core.types.SchemaValueTree, scope_card: Option<view golem.core.types.PermissionCard>) -> Result<golem.agent.host.ScheduledInvocationReceipt, golem.agent.host.RpcError> needs { golem.Api } {
     let args_ = golem.Rt.block(56)
     { golem.Rt.set_u32(args_, this.raw()) }
-    { wasi.clocks.system_clock.v0_3_0.Instant.lower(scheduled_time, args_ + 8) }
+    { golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(scheduled_time, args_ + 8) }
     { golem.lower_str(args_ + 24, method_name) }
     { golem.core.types.SchemaValueTree.lower(move input, args_ + 32) }
     { match scope_card { .None => golem.Rt.set_u8(args_ + 44, 0), .Some(x1_) => { golem.Rt.set_u8(args_ + 44, 1); golem.Rt.set_u32(args_ + 48, x1_.raw()) } } }
@@ -367,10 +367,10 @@ pub fn WasmRpc.schedule_invocation(this: golem.agent.host.WasmRpc, scheduled_tim
 /// cancellation capability. Call cancel on the returned resource to
 /// cancel the invocation before the scheduled time.
 /// Scope lending is not supported: `scope-card` must be `none`.
-pub fn WasmRpc.schedule_cancelable_invocation(this: golem.agent.host.WasmRpc, scheduled_time: wasi.clocks.system_clock.v0_3_0.Instant, method_name: str, move input: golem.core.types.SchemaValueTree, scope_card: Option<view golem.core.types.PermissionCard>) -> Result<golem.agent.host.CancelableScheduledInvocationReceipt, golem.agent.host.RpcError> needs { golem.Api } {
+pub fn WasmRpc.schedule_cancelable_invocation(this: golem.agent.host.WasmRpc, scheduled_time: golem.wasi.clocks.system_clock.v0_3_0.Instant, method_name: str, move input: golem.core.types.SchemaValueTree, scope_card: Option<view golem.core.types.PermissionCard>) -> Result<golem.agent.host.CancelableScheduledInvocationReceipt, golem.agent.host.RpcError> needs { golem.Api } {
     let args_ = golem.Rt.block(56)
     { golem.Rt.set_u32(args_, this.raw()) }
-    { wasi.clocks.system_clock.v0_3_0.Instant.lower(scheduled_time, args_ + 8) }
+    { golem.wasi.clocks.system_clock.v0_3_0.Instant.lower(scheduled_time, args_ + 8) }
     { golem.lower_str(args_ + 24, method_name) }
     { golem.core.types.SchemaValueTree.lower(move input, args_ + 32) }
     { match scope_card { .None => golem.Rt.set_u8(args_ + 44, 0), .Some(x1_) => { golem.Rt.set_u8(args_ + 44, 1); golem.Rt.set_u32(args_ + 48, x1_.raw()) } } }

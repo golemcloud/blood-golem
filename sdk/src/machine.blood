@@ -29,7 +29,7 @@ pub layer Log: std.Log needs { golem.Api } {
         msg: str,
         fields: [std.log.Field],
     ) {
-        wasi.logging.logging.log(log_level(level), target, log_line(msg, fields))
+        golem.wasi.logging.logging.log(log_level(level), target, log_line(msg, fields))
     }
 
     fn begin_span(
@@ -66,7 +66,7 @@ pub layer Log: std.Log needs { golem.Api } {
     }
 }
 
-fn log_level(level: std.log.Level) -> wasi.logging.logging.Level {
+fn log_level(level: std.log.Level) -> golem.wasi.logging.logging.Level {
     match level {
         .Trace => .Trace,
         .Debug => .Debug,
@@ -237,8 +237,8 @@ pub layer Stdio: std.sys.Stdio needs { golem.Api } {
     fn read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError } { 0 }
 
     fn write_out(bytes: [u8]) fails { std.sys.IoError } {
-        let out = wasi.cli.stdout.v0_2_6.get_stdout()
-        defer wasi.io.streams.OutputStream.close(move out)
+        let out = golem.wasi.cli.stdout.v0_2_6.get_stdout()
+        defer golem.wasi.io.streams.OutputStream.close(move out)
         if !write_stream(out, bytes) { fail std.sys.io(.BrokenPipe, "<stdout>") }
     }
 
@@ -252,20 +252,20 @@ pub layer Stdio: std.sys.Stdio needs { golem.Api } {
 }
 
 fn write_stderr(bytes: [u8]) -> bool needs { golem.Api } {
-    let out = wasi.cli.stderr.v0_2_6.get_stderr()
-    defer wasi.io.streams.OutputStream.close(move out)
+    let out = golem.wasi.cli.stderr.v0_2_6.get_stderr()
+    defer golem.wasi.io.streams.OutputStream.close(move out)
     write_stream(out, bytes)
 }
 
 /// Writes everything. One write of a WASI stream takes at most 4096 bytes.
-fn write_stream(out: wasi.io.streams.OutputStream, bytes: [u8]) -> bool needs { golem.Api } {
+fn write_stream(out: golem.wasi.io.streams.OutputStream, bytes: [u8]) -> bool needs { golem.Api } {
     let at = 0u64
     while at < bytes.len() {
         let end = if bytes.len() - at > 4096 { at + 4096 } else { bytes.len() }
         match move out.blocking_write_and_flush(bytes[at..end]) {
             .Ok(_) => (),
             .Err(e) => {
-                wasi.io.streams.StreamError.close(move e)
+                golem.wasi.io.streams.StreamError.close(move e)
                 return false
             },
         }
@@ -291,7 +291,7 @@ pub layer Env: std.sys.Env needs { golem.Api } {
 
     fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> {
         let out: Vec<std.sys.EnvEntryBytes> = []
-        for (key, value) in wasi.cli.environment.v0_3_0.get_environment() {
+        for (key, value) in golem.wasi.cli.environment.v0_3_0.get_environment() {
             out.push(std.sys.EnvEntryBytes { key: bytes_of(key), value: bytes_of(value) })
         }
         out
@@ -311,7 +311,7 @@ pub layer Env: std.sys.Env needs { golem.Api } {
 
 /// The first argument in WASI's list is the name of the program.
 fn program_argument(i: u64) -> Option<str> needs { golem.Api } {
-    let args = wasi.cli.environment.v0_3_0.get_arguments()
+    let args = golem.wasi.cli.environment.v0_3_0.get_arguments()
     if i + 1 < args.len() { .Some(args[i + 1].clone()) } else { .None }
 }
 
@@ -330,7 +330,7 @@ pub fn env_var(name: str) -> Option<str> needs { golem.Api } {
 }
 
 /// All environment variables.
-pub fn env_vars() -> Vec<(str, str)> needs { golem.Api } { wasi.cli.environment.v0_3_0.get_environment() }
+pub fn env_vars() -> Vec<(str, str)> needs { golem.Api } { golem.wasi.cli.environment.v0_3_0.get_environment() }
 
 // ---------------------------------------------------------------------------
 // Clock and random numbers
@@ -338,14 +338,14 @@ pub fn env_vars() -> Vec<(str, str)> needs { golem.Api } { wasi.cli.environment.
 
 /// The clocks of Golem. The time zone is always UTC.
 pub layer Clock: std.sys.Clock needs { golem.Api } {
-    fn now() -> u64 { wasi.clocks.monotonic_clock.v0_3_0.now() }
+    fn now() -> u64 { golem.wasi.clocks.monotonic_clock.v0_3_0.now() }
     fn wall() -> std.time.Timestamp { golem.now() }
     fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
 
     /// Holds up every invocation of the agent. `golem.sleep` lets the others run.
     fn sleep(d: std.time.Duration) {
-        let p = wasi.clocks.monotonic_clock.v0_2_6.subscribe_duration(nanoseconds(d))
-        defer wasi.io.poll.Pollable.close(move p)
+        let p = golem.wasi.clocks.monotonic_clock.v0_2_6.subscribe_duration(nanoseconds(d))
+        defer golem.wasi.io.poll.Pollable.close(move p)
         p.block()
     }
 }
@@ -356,7 +356,7 @@ pub layer Random: std.sys.Random needs { golem.Api } {
         let out: Vec<u8> = []
         while out.len() < n {
             // The host may return fewer bytes than asked for.
-            for b in wasi.random.random.v0_3_0.get_random_bytes(n - out.len()) { out.push(b) }
+            for b in golem.wasi.random.random.v0_3_0.get_random_bytes(n - out.len()) { out.push(b) }
         }
         out
     }

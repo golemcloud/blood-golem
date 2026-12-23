@@ -1,0 +1,12 @@
+# @APP@
+
+A [Golem](https://golem.cloud) application in [Blood](https://blood-lang.org), with the
+[Blood SDK](https://github.com/vigoo/blood-golem).
+
+- `src/counter.blood` says what the agent offers, `src/live.blood` how it works, and
+  `src/main.blood` puts the agents into a component.
+- `blood check` and `blood test` need no Golem. `golem build` makes the component, and
+  `golem deploy --yes` brings it to the server of the environment `local`.
+- `./golem-blood doctor` says which tools are missing, and `./golem-blood help` what else it does.
+- Read the skill in `.agents/skills` that fits before you use a feature of Golem, and
+  `blood guide` before you write Blood. The language is new, so do not guess its syntax.
