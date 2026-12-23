@@ -1,0 +1,9 @@
+namespace docs_agents.main;
+
+// snippet: problems
+test "Golem takes this component" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, Agents, App } { assert golem.problems() == [] }
+    }
+}
+// end: problems

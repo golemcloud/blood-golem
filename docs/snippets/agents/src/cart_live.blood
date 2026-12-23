@@ -1,0 +1,59 @@
+/// How the cart works. Its interface is in `cart.blood`.
+namespace docs_agents;
+
+/// The most pieces of one product in a cart.
+const MOST_PIECES: u32 = 20
+
+// snippet: layer
+pub layer Cart.Live: Cart needs { golem.Api } {
+    fn new(owner: str) -> CartState {
+        CartState { owner: owner.clone(), lines: [], paid: false }
+    }
+
+    // `mut state` runs from start to end without a pause, so it changes the
+    // state directly.
+    fn add(mut state: CartState, sku: str, quantity: u32, cents: u64) -> u32 fails { Refused } {
+        if state.paid { fail Refused.AlreadyPaid }
+        if quantity > MOST_PIECES { fail Refused.TooMany { most: MOST_PIECES } }
+
+        state.lines.push(Line { sku: sku.clone(), quantity, cents })
+        state.lines.len().to_u32()
+    }
+
+    fn lines(state: CartState) -> Vec<Line> { state.lines.clone() }
+
+    fn total(state: CartState) -> u64 { sum_of(state.lines) }
+
+    fn pay(mut state: CartState) -> u64 fails { Empty, Refused } {
+        if state.paid { fail Refused.AlreadyPaid }
+        if state.lines.is_empty() { fail Empty {} }
+
+        state.paid = true
+        sum_of(state.lines)
+    }
+
+    // A method that waits takes `golem.Cx` instead of the state, and reaches the
+    // state only inside `with_state`. Golem 1.6 holds the other calls to this
+    // cart back until the method ends; Golem 2.0 will let them run during the
+    // wait, and then this code stays right.
+    fn expire(mut cx: golem.Cx<CartState>, seconds: u32) -> bool fails { golem.Cancelled } {
+        golem.sleep(mut cx.io, std.time.seconds(seconds.to_i64()))?
+
+        cx.with_state { mut s =>
+            if s.paid {
+                false
+            } else {
+                s.lines.clear()
+                true
+            }
+        }
+    }
+}
+// end: layer
+
+/// The price of all lines, in cents.
+fn sum_of(lines: [Line]) -> u64 {
+    let sum = 0u64
+    for l in lines { sum = sum + l.quantity.to_u64() * l.cents }
+    sum
+}

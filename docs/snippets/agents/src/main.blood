@@ -1,2 +1,69 @@
-/// The code that the documentation quotes about: agents.
-namespace docs_agents;
+/// The entry point of the component that holds the agents of the documentation.
+namespace docs_agents.main;
+
+// snippet: app
+/// Everything this component offers. Each agent takes the calls that are
+/// meant for it and leaves the others alone.
+layer App: golem.Component needs {
+    golem.Api,
+    docs_agents.Cart,
+    docs_agents.Stock,
+    docs_agents.Checkout,
+    docs_agents.Mailer,
+    docs_agents.Prices,
+    docs_agents.Draft,
+    docs_agents.Desk,
+    docs_agents.Restocker,
+    docs_agents.Batch,
+    docs_agents.Ledger,
+    docs_agents.Inspector,
+    docs_agents.Shelf,
+    docs_agents.Shipping,
+} {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        docs_agents.Cart.serve(mut call)?
+        docs_agents.Stock.serve(mut call)?
+        docs_agents.Checkout.serve(mut call)?
+        docs_agents.Mailer.serve(mut call)?
+        docs_agents.Prices.serve(mut call)?
+        docs_agents.Draft.serve(mut call)?
+        docs_agents.Desk.serve(mut call)?
+        docs_agents.Restocker.serve(mut call)?
+        docs_agents.Batch.serve(mut call)?
+        docs_agents.Ledger.serve(mut call)?
+        docs_agents.Inspector.serve(mut call)?
+        docs_agents.Shelf.serve(mut call)?
+        docs_agents.Shipping.serve(mut call)?
+    }
+}
+// end: app
+
+// snippet: dispatch
+/// Golem enters the component here. Each `provide` may only use what the ones
+/// around it provide, so the SDK's runtime comes first and the agents last.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, Agents, App } {
+            golem.entry.dispatch(export, state, args)
+        }
+    }
+}
+
+/// The layers of all agents.
+bundle Agents = {
+    docs_agents.Cart.Live,
+    docs_agents.Stock.Live,
+    docs_agents.Checkout.Live,
+    docs_agents.Mailer.Live,
+    docs_agents.Prices.Live,
+    docs_agents.Draft.Live,
+    docs_agents.Desk.Live,
+    docs_agents.Restocker.Live,
+    docs_agents.Batch.Live,
+    docs_agents.Ledger.Live,
+    docs_agents.Inspector.Live,
+    docs_agents.Shelf.Live,
+    docs_agents.Shipping.Live,
+}
+// end: dispatch
