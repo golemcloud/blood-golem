@@ -1,0 +1,84 @@
+manifestVersion: 1.6.0
+app: docs-tools
+environments:
+  local:
+    server: local
+components:
+  docs:tools:
+    dir: .
+    build:
+      - command: ../../../sdk/build-component.sh . golem-temp/tools.wasm
+        sources: [src, ../../../sdk/src, ../../../sdk/bindings, ../../../sdk-sql/src]
+        targets: [golem-temp/tools.wasm]
+    componentWasm: golem-temp/tools.wasm
+    # The tools that agents of this component may call. Calls go through the
+    # middleware from top to bottom.
+    tools:
+      words:
+        middleware:
+          - name: journal
+            parameters: {prefix: "tool call: "}
+          - name: budget
+            parameters: {most: 10}
+      shipping:
+        middleware:
+          - name: kilo-shipping
+  # A log processor is a component of its own.
+  docs:processor:
+    dir: processor
+    build:
+      - command: ../../../../sdk/build-component.sh . golem-temp/processor.wasm log-processor
+        sources: [src, ../../../../sdk/src, ../../../../sdk/bindings]
+        targets: [golem-temp/processor.wasm]
+    componentWasm: golem-temp/processor.wasm
+# The tools and middleware that components of this application implement.
+tools:
+  words: {}
+  shipping: {}
+  middleware:
+    journal: {component: "docs:tools"}
+    budget: {component: "docs:tools"}
+    kilo-shipping: {component: "docs:tools"}
+agents:
+  Editor:
+    # The log processor of this application watches the editors.
+    plugins:
+      - name: docs-activity
+        version: "1.0.0"
+        parameters:
+          url: http://127.0.0.1:18397/activity
+  # A card lists what an agent may do. Golem reads each statement to see which
+  # tables it touches; what it cannot read, such as savepoints, needs `unanalyzed`.
+  Library:
+    env:
+      LIBRARY_DATABASE: postgres://blood@127.0.0.1:15432/docs_tools
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : *"
+          - "rdbms(?env) @ ?agent : * : docs_tools.*.*"
+          - "rdbms(?env) @ ?agent : unanalyzed : database(docs_tools)"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  Ledger:
+    env:
+      LEDGER_DATABASE: mysql://root@127.0.0.1:13306/golem_test
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : *"
+          - "rdbms(?env) @ ?agent : * : golem_test.*.*"
+          - "rdbms(?env) @ ?agent : unanalyzed : database(golem_test)"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  Sessions:
+    env:
+      SESSIONS_DATABASE: ignite://127.0.0.1:10800
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : *"
+          - "rdbms(?env) @ ?agent : * : *.*.*"
+          - "rdbms(?env) @ ?agent : unanalyzed : database(default)"
+        negative: []
+      upperBound: {positive: [], negative: []}

@@ -1,5 +1,5 @@
 Workspace {
-    members: ["sdk", "sdk-http", "sdk-sql", "examples/counter", "examples/features", "examples/checks", "examples/libraries", "examples/databases", "examples/watcher", "docs/snippets/cli", "docs/snippets/agents", "docs/snippets/host", "docs/snippets/web", "docs/snippets/tools", "tools"]
+    members: ["sdk", "sdk-http", "sdk-sql", "examples/counter", "examples/features", "examples/checks", "examples/libraries", "examples/databases", "examples/watcher", "docs/snippets/cli", "docs/snippets/agents", "docs/snippets/host", "docs/snippets/web", "docs/snippets/tools", "docs/snippets/tools/processor", "tools"]
     // What Blood's HTTP client asks for. `sdk-http` uses none of it on Golem.
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
