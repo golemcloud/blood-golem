@@ -11,12 +11,46 @@ components:
         sources: [src, ../../../sdk/src, ../../../sdk/bindings, ../../../sdk-http/src]
         targets: [golem-temp/web.wasm]
     componentWasm: golem-temp/web.wasm
+# snippet: files
+# snippet: settings
+# snippet: notebook
+# snippet: press
 agents:
+# end: press
+# end: notebook
+# end: settings
+  Bakery:
+    files:
+      - sourcePath: ./files/web/index.html
+        targetPath: /web/index.html
+        permissions: read-only
+      - sourcePath: ./files/web/assets/style.css
+        targetPath: /web/assets/style.css
+        permissions: read-only
+# end: files
+# snippet: settings
+  Assistant:
+    config:
+      base_url: "http://127.0.0.1:18091/v1"
+      model: "small-model"
+# end: settings
+# snippet: notebook
+  Notebook:
+    config:
+      # The issuer of the sessions of the test header.
+      issuer: "http://test-idp.com"
+# end: notebook
+# snippet: press
+  Press:
+    files:
+      - sourcePath: ./files/web/about.txt
+        targetPath: /web/about.txt
+        permissions: read-only
+# end: press
   Board: {}
   Preview: {}
+  Desk: {}
   Library: {}
-  Press: {}
-  Notebook: {}
   Checkout: {}
   PriceCheck: {}
   Headlines: {}
@@ -26,22 +60,6 @@ agents:
   Translator: {}
   Archive: {}
   Shouter: {}
-  # snippet: files
-  Bakery:
-    files:
-      - sourcePath: ./files/web/index.html
-        targetPath: /web/index.html
-        permissions: read-only
-      - sourcePath: ./files/web/assets/style.css
-        targetPath: /web/assets/style.css
-        permissions: read-only
-  # end: files
-  # snippet: settings
-  Assistant:
-    config:
-      base_url: "http://127.0.0.1:18091/v1"
-      model: "small-model"
-  # end: settings
 # snippet: secret
 secretDefaults:
   local:
@@ -55,6 +73,7 @@ httpApi:
         agents:
           Board: {}
           Preview: {}
+          Desk: {}
           Library: {}
           Press: {}
           Checkout: {}

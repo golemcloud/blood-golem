@@ -1,6 +1,6 @@
 ---
 name: golem-make-http-request-blood
-description: Sends HTTP requests from a Blood Golem agent to other servers, either with the SDK's `golem.HttpRequest` or with Blood's own `http.Client` through the package `golem.http` (`./golem-blood add http`), which lets third-party Blood libraries run unchanged. Covers GET and POST with JSON, headers and tokens, status codes, timeouts, several requests at once, reading large bodies in parts, and errors. Use when an agent calls a REST API, fetches a page, posts JSON, or uses a Blood library that needs `http.Client`.
+description: Sends HTTP requests from a Blood Golem agent to other servers, either with the SDK's `golem.HttpRequest` or with Blood's own `http.Client` through the package `golem.http` (`./golem-blood add http`), which lets third-party Blood libraries run unchanged. Covers GET and POST with JSON, headers and tokens, status codes, timeouts, several requests at once, reading large bodies in parts, streamed uploads, deadlines, repeated requests after a crash, and errors. Use when an agent calls a REST API, fetches a page, posts JSON, or uses a Blood library that needs `http.Client`.
 ---
 
 # HTTP requests from an agent
@@ -41,8 +41,8 @@ fn item(mut cx: golem.Cx<u32>, url: str) -> Item fails { golem.Cancelled, FetchF
 - `golem.HttpError` is a request without an answer: `BadUrl`, `BadRequest`, `TimedOut(phase)`, `NoConnection`, `Untrusted` (TLS), `BadResponse`, `Denied` (the agent may not reach the server) and `Failed`. `read_json` also fails with `golem.BadValue`.
 - `.within(time)` gives up when the server shows no sign for that long; the field `limits` (`HttpLimits`) sets the connection, the head of the answer and the gap between parts one by one.
 - `.json(value)` encodes with `std.Json` and sets `Content-Type`; `.text`, `.bytes` and `.header` do the rest. `read`, `read_text` and `read_json<T>` read the whole body; `next` reads it part by part (`size` below).
-- Golem adds the headers `traceparent` and `idempotency-key` to the requests.
-- Keep tokens out of the code: read them from a `golem.Secret` right before the request (golem-add-llm-blood shows how).
+- Golem adds the headers `traceparent` and `idempotency-key` to the requests. An answered request is never sent again; one that was in flight during a crash is sent again after the restart, with the same `idempotency-key`. A server that takes payments or changes data must recognize the key (docs: reliability/durability.md).
+- Keep tokens out of the code: read them from a `golem.Secret` right before the request (golem-add-llm-blood shows how). The oplog still keeps every request with all headers, `Authorization` too, and `golem agent oplog` and oplog processors see it. Tell the user, and prefer short-lived tokens.
 
 <!-- snippet: docs/snippets/web/src/prices.blood#post -->
 ```blood
@@ -97,6 +97,65 @@ fn size(mut cx: golem.Cx<u32>, url: str) -> u64 fails { golem.Cancelled, FetchFa
         while answer.next(mut cx.io)? is .Some(part) { total = total + part.len() }
         total
     } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail fetch_failed(e),
+    }
+}
+```
+
+`answer.op()` is ready when the next part has arrived, so `cx.io.any([answer.op(), timer.op()])` stops reading when a `golem.Timer` runs out:
+
+<!-- snippet: docs/snippets/web/src/prices.blood#deadline -->
+```blood
+fn size_within(mut cx: golem.Cx<u32>, url: str, ms: u64) -> u64 fails { golem.Cancelled, FetchFailed } {
+    try {
+        let answer = golem.HttpRequest.get(url).send(mut cx.io)?
+        defer golem.HttpResponse.close(move answer)
+        let timer = golem.Timer.after(std.time.Duration { ns: ms.to_i64() * 1_000_000 })
+        defer golem.Timer.close(move timer)
+
+        // Counts what arrives until the body ends or the time is up.
+        let total = 0u64
+        loop {
+            if cx.io.any([answer.op(), timer.op()])? == 1 { break }
+            match answer.next(mut cx.io)? { .Some(part) => total = total + part.len(), .None => break }
+        }
+        total
+    } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail fetch_failed(e),
+    }
+}
+```
+
+A body that is written while it goes out: `.upload()` returns a `golem.HttpUpload`; `write` returns `false` when the server wants no more, `golem.HttpUpload.finish` waits for the answer, and `golem.HttpUpload.close` gives up.
+
+<!-- snippet: docs/snippets/web/src/prices.blood#upload -->
+```blood
+fn upload(mut cx: golem.Cx<u32>, url: str, lines: Vec<str>) -> str fails { golem.Cancelled, FetchFailed } {
+    // The body goes out while it is written: nothing waits for all of it.
+    let upload = golem.HttpRequest.post(url).header("Content-Type", "text/plain").upload() catch {
+        e => fail fetch_failed(e)
+    }
+    try {
+        for line in lines {
+            // `false`: the server wants no more, and may have answered already.
+            if !upload.write(mut cx.io, std.bytes.of_str("${line}\n"))? { break }
+        }
+    } catch {
+        golem.Cancelled {} => {
+            golem.HttpUpload.close(move upload)
+            fail golem.Cancelled {}
+        },
+    }
+
+    // Ends the body and waits for the answer.
+    let answer = golem.HttpUpload.finish(move upload, mut cx.io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail fetch_failed(e),
+    }
+    defer golem.HttpResponse.close(move answer)
+    answer.read_text(mut cx.io) catch {
         golem.Cancelled {} => fail golem.Cancelled {},
         e => fail fetch_failed(e),
     }

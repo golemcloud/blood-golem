@@ -25,6 +25,11 @@ pub service Translator {
     /// Everything that the call needs is in the URL, so a client only reads.
     @golem.put_(path: "/ticks/{count}")
     fn ticks(mut cx: golem.Cx<u64>, count: u32, mut answer: golem.Answer<golem.Stream<u32>>) fails { golem.Cancelled }
+
+    /// Bytes go through as they are, as `image/png` at both URLs.
+    @golem.put_(path: "/pictures")
+    @golem.streams(types: "image/png=data, image/png=result")
+    fn pictures(state: u64, move data: golem.Stream<u8>) -> golem.Stream<u8>
 }
 ```
 
@@ -65,8 +70,13 @@ pub service Archive {
     /// Appends the lines to the stream at `url`, and ends it.
     fn publish(mut cx: golem.Cx<Vec<str>>, url: str, lines: Vec<str>) -> u64 fails { golem.Cancelled, FetchFailed }
 
-    /// Reads the stream at `url` to its end, and keeps what it read.
-    fn collect(mut cx: golem.Cx<Vec<str>>, url: str) -> Vec<str> fails { golem.Cancelled, FetchFailed }
+    /// Reads the stream at `url` to its end, and keeps what it read. With `events` it
+    /// waits for new items with server-sent events instead of long polls.
+    fn collect(mut cx: golem.Cx<Vec<str>>, url: str, events: bool) -> Vec<str> fails { golem.Cancelled, FetchFailed }
+
+    /// Turns a durable stream of bytes into a stream of this agent.
+    fn bytes(mut cx: golem.Cx<Vec<str>>, url: str, mut answer: golem.Answer<golem.Stream<u8>>)
+        fails { golem.Cancelled, FetchFailed }
 }
 
 fn stream_failed(e: golem.DurableError) -> FetchFailed { FetchFailed { why: "${std.text.show(e.problem)}: ${e.message}" } }
@@ -78,19 +88,28 @@ pub layer Archive.Live: Archive needs { golem.Api } {
         let out = golem.DurableWriter.json(url, golem.DurableWriteOptions {})
         defer golem.DurableWriter.close(move out)
         try {
-            // Golem records each append, so a restart sends nothing twice.
+            // Golem records each confirmed append. After a restart the open one is sent
+            // again with the same producer and number, and the server stores it once.
             let _ = out.append_all(mut cx.io, lines)?
             let _ = out.finish(mut cx.io)?
         } catch {
             golem.Cancelled {} => fail golem.Cancelled {},
             golem.BadValue { reason } => fail FetchFailed { why: reason.clone() },
-            e => fail stream_failed(e),
+            // An append that timed out stays open: the server may have it all the same.
+            e => fail FetchFailed {
+                why: if out.is_open() && e.problem is .TimedOut | .Transport {
+                    "${stream_failed(e).why}; the lines may have arrived"
+                } else {
+                    stream_failed(e).why
+                },
+            },
         }
         lines.len()
     }
 
-    fn collect(mut cx: golem.Cx<Vec<str>>, url: str) -> Vec<str> fails { golem.Cancelled, FetchFailed } {
-        let input = golem.DurableReader.json(url, golem.DurableReadOptions {})
+    fn collect(mut cx: golem.Cx<Vec<str>>, url: str, events: bool) -> Vec<str> fails { golem.Cancelled, FetchFailed } {
+        let options = golem.DurableReadOptions { live: if events { .Events } else { .LongPoll } }
+        let input = golem.DurableReader.json(url, options)
         defer golem.DurableReader.close(move input)
 
         let out: Vec<str> = []
@@ -105,14 +124,32 @@ pub layer Archive.Live: Archive needs { golem.Api } {
         cx.with_state { mut kept => for line in out { kept.push(line.clone()) } }
         out
     }
+
+    fn bytes(mut cx: golem.Cx<Vec<str>>, url: str, mut answer: golem.Answer<golem.Stream<u8>>)
+        fails { golem.Cancelled, FetchFailed }
+    {
+        let input = golem.DurableReader.bytes(url, golem.DurableReadOptions {})
+        defer golem.DurableReader.close(move input)
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+
+        // After the answer a failure reaches nobody, so it stops the agent.
+        let _ = input.forward_bytes(mut cx.io, mut out) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail stream_failed(e),
+        }
+        golem.StreamWriter.finish(move out)
+    }
 }
 ```
 
 - `DurableReader.json` reads JSON values (`next`, or `next_as<T>` in Golem's JSON form, which the streams of agents have); `DurableReader.bytes` reads bytes with `next_bytes`. `next` waits until somebody writes or closes the stream.
 - `DurableWriter.append`, `append_all<T>` and `append_bytes` send one append each; `finish` closes the stream for everybody, `close` only lets go of the writer.
-- Golem records every request, so an agent that recovers goes on where it was and sends nothing twice. Never put these calls into a `golem.durable` step.
-- Short failures are repeated (`DurableRetry`: 8 times, from 100 ms doubling up to 30 s). Then a `golem.DurableError` with a `problem` arrives. A failed append stays open: `retry` sends it again before anything else can be appended.
+- Golem records every request, so an agent that recovers goes on where it was. A request in flight during the crash is sent again; an append keeps its producer and number, so the server stores it once. Never put these calls into a `golem.durable` step.
+- Short failures are repeated (`DurableRetry`: 8 times, from 100 ms doubling up to 30 s). Then a `golem.DurableError` with a `problem` arrives. A failed append stays open: `retry` sends it again before anything else can be appended. `is_open()` tells whether one is open.
 - A writer counts its appends from zero under its `producer` name. A new writer that reuses a name needs a higher `epoch`, or the server takes its appends for repeats and drops them without an error.
 - One append carries at most 1 MiB and 4096 values on Golem.
 - `place()` gives the place to go on from later (`DurableReadOptions { from_: place }`).
+- `DurableReadOptions { live: .Events }` reads with server-sent events instead of long polls (`.LongPoll`, the default).
+- `reader.forward(..)` passes JSON items on to a `golem.StreamWriter` of the agent; `forward_bytes(..)` does it for bytes (`Archive.bytes`).
 - `json_as` and `bytes_as` take a `golem.SecretHandle<str>` (`secret.handle()`) and send it as `Authorization: Bearer ..`; the agent never sees the token.

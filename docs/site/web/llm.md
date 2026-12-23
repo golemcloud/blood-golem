@@ -45,10 +45,11 @@ pub struct ModelConfig {
 
 <!-- snippet: docs/snippets/web/golem.yaml#settings -->
 ```yaml
-Assistant:
-  config:
-    base_url: "http://127.0.0.1:18091/v1"
-    model: "small-model"
+agents:
+  Assistant:
+    config:
+      base_url: "http://127.0.0.1:18091/v1"
+      model: "small-model"
 ```
 
 ```shell
@@ -79,11 +80,15 @@ secretDefaults:
 A real key goes in with the command line, from a file or another program, so that it is neither in `golem.yaml` nor in the history of the shell. Without `--value-stdin`, the command asks for the value with hidden input:
 
 ```shell
-golem secret create apiKey --type String --value-stdin < key.txt
+golem secret create apiKey --type string --value-stdin < key.txt
 golem secret update apiKey --value-stdin < key.txt
 ```
 
-The agent sees a new value at its next `reveal`; it needs no restart.
+`key.txt` holds the key on one line, plain as `sk-proj-…` or quoted as JSON, `"sk-proj-…"`: both give the agent the same text. The agent sees a new value at its next `reveal`; it needs no restart.
+
+::: warning
+Golem records every HTTP request of an agent in its oplog, with all headers, `Authorization` too. `golem agent oplog` shows the key, and so does every oplog processor that the environment sends the oplog to. The secret keeps the key out of the code, the manifest and the state, not out of the oplog. Prefer keys that you can revoke, or tokens that expire soon.
+:::
 
 ## std.Json writes and reads the provider's JSON
 
@@ -156,15 +161,17 @@ fn start_chat(
 }
 ```
 
-`ask` adds the question to the state, sends it, and keeps the answer:
+`ask` sends the history with the question, and stores both only when the answer has come. A declared failure such as `ModelFailed` keeps every change that the method made to the state before it, so a question pushed first would stay in the history after a 401, and a retry would add it a second time:
 
 <!-- snippet: docs/snippets/web/src/assistant.blood#ask -->
 ```blood
 fn ask(mut cx: golem.Cx<Vec<Message>>, question: str) -> Message fails { golem.Cancelled, ModelFailed } {
-    let history = cx.with_state { mut chat =>
-        chat.push(Message { role: "user", content: question.clone() })
-        chat.clone()
-    }
+    // The state changes only at the end: a failed question leaves no trace in it,
+    // because a declared failure keeps every change made before it.
+    let asked = Message { role: "user", content: question.clone() }
+    let history = cx.with_state { mut chat => chat.clone() }
+    history.push(asked.clone())
+
     let answer = start_chat(mut cx.io, history, false)?
     defer golem.HttpResponse.close(move answer)
 
@@ -174,7 +181,10 @@ fn ask(mut cx: golem.Cx<Vec<Message>>, question: str) -> Message fails { golem.C
     }
     if reply.choices.is_empty() { fail ModelFailed { why: "the model said nothing" } }
     let message = reply.choices[0].message.clone()
-    cx.with_state { mut chat => chat.push(message.clone()) }
+    cx.with_state { mut chat =>
+        chat.push(asked.clone())
+        chat.push(message.clone())
+    }
     message
 }
 ```
@@ -233,10 +243,10 @@ fn ask_streaming(
     question: str,
     mut answer: golem.Answer<golem.Stream<Result<str, str>>>,
 ) fails { golem.Cancelled, ModelFailed } {
-    let history = cx.with_state { mut chat =>
-        chat.push(Message { role: "user", content: question.clone() })
-        chat.clone()
-    }
+    let asked = Message { role: "user", content: question.clone() }
+    let history = cx.with_state { mut chat => chat.clone() }
+    history.push(asked.clone())
+
     // Until `answer.open` the method can still fail with `ModelFailed`.
     let response = start_chat(mut cx.io, history, true)?
     defer golem.HttpResponse.close(move response)
@@ -262,15 +272,22 @@ fn ask_streaming(
             if !out.write(mut cx.io, .Ok(text.clone()))? { listening = false; break }
         }
     }
-    // Without `data: [DONE]` the answer broke off. The last item says so.
-    if listening && !done { let _ = out.write(mut cx.io, .Err("the answer broke off"))? }
 
-    cx.with_state { mut chat => chat.push(Message { role: "assistant", content: whole.clone() }) }
+    if done {
+        // Only a complete answer goes into the conversation, with its question.
+        cx.with_state { mut chat =>
+            chat.push(asked.clone())
+            chat.push(Message { role: "assistant", content: whole.clone() })
+        }
+    } else if listening {
+        // Without `data: [DONE]` the answer broke off. The last item says so.
+        let _ = out.write(mut cx.io, .Err("the answer broke off"))?
+    }
     golem.StreamWriter.finish(move out)
 }
 ```
 
-Until `answer.open` the method can still fail with `ModelFailed`, for example when the provider answers 401. After it, the caller learns of a problem from the items: a stream that ends without `data: [DONE]` gets `.Err("the answer broke off")` as its last item, so that a cut answer never looks complete. Golem gives a method 30 seconds after its answer, or after its last stream has ended, and then interrupts and restarts it, so keep the work after the stream short. See [streams between agents](../streams/agent-streams.md).
+Until `answer.open` the method can still fail with `ModelFailed`, for example when the provider answers 401. After it, the caller learns of a problem from the items: a stream that ends without `data: [DONE]` gets `.Err("the answer broke off")` as its last item, so that a cut answer never looks complete. Only an answer that reached `data: [DONE]` goes into the history, with its question; a broken one leaves the history as it was. Golem gives a method 30 seconds after its answer, or after its last stream has ended, and then interrupts and restarts it, so keep the work after the stream short. See [streams between agents](../streams/agent-streams.md).
 
 ## Other providers
 

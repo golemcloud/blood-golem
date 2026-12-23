@@ -80,10 +80,10 @@ pub layer Board.Live: Board {
 // end: live
 
 // snippet: phantom
-/// Every request gets a new agent of its own, so requests run in parallel.
-/// Its state starts fresh each time.
+/// Every request gets a new agent of its own, so requests run in parallel, and Golem
+/// keeps nothing of it afterwards. Its state starts fresh each time.
 @derive(golem.Agent)
-@golem.Agent(mount: "/previews/{page}", phantom: true)
+@golem.Agent(mount: "/previews/{page}", ephemeral: true)
 pub service Preview {
     fn new(page: str) -> u32
 
@@ -100,3 +100,27 @@ pub layer Preview.Live: Preview {
     }
 }
 // end: phantom
+
+// snippet: desk
+/// The desks of one office. `?desk=<uuid>` chooses a phantom of its own for that
+/// desk, which stays and keeps its count. A request without `desk` goes to the
+/// office itself. The value has to be a UUID.
+@derive(golem.Agent)
+@golem.Agent(mount: "/offices/{office}", phantom_id: "?desk", phantom_id_optional: true)
+pub service Desk {
+    fn new(office: str) -> u64
+
+    /// The next ticket of this desk.
+    @golem.post(path: "/tickets")
+    fn ticket(mut issued: u64) -> u64
+}
+
+pub layer Desk.Live: Desk {
+    fn new(office: str) -> u64 { 0 }
+
+    fn ticket(mut issued: u64) -> u64 {
+        issued = issued + 1
+        issued
+    }
+}
+// end: desk

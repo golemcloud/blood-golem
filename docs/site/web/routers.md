@@ -47,11 +47,11 @@ pub layer Bakery.Live: Bakery needs { golem.Api } {
         }
         golem.Stream.close(move body)
 
-        match head.path {
-            "/bakery/hours" => golem.WebResponse.json(mut cx.io, 200, ["Mo-Fr 7-18", "Sa 8-12"].to_vec())?,
-            "/bakery/hello" => golem.WebResponse.text(mut cx.io, 200, "Hello, ${head.header("X-Name") ?? "stranger"}")?,
-            _ => golem.WebResponse.text(mut cx.io, 404, "no ${head.path} here")?,
+        if head.path == "/bakery/hours" {
+            return golem.WebResponse.json(mut cx.io, 200, ["Mo-Fr 7-18", "Sa 8-12"].to_vec())?
         }
+        let (status, text) = page(head)
+        golem.WebResponse.text(mut cx.io, status, text)?
     }
 
     fn openapi(state: ()) -> str {
@@ -64,14 +64,15 @@ The files come into the component through `golem.yaml`, and the router goes unde
 
 <!-- snippet: docs/snippets/web/golem.yaml#files -->
 ```yaml
-Bakery:
-  files:
-    - sourcePath: ./files/web/index.html
-      targetPath: /web/index.html
-      permissions: read-only
-    - sourcePath: ./files/web/assets/style.css
-      targetPath: /web/assets/style.css
-      permissions: read-only
+agents:
+  Bakery:
+    files:
+      - sourcePath: ./files/web/index.html
+        targetPath: /web/index.html
+        permissions: read-only
+      - sourcePath: ./files/web/assets/style.css
+        targetPath: /web/assets/style.css
+        permissions: read-only
 ```
 
 ```shell
@@ -178,6 +179,39 @@ HELLO BAKERY
 ```
 
 Write a large body in parts of about 64 KiB: Golem refuses parts that come near 3 MiB. `golem.StreamWriter.abort` in an `errdefer` stops the agent when something fails after the status was sent, so that a cut body never looks complete.
+
+Golem gives a whole exchange 5 minutes, from the start of the request to the end of the response, with the time the request waits in the queue. A request that has no response by then gets 504, and a streamed response that is still going is cut off: an upload to `/echo` that kept sending stopped after about 300 seconds. The limit is `exchange_timeout` in the configuration of the HTTP gateway. Keep long work out of the exchange, for example in an agent that the client asks again later.
+
+## A router can be tested without Golem
+
+A handler that needs only the head can be a plain function, and a test builds a `golem.WebHead` as a struct:
+
+<!-- snippet: docs/snippets/web/src/bakery.blood#page -->
+```blood
+/// The answer to the other requests. It needs nothing but the head, so a test can
+/// check it without Golem.
+fn page(head: golem.WebHead) -> (u16, str) {
+    match head.path {
+        "/bakery/hello" => (200, "Hello, ${head.header("X-Name") ?? "stranger"}"),
+        _ => (404, "no ${head.path} here"),
+    }
+}
+```
+
+<!-- snippet: docs/snippets/web/src/web_tests.blood#router-test -->
+```blood
+test "the bakery greets by name, and knows no other pages" {
+    let head = golem.WebHead {
+        method: "GET", scheme: "http", authority: "docs-web.localhost:9006",
+        path: "/bakery/hello", query: .None,
+        headers: [golem.WebHeader.new("X-Name", "Ada")].to_vec(),
+    }
+    assert page(head) == (200u16, "Hello, Ada")
+    assert page(golem.WebHead { path: "/bakery/cake", headers: [], ..head }).0 == 404
+}
+```
+
+`head.with_body(move body)` makes a whole `golem.WebRequest` of a head and a `golem.Stream<Vec<u8>>`, for a test of a handler that reads the body.
 
 ## The OpenAPI document of a router
 

@@ -43,6 +43,12 @@ pub service PriceCheck {
 
     /// Reads a large answer part by part, and returns its size.
     fn size(mut cx: golem.Cx<u32>, url: str) -> u64 fails { golem.Cancelled, FetchFailed }
+
+    /// Sends the lines as one body, bit by bit, and returns the answer as text.
+    fn upload(mut cx: golem.Cx<u32>, url: str, lines: Vec<str>) -> str fails { golem.Cancelled, FetchFailed }
+
+    /// Counts the bytes of the body that arrive within `ms` milliseconds after its head.
+    fn size_within(mut cx: golem.Cx<u32>, url: str, ms: u64) -> u64 fails { golem.Cancelled, FetchFailed }
 }
 // end: service
 
@@ -124,4 +130,57 @@ pub layer PriceCheck.Live: PriceCheck needs { golem.Api } {
         }
     }
     // end: parts
+
+    // snippet: upload
+    fn upload(mut cx: golem.Cx<u32>, url: str, lines: Vec<str>) -> str fails { golem.Cancelled, FetchFailed } {
+        // The body goes out while it is written: nothing waits for all of it.
+        let upload = golem.HttpRequest.post(url).header("Content-Type", "text/plain").upload() catch {
+            e => fail fetch_failed(e)
+        }
+        try {
+            for line in lines {
+                // `false`: the server wants no more, and may have answered already.
+                if !upload.write(mut cx.io, std.bytes.of_str("${line}\n"))? { break }
+            }
+        } catch {
+            golem.Cancelled {} => {
+                golem.HttpUpload.close(move upload)
+                fail golem.Cancelled {}
+            },
+        }
+
+        // Ends the body and waits for the answer.
+        let answer = golem.HttpUpload.finish(move upload, mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+        defer golem.HttpResponse.close(move answer)
+        answer.read_text(mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+    }
+    // end: upload
+
+    // snippet: deadline
+    fn size_within(mut cx: golem.Cx<u32>, url: str, ms: u64) -> u64 fails { golem.Cancelled, FetchFailed } {
+        try {
+            let answer = golem.HttpRequest.get(url).send(mut cx.io)?
+            defer golem.HttpResponse.close(move answer)
+            let timer = golem.Timer.after(std.time.Duration { ns: ms.to_i64() * 1_000_000 })
+            defer golem.Timer.close(move timer)
+
+            // Counts what arrives until the body ends or the time is up.
+            let total = 0u64
+            loop {
+                if cx.io.any([answer.op(), timer.op()])? == 1 { break }
+                match answer.next(mut cx.io)? { .Some(part) => total = total + part.len(), .None => break }
+            }
+            total
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+    }
+    // end: deadline
 }

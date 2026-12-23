@@ -99,9 +99,16 @@ A webhook URL is `http://<domain>/webhooks/<suffix>/<id>`. The suffix is the nam
 - Later `POST`s also get 204, and change nothing.
 - A `GET` to the URL is a 404.
 - `wait` returns the body as bytes. `wait_json<T>` decodes it with `std.Json`, so a `u64` in it is a JSON number, unlike in the bodies of endpoints. A body that does not decode fails with `golem.BadValue`, and the webhook is used up all the same.
+- The agent gets only the body: no headers, so no signature header either.
+
+A webhook therefore suits a service that calls back once. A service such as GitHub or Stripe delivers many events to one URL, retries a delivery that it thinks failed, and signs each one in a header; give it an endpoint of a [router](./routers.md), which sees every request with its headers and chooses the status.
+
+::: warning
+The URL needs no session and no signature: whoever has it can complete the webhook with any body. Treat the URL as a secret, send it only to the service, and check the body before you trust it, for example by asking the service for the state of the payment.
+:::
 
 ## The wait survives a crash
 
-The webhook is a promise of Golem. When the agent crashes while it waits, Golem starts it again from its log: the request to the payment service is not sent a second time, and the agent goes on waiting for the same URL. When the service calls it, the original caller still gets the answer.
+The webhook is a promise of Golem. When the agent crashes while it waits, Golem starts it again from its log: a request to the payment service that had finished is not sent a second time, and the agent goes on waiting for the same URL. A request that was in flight during the crash is sent again (see [HTTP requests](./http-client.md)). When the service calls it, the original caller still gets the answer.
 
 `golem.Webhook.close` lets go of the webhook; `defer` it right after `Webhook.new`. For a value that another agent or a person provides, not an HTTP request, use `golem.Promise`, on which `Webhook` is built.

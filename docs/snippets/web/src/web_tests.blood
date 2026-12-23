@@ -31,3 +31,15 @@ test "streamed deltas survive parts that end inside a line or a character" {
     assert done
 }
 // end: events-test
+
+// snippet: router-test
+test "the bakery greets by name, and knows no other pages" {
+    let head = golem.WebHead {
+        method: "GET", scheme: "http", authority: "docs-web.localhost:9006",
+        path: "/bakery/hello", query: .None,
+        headers: [golem.WebHeader.new("X-Name", "Ada")].to_vec(),
+    }
+    assert page(head) == (200u16, "Hello, Ada")
+    assert page(golem.WebHead { path: "/bakery/cake", headers: [], ..head }).0 == 404
+}
+// end: router-test

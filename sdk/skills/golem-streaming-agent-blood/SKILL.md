@@ -33,6 +33,14 @@ pub service Words {
     fn measure(mut cx: golem.Cx<u64>, words: Vec<str>, mut answer: golem.Answer<(golem.Stream<str>, golem.Stream<u32>)>)
         fails { golem.Cancelled }
 
+    /// Sends the words of `text` one by one, and stops when the caller says anything.
+    fn spell(
+        mut cx: golem.Cx<u64>,
+        text: str,
+        move interruptions: golem.Stream<str>,
+        mut answer: golem.Answer<golem.Stream<str>>,
+    ) fails { golem.Cancelled }
+
     /// Hands a stream on without reading it. Its items never pass through this agent.
     fn pass(seen: u64, move words: golem.Stream<str>) -> golem.Stream<str>
 }
@@ -103,6 +111,39 @@ fn shout(mut cx: golem.Cx<u64>, move words: golem.Stream<str>, mut answer: golem
 ```
 
 For several streams at once (`golem.Answer<(golem.Stream<A>, golem.Stream<B>)>`), make each with `golem.stream<T>(mut cx.io)`, which returns a writer and its stream, and `answer.send` the tuple.
+
+To wait for a write and for something else together, `out.start(item)` begins the write, `out.op()` is ready when the reader took it, and `out.sent(mut cx.io)` ends it (`false`: the reader has gone). Each `start` needs its `sent`. Use `golem.first_of(mut cx.io, [out.op(), input.op()])`, which records the winner for replay. `spell` stops when the caller interrupts:
+
+<!-- snippet: docs/snippets/web/src/words.blood#spell -->
+```blood
+fn spell(
+    mut cx: golem.Cx<u64>,
+    text: str,
+    move interruptions: golem.Stream<str>,
+    mut answer: golem.Answer<golem.Stream<str>>,
+) fails { golem.Cancelled } {
+    let input = golem.Stream.open(move interruptions, mut cx.io)?
+    defer golem.Reader.close(move input)
+    let out = answer.open(mut cx.io)?
+    errdefer golem.StreamWriter.abort(move out)
+
+    for word in text.split(" ") {
+        // Starts the write, and waits for the reader to take the word or for an
+        // interruption, whichever comes first. The input also ends a word early
+        // when the caller closes it.
+        out.start(word.clone())
+        let first = golem.first_of(mut cx.io, [out.op(), input.op()])?
+        // Every started item needs its `sent`, also when it is no longer wanted.
+        let wanted = out.sent(mut cx.io)?
+        if first == 1 || !wanted { break }
+
+        let pause = golem.Timer.after(std.time.Duration { ns: 300_000_000 })
+        defer golem.Timer.close(move pause)
+        if golem.first_of(mut cx.io, [pause.op(), input.op()])? == 1 { break }
+    }
+    golem.StreamWriter.finish(move out)
+}
+```
 
 ## Pass a stream on
 
