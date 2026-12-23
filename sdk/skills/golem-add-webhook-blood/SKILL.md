@@ -1,6 +1,6 @@
 ---
 name: golem-add-webhook-blood
-description: Gives a Blood Golem agent a one-time callback URL with `golem.Webhook`, hands it to an outside service, and waits durably until that service POSTs to it. Use when the user integrates a payment provider, CI system, GitHub, Stripe or another service that calls back, wants a callback or notification URL, or wants an agent to wait for an external HTTP event.
+description: Gives a Blood Golem agent a one-time callback URL with `golem.Webhook`, hands it to an outside service, and waits durably until that service POSTs to it once. Use when a payment provider, CI job or another service calls back once with a result, or the user wants a callback URL or an agent that waits for one external HTTP event. For services that deliver many events to one URL, retry deliveries or sign them in headers, such as GitHub or Stripe webhooks, use golem-http-router-blood instead.
 ---
 
 # Webhooks
@@ -82,6 +82,8 @@ Golem 1.6 runs the calls of one agent one after another. While `pay` waits, ever
 - The URL is `http://<domain>/webhooks/<suffix>/<id>`. The suffix is the agent type in kebab case (`checkout`), or what `webhook: "/payments"` says.
 - The first POST completes the webhook, and Golem answers it with 204. Later POSTs also get 204 and change nothing. A GET is a 404.
 - `wait_json<T>` decodes with `std.Json`, where a `u64` is a JSON number. A body that does not decode fails with `golem.BadValue`, and the webhook is used up all the same: a second POST cannot repair it.
+- The agent gets only the body, no headers, so it cannot check a signature header. A service that retries, sends many events or signs them needs a router endpoint (golem-http-router-blood).
+- The URL needs no session: whoever has it can complete the webhook with any body. Treat it as a secret, give it only to the service, and check the result with the service before you trust it.
 - `golem.Webhook.close` gives up the wait; use it with `defer`.
 
 ## Try it

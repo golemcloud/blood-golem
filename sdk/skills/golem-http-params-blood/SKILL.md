@@ -57,9 +57,15 @@ A single body parameter of type `golem.Text` or `golem.Binary` is the whole body
 
 <!-- snippet: docs/snippets/web/src/library.blood#press -->
 ```blood
-/// Texts and pictures as they are, not in JSON.
+/// Texts and pictures as they are, not in JSON. It also serves two files: one that
+/// comes with the component, and one that `edition` writes.
 @derive(golem.Agent)
-@golem.Agent(mount: "/press/{name}", cors: "*")
+@golem.Agent(
+    mount: "/press/{name}",
+    cors: "*",
+    files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt",
+    file_headers: "X-Publisher: Daily Press",
+)
 pub service Press {
     fn new(name: str) -> u32
 
@@ -78,9 +84,13 @@ pub service Press {
     /// A text answer, with `Content-Language: en`.
     @golem.get(path: "/motto")
     fn motto(state: u32) -> golem.Text
+
+    /// Writes the file that `/today.txt` serves. Returns the number of the edition.
+    @golem.post(path: "/editions")
+    fn edition(mut count: u32, headline: str) -> u32 fails { FetchFailed }
 }
 
-pub layer Press.Live: Press {
+pub layer Press.Live: Press needs { std.sys.Fs } {
     fn new(name: str) -> u32 { 0 }
 
     fn words(state: u32, article: golem.Text) -> u32 {
@@ -94,6 +104,15 @@ pub layer Press.Live: Press {
     }
 
     fn motto(state: u32) -> golem.Text { golem.Text { text: "All the news", language: .Some("en") } }
+
+    fn edition(mut count: u32, headline: str) -> u32 fails { FetchFailed } {
+        count = count + 1
+        try {
+            std.sys.Fs.make_dir_all("/press")?
+            std.sys.Fs.write("/press/today.txt", std.bytes.of_str("Edition ${count}: ${headline}\n"))?
+        } catch { _ => fail FetchFailed { why: "the edition could not be written" } }
+        count
+    }
 }
 ```
 
@@ -106,6 +125,20 @@ curl -H 'Content-Type: text/plain' -H 'Content-Language: de' --data-binary 'eins
   http://docs-web.localhost:9006/press/daily/articles        # 3
 curl -H 'Content-Type: image/png' --data-binary @logo.png -o flipped.png \
   http://docs-web.localhost:9006/press/daily/pictures
+```
+
+## Files
+
+`files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt"` in `@golem.Agent(..)` serves files of the agent at paths under the mount, on `GET`, with a `Content-Type` from the name; `file_headers:` adds headers, one per line. A file comes with the component through `files` of the agent in golem.yaml, or the agent writes it (`edition` above). A file that does not exist yet is a 404.
+
+<!-- snippet: docs/snippets/web/golem.yaml#press -->
+```yaml
+agents:
+  Press:
+    files:
+      - sourcePath: ./files/web/about.txt
+        targetPath: /web/about.txt
+        permissions: read-only
 ```
 
 ## Values in JSON

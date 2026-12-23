@@ -130,10 +130,12 @@ pub layer Assistant.Live: Assistant needs { golem.Api } {
 
     // snippet: ask
     fn ask(mut cx: golem.Cx<Vec<Message>>, question: str) -> Message fails { golem.Cancelled, ModelFailed } {
-        let history = cx.with_state { mut chat =>
-            chat.push(Message { role: "user", content: question.clone() })
-            chat.clone()
-        }
+        // The state changes only at the end: a failed question leaves no trace in it,
+        // because a declared failure keeps every change made before it.
+        let asked = Message { role: "user", content: question.clone() }
+        let history = cx.with_state { mut chat => chat.clone() }
+        history.push(asked.clone())
+
         let answer = start_chat(mut cx.io, history, false)?
         defer golem.HttpResponse.close(move answer)
 
@@ -143,7 +145,10 @@ pub layer Assistant.Live: Assistant needs { golem.Api } {
         }
         if reply.choices.is_empty() { fail ModelFailed { why: "the model said nothing" } }
         let message = reply.choices[0].message.clone()
-        cx.with_state { mut chat => chat.push(message.clone()) }
+        cx.with_state { mut chat =>
+            chat.push(asked.clone())
+            chat.push(message.clone())
+        }
         message
     }
     // end: ask
@@ -154,10 +159,10 @@ pub layer Assistant.Live: Assistant needs { golem.Api } {
         question: str,
         mut answer: golem.Answer<golem.Stream<Result<str, str>>>,
     ) fails { golem.Cancelled, ModelFailed } {
-        let history = cx.with_state { mut chat =>
-            chat.push(Message { role: "user", content: question.clone() })
-            chat.clone()
-        }
+        let asked = Message { role: "user", content: question.clone() }
+        let history = cx.with_state { mut chat => chat.clone() }
+        history.push(asked.clone())
+
         // Until `answer.open` the method can still fail with `ModelFailed`.
         let response = start_chat(mut cx.io, history, true)?
         defer golem.HttpResponse.close(move response)
@@ -183,10 +188,17 @@ pub layer Assistant.Live: Assistant needs { golem.Api } {
                 if !out.write(mut cx.io, .Ok(text.clone()))? { listening = false; break }
             }
         }
-        // Without `data: [DONE]` the answer broke off. The last item says so.
-        if listening && !done { let _ = out.write(mut cx.io, .Err("the answer broke off"))? }
 
-        cx.with_state { mut chat => chat.push(Message { role: "assistant", content: whole.clone() }) }
+        if done {
+            // Only a complete answer goes into the conversation, with its question.
+            cx.with_state { mut chat =>
+                chat.push(asked.clone())
+                chat.push(Message { role: "assistant", content: whole.clone() })
+            }
+        } else if listening {
+            // Without `data: [DONE]` the answer broke off. The last item says so.
+            let _ = out.write(mut cx.io, .Err("the answer broke off"))?
+        }
         golem.StreamWriter.finish(move out)
     }
     // end: streaming

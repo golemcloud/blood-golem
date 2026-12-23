@@ -48,6 +48,12 @@ pub service PriceCheck {
 
     /// Reads a large answer part by part, and returns its size.
     fn size(mut cx: golem.Cx<u32>, url: str) -> u64 fails { golem.Cancelled, FetchFailed }
+
+    /// Sends the lines as one body, bit by bit, and returns the answer as text.
+    fn upload(mut cx: golem.Cx<u32>, url: str, lines: Vec<str>) -> str fails { golem.Cancelled, FetchFailed }
+
+    /// Counts the bytes of the body that arrive within `ms` milliseconds after its head.
+    fn size_within(mut cx: golem.Cx<u32>, url: str, ms: u64) -> u64 fails { golem.Cancelled, FetchFailed }
 }
 ```
 
@@ -122,7 +128,47 @@ fn report(mut cx: golem.Cx<u32>, url: str, token: str, item: Item) -> str fails 
 }
 ```
 
-Golem adds `traceparent` and `idempotency-key` headers of its own.
+Golem adds `traceparent` and `idempotency-key` headers of its own. A request that has been answered is never sent again: after a crash, Golem takes its answer from the log. A request that was in flight during the crash has no answer in the log, so Golem sends it again, with the same `idempotency-key`. A server that changes something, such as taking a payment, should recognize the key and do it once. See [durability](../reliability/durability.md).
+
+::: warning
+The log keeps each request with all its headers, `Authorization` too. `golem agent oplog` shows the token in plain text, and so does every oplog processor that the environment sends the log to. Prefer tokens that expire soon or that you can revoke.
+:::
+
+## A body that is written while it goes out
+
+`.upload()` sends the head at once and returns a `golem.HttpUpload`, which takes the body part by part with `write`. `write` returns `false` when the server wants no more. `golem.HttpUpload.finish` ends the body and waits for the answer, and `golem.HttpUpload.close` gives up:
+
+<!-- snippet: docs/snippets/web/src/prices.blood#upload -->
+```blood
+fn upload(mut cx: golem.Cx<u32>, url: str, lines: Vec<str>) -> str fails { golem.Cancelled, FetchFailed } {
+    // The body goes out while it is written: nothing waits for all of it.
+    let upload = golem.HttpRequest.post(url).header("Content-Type", "text/plain").upload() catch {
+        e => fail fetch_failed(e)
+    }
+    try {
+        for line in lines {
+            // `false`: the server wants no more, and may have answered already.
+            if !upload.write(mut cx.io, std.bytes.of_str("${line}\n"))? { break }
+        }
+    } catch {
+        golem.Cancelled {} => {
+            golem.HttpUpload.close(move upload)
+            fail golem.Cancelled {}
+        },
+    }
+
+    // Ends the body and waits for the answer.
+    let answer = golem.HttpUpload.finish(move upload, mut cx.io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail fetch_failed(e),
+    }
+    defer golem.HttpResponse.close(move answer)
+    answer.read_text(mut cx.io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail fetch_failed(e),
+    }
+}
+```
 
 ## An answer has to be closed
 
@@ -147,6 +193,33 @@ fn size(mut cx: golem.Cx<u32>, url: str) -> u64 fails { golem.Cancelled, FetchFa
     }
 }
 ```
+
+`answer.op()` is ready when the next part has arrived, so `cx.io.any` can wait for it and for a timer together. This method counts what a server sends within a given time, and stops when the time is up:
+
+<!-- snippet: docs/snippets/web/src/prices.blood#deadline -->
+```blood
+fn size_within(mut cx: golem.Cx<u32>, url: str, ms: u64) -> u64 fails { golem.Cancelled, FetchFailed } {
+    try {
+        let answer = golem.HttpRequest.get(url).send(mut cx.io)?
+        defer golem.HttpResponse.close(move answer)
+        let timer = golem.Timer.after(std.time.Duration { ns: ms.to_i64() * 1_000_000 })
+        defer golem.Timer.close(move timer)
+
+        // Counts what arrives until the body ends or the time is up.
+        let total = 0u64
+        loop {
+            if cx.io.any([answer.op(), timer.op()])? == 1 { break }
+            match answer.next(mut cx.io)? { .Some(part) => total = total + part.len(), .None => break }
+        }
+        total
+    } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail fetch_failed(e),
+    }
+}
+```
+
+With 2000 ms it counts all 1000000 bytes of a fast server. A server that sends 6 bytes and pauses for 5 seconds before the other 6 gives 6 after 2 seconds, and 12 with 8000 ms.
 
 ## A status is no failure
 

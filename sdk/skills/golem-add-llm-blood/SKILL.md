@@ -48,10 +48,11 @@ pub struct ModelConfig {
 
 <!-- snippet: docs/snippets/web/golem.yaml#settings -->
 ```yaml
-Assistant:
-  config:
-    base_url: "http://127.0.0.1:18091/v1"
-    model: "small-model"
+agents:
+  Assistant:
+    config:
+      base_url: "http://127.0.0.1:18091/v1"
+      model: "small-model"
 ```
 
 Settings keep the field names (`base_url`), and a secret's path is in lower camel case (`apiKey`). For development, `secretDefaults` in golem.yaml gives the secret a value:
@@ -66,9 +67,11 @@ secretDefaults:
 For a real key, create the secret from a file or another program instead, so that it is neither in the manifest nor in the shell history. Without `--value-stdin` the command asks for the value with hidden input. The agent sees a new value at its next `reveal`:
 
 ```shell
-golem secret create apiKey --type String --value-stdin < key.txt
+golem secret create apiKey --type string --value-stdin < key.txt
 golem secret update apiKey --value-stdin < key.txt
 ```
+
+The file holds the key on one line, plain (`sk-proj-…`) or as a JSON string (`"sk-proj-…"`); both work.
 
 ## The request
 
@@ -139,11 +142,39 @@ fn start_chat(
 }
 ```
 
-Reveal the key right before the request, and never put it into the state, a result or a log line. `ask` then reads the answer with `read_json<ChatAnswer>` and keeps the message in the state.
+Reveal the key right before the request, and never put it into the state, a result or a log line. The secret does not keep it out of the oplog: Golem records every HTTP request with all its headers, `Authorization` too, so `golem agent oplog` and every oplog processor of the environment see the key. Tell the user, and prefer revocable or short-lived keys.
+
+Send the history with the question from a copy, and store both only when the whole answer has come. A declared failure such as `ModelFailed` keeps every state change made before it, so a question pushed first stays in the history after a 401, and a retry adds it again:
+
+<!-- snippet: docs/snippets/web/src/assistant.blood#ask -->
+```blood
+fn ask(mut cx: golem.Cx<Vec<Message>>, question: str) -> Message fails { golem.Cancelled, ModelFailed } {
+    // The state changes only at the end: a failed question leaves no trace in it,
+    // because a declared failure keeps every change made before it.
+    let asked = Message { role: "user", content: question.clone() }
+    let history = cx.with_state { mut chat => chat.clone() }
+    history.push(asked.clone())
+
+    let answer = start_chat(mut cx.io, history, false)?
+    defer golem.HttpResponse.close(move answer)
+
+    let reply = answer.read_json<ChatAnswer>(mut cx.io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => fail ModelFailed { why: "no answer of the expected form" },
+    }
+    if reply.choices.is_empty() { fail ModelFailed { why: "the model said nothing" } }
+    let message = reply.choices[0].message.clone()
+    cx.with_state { mut chat =>
+        chat.push(asked.clone())
+        chat.push(message.clone())
+    }
+    message
+}
+```
 
 ## A streamed answer
 
-With `"stream": true` the provider sends server-sent events: lines `data: {..}`, and `data: [DONE]` at the end. The agent reads the body part by part with `HttpResponse.next`, cuts it into lines, and writes the text of each delta to its own stream as soon as it arrives. The items are `Result<str, str>`, so that an answer that broke off ends with `.Err(..)` instead of looking complete. A part can end anywhere, also inside a line or a character, so keep the bytes and cut them at the byte 10:
+With `"stream": true` the provider sends server-sent events: lines `data: {..}`, and `data: [DONE]` at the end. The agent reads the body part by part with `HttpResponse.next`, cuts it into lines, and writes the text of each delta to its own stream as soon as it arrives. The items are `Result<str, str>`, so that an answer that broke off ends with `.Err(..)` instead of looking complete. Only an answer that reached `data: [DONE]` goes into the history. A part can end anywhere, also inside a line or a character, so keep the bytes and cut them at the byte 10:
 
 <!-- snippet: docs/snippets/web/src/assistant.blood#events -->
 ```blood
@@ -175,10 +206,10 @@ fn ask_streaming(
     question: str,
     mut answer: golem.Answer<golem.Stream<Result<str, str>>>,
 ) fails { golem.Cancelled, ModelFailed } {
-    let history = cx.with_state { mut chat =>
-        chat.push(Message { role: "user", content: question.clone() })
-        chat.clone()
-    }
+    let asked = Message { role: "user", content: question.clone() }
+    let history = cx.with_state { mut chat => chat.clone() }
+    history.push(asked.clone())
+
     // Until `answer.open` the method can still fail with `ModelFailed`.
     let response = start_chat(mut cx.io, history, true)?
     defer golem.HttpResponse.close(move response)
@@ -204,10 +235,17 @@ fn ask_streaming(
             if !out.write(mut cx.io, .Ok(text.clone()))? { listening = false; break }
         }
     }
-    // Without `data: [DONE]` the answer broke off. The last item says so.
-    if listening && !done { let _ = out.write(mut cx.io, .Err("the answer broke off"))? }
 
-    cx.with_state { mut chat => chat.push(Message { role: "assistant", content: whole.clone() }) }
+    if done {
+        // Only a complete answer goes into the conversation, with its question.
+        cx.with_state { mut chat =>
+            chat.push(asked.clone())
+            chat.push(Message { role: "assistant", content: whole.clone() })
+        }
+    } else if listening {
+        // Without `data: [DONE]` the answer broke off. The last item says so.
+        let _ = out.write(mut cx.io, .Err("the answer broke off"))?
+    }
     golem.StreamWriter.finish(move out)
 }
 ```

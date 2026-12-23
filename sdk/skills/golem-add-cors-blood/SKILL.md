@@ -9,23 +9,23 @@ description: Lets web pages of other origins call the HTTP endpoints of a Blood 
 
 <!-- snippet: docs/snippets/web/src/notebook.blood#notebook -->
 ```blood
-/// Notes that only signed-in people may write. Pages of `https://app.example.com`
+/// Notes that only their owner may read and write. Pages of `https://app.example.com`
 /// may call every endpoint from a browser.
 @derive(golem.Agent)
 @golem.Agent(mount: "/notebooks/{owner}", auth: true, cors: "https://app.example.com")
 pub service Notebook {
-    fn new(owner: str) -> Vec<str>
+    fn new(owner: str, settings: golem.Settings<NotebookConfig>) -> Notes
 
     /// Needs a session, as the mount says. Golem fills `who` in; callers do not pass it.
     @golem.post(path: "/notes")
-    fn write(mut notes: Vec<str>, who: golem.agent.common.Principal, text: str) -> u32
+    fn write(mut notes: Notes, who: golem.agent.common.Principal, text: str) -> u32 fails { NotYours }
 
     @golem.get(path: "/notes")
-    fn read(notes: Vec<str>) -> Vec<str>
+    fn read(notes: Notes, who: golem.agent.common.Principal) -> Vec<str> fails { NotYours }
 
     /// Open to everybody, and to pages of one more site.
     @golem.get(path: "/health", auth: false, cors: "https://status.example.com")
-    fn health(notes: Vec<str>) -> str
+    fn health(notes: Notes) -> str
 }
 ```
 

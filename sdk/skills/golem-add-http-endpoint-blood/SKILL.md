@@ -1,6 +1,6 @@
 ---
 name: golem-add-http-endpoint-blood
-description: Exposes the methods of a Blood Golem agent as a REST API with `@golem.Agent(mount: ..)` and `@golem.get`/`post`/`put_`/`delete`, and deploys it under `httpApi` in golem.yaml. Use when the user wants HTTP endpoints, a URL for an agent, curl access, a JSON API, status codes such as 404 or 204, or phantom agents per request. For path, query, header and body details load golem-http-params-blood; for whole requests and static files load golem-http-router-blood.
+description: Exposes the methods of a Blood Golem agent as a REST API with `@golem.Agent(mount: ..)` and `@golem.get`/`post`/`put_`/`delete`, and deploys it under `httpApi` in golem.yaml. Covers `ephemeral: true` and phantoms for parallel requests. Use when the user wants HTTP endpoints, a URL for an agent, curl access, a JSON API, status codes such as 404 or 204, or phantom agents per request. For path, query, header and body details load golem-http-params-blood; for whole requests and static files load golem-http-router-blood.
 ---
 
 # HTTP endpoints for a Blood agent
@@ -70,6 +70,7 @@ httpApi:
         agents:
           Board: {}
           Preview: {}
+          Desk: {}
           Library: {}
           Press: {}
           Checkout: {}
@@ -91,16 +92,16 @@ curl http://docs-web.localhost:9006/openapi.json               # every endpoint 
 
 The command line calls the same methods with one argument for each parameter: `golem agent invoke 'Board("home")' add '"buy milk"'`.
 
-## Phantoms: a fresh agent for each request
+## A fresh agent for each request
 
-An agent runs its calls one after another. When requests do not share state, `phantom: true` gives each request a new agent, so they run in parallel:
+An agent runs its calls one after another. When requests do not share state, `ephemeral: true` gives each request a new agent that Golem does not keep, so they run in parallel:
 
 <!-- snippet: docs/snippets/web/src/board.blood#phantom -->
 ```blood
-/// Every request gets a new agent of its own, so requests run in parallel.
-/// Its state starts fresh each time.
+/// Every request gets a new agent of its own, so requests run in parallel, and Golem
+/// keeps nothing of it afterwards. Its state starts fresh each time.
 @derive(golem.Agent)
-@golem.Agent(mount: "/previews/{page}", phantom: true)
+@golem.Agent(mount: "/previews/{page}", ephemeral: true)
 pub service Preview {
     fn new(page: str) -> u32
 
@@ -119,3 +120,30 @@ pub layer Preview.Live: Preview {
 ```
 
 Each call of `render` answers `(render 1)`.
+
+Do not use `phantom: true` for this: it also gives each request a new agent, but a durable one, so one agent with its state and log stays behind for every request (`golem agent list` shows them). Use phantoms when the agents should stay, as with `phantom_id`, whose query parameter chooses the phantom; the value must be a UUID (else 400), and `phantom_id_optional: true` sends requests without it to the plain agent:
+
+<!-- snippet: docs/snippets/web/src/board.blood#desk -->
+```blood
+/// The desks of one office. `?desk=<uuid>` chooses a phantom of its own for that
+/// desk, which stays and keeps its count. A request without `desk` goes to the
+/// office itself. The value has to be a UUID.
+@derive(golem.Agent)
+@golem.Agent(mount: "/offices/{office}", phantom_id: "?desk", phantom_id_optional: true)
+pub service Desk {
+    fn new(office: str) -> u64
+
+    /// The next ticket of this desk.
+    @golem.post(path: "/tickets")
+    fn ticket(mut issued: u64) -> u64
+}
+
+pub layer Desk.Live: Desk {
+    fn new(office: str) -> u64 { 0 }
+
+    fn ticket(mut issued: u64) -> u64 {
+        issued = issued + 1
+        issued
+    }
+}
+```

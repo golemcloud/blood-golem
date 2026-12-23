@@ -88,9 +88,15 @@ A single body parameter of type `golem.Text` or `golem.Binary` takes the body as
 
 <!-- snippet: docs/snippets/web/src/library.blood#press -->
 ```blood
-/// Texts and pictures as they are, not in JSON.
+/// Texts and pictures as they are, not in JSON. It also serves two files: one that
+/// comes with the component, and one that `edition` writes.
 @derive(golem.Agent)
-@golem.Agent(mount: "/press/{name}", cors: "*")
+@golem.Agent(
+    mount: "/press/{name}",
+    cors: "*",
+    files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt",
+    file_headers: "X-Publisher: Daily Press",
+)
 pub service Press {
     fn new(name: str) -> u32
 
@@ -109,9 +115,13 @@ pub service Press {
     /// A text answer, with `Content-Language: en`.
     @golem.get(path: "/motto")
     fn motto(state: u32) -> golem.Text
+
+    /// Writes the file that `/today.txt` serves. Returns the number of the edition.
+    @golem.post(path: "/editions")
+    fn edition(mut count: u32, headline: str) -> u32 fails { FetchFailed }
 }
 
-pub layer Press.Live: Press {
+pub layer Press.Live: Press needs { std.sys.Fs } {
     fn new(name: str) -> u32 { 0 }
 
     fn words(state: u32, article: golem.Text) -> u32 {
@@ -125,6 +135,15 @@ pub layer Press.Live: Press {
     }
 
     fn motto(state: u32) -> golem.Text { golem.Text { text: "All the news", language: .Some("en") } }
+
+    fn edition(mut count: u32, headline: str) -> u32 fails { FetchFailed } {
+        count = count + 1
+        try {
+            std.sys.Fs.make_dir_all("/press")?
+            std.sys.Fs.write("/press/today.txt", std.bytes.of_str("Edition ${count}: ${headline}\n"))?
+        } catch { _ => fail FetchFailed { why: "the edition could not be written" } }
+        count
+    }
 }
 ```
 
@@ -153,3 +172,35 @@ Golem checks the body before the method runs:
 A `golem.Text` without `Content-Type` is taken as plain text. As a result, `golem.Text` goes out as `text/plain; charset=utf-8`, with `Content-Language` when its `language` is set, and `golem.Binary` with its `mime_type` as the `Content-Type`.
 
 Other options for parameters are `min_length`, `max_length`, `regex`, `unit`, `min`, `max` and more; they mean the same as on fields of a `golem.Schema`.
+
+## An agent can serve files
+
+`files:` in `@golem.Agent(..)` maps paths under the mount to files of the agent, `"/about.txt=/web/about.txt"` above, separated by commas. A `GET` of such a path answers with the file as it is at that moment, with a `Content-Type` from its name. `file_headers:` adds headers, one on each line. A file can come with the component, from `files` of the agent in `golem.yaml`, or be one that the agent writes itself:
+
+<!-- snippet: docs/snippets/web/golem.yaml#press -->
+```yaml
+agents:
+  Press:
+    files:
+      - sourcePath: ./files/web/about.txt
+        targetPath: /web/about.txt
+        permissions: read-only
+```
+
+```shell
+$ curl -i http://docs-web.localhost:9006/press/daily/about.txt
+HTTP/1.1 200 OK
+content-type: text/plain
+x-publisher: Daily Press
+
+The Daily Press, since 1901.
+$ curl -i http://docs-web.localhost:9006/press/daily/today.txt
+HTTP/1.1 404 Not Found
+$ curl -H 'Content-Type: application/json' -d '{"headline":"Bread is up"}' \
+    http://docs-web.localhost:9006/press/daily/editions
+1
+$ curl http://docs-web.localhost:9006/press/daily/today.txt
+Edition 1: Bread is up
+```
+
+A file that does not exist yet is a 404. A router serves files too: see [routers](./routers.md).

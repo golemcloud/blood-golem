@@ -50,11 +50,11 @@ pub layer Bakery.Live: Bakery needs { golem.Api } {
         }
         golem.Stream.close(move body)
 
-        match head.path {
-            "/bakery/hours" => golem.WebResponse.json(mut cx.io, 200, ["Mo-Fr 7-18", "Sa 8-12"].to_vec())?,
-            "/bakery/hello" => golem.WebResponse.text(mut cx.io, 200, "Hello, ${head.header("X-Name") ?? "stranger"}")?,
-            _ => golem.WebResponse.text(mut cx.io, 404, "no ${head.path} here")?,
+        if head.path == "/bakery/hours" {
+            return golem.WebResponse.json(mut cx.io, 200, ["Mo-Fr 7-18", "Sa 8-12"].to_vec())?
         }
+        let (status, text) = page(head)
+        golem.WebResponse.text(mut cx.io, status, text)?
     }
 
     fn openapi(state: ()) -> str {
@@ -80,14 +80,15 @@ The files must be in the component: list them for the router in golem.yaml, with
 
 <!-- snippet: docs/snippets/web/golem.yaml#files -->
 ```yaml
-Bakery:
-  files:
-    - sourcePath: ./files/web/index.html
-      targetPath: /web/index.html
-      permissions: read-only
-    - sourcePath: ./files/web/assets/style.css
-      targetPath: /web/assets/style.css
-      permissions: read-only
+agents:
+  Bakery:
+    files:
+      - sourcePath: ./files/web/index.html
+        targetPath: /web/index.html
+        permissions: read-only
+      - sourcePath: ./files/web/assets/style.css
+        targetPath: /web/assets/style.css
+        permissions: read-only
 ```
 
 The router goes under `httpApi` like an agent (golem-add-http-endpoint-blood).
@@ -138,3 +139,22 @@ pub layer Shouter.Live: Shouter needs { golem.Api } {
 ```
 
 Write large bodies in parts of about 64 KiB: Golem refuses parts near 3 MiB. `golem.StreamWriter.abort` in an `errdefer` makes a failure after the head visible instead of a body that looks complete; it stops the agent.
+
+The HTTP gateway limits a whole exchange, queueing and streaming included, to 5 minutes (`exchange_timeout`): before the response it answers 504, after it the stream is cut off. A streamed upload to `/echo` stopped after about 300 seconds. Do not stream for longer; hand long work to an agent and let the client ask again.
+
+## Tests
+
+Put the logic that needs only the head into a plain function, and test it with a `golem.WebHead` built as a struct. `head.with_body(move body)` makes a `golem.WebRequest` for a handler that reads the body.
+
+<!-- snippet: docs/snippets/web/src/web_tests.blood#router-test -->
+```blood
+test "the bakery greets by name, and knows no other pages" {
+    let head = golem.WebHead {
+        method: "GET", scheme: "http", authority: "docs-web.localhost:9006",
+        path: "/bakery/hello", query: .None,
+        headers: [golem.WebHeader.new("X-Name", "Ada")].to_vec(),
+    }
+    assert page(head) == (200u16, "Hello, Ada")
+    assert page(golem.WebHead { path: "/bakery/cake", headers: [], ..head }).0 == 404
+}
+```

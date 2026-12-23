@@ -102,6 +102,7 @@ httpApi:
         agents:
           Board: {}
           Preview: {}
+          Desk: {}
           Library: {}
           Press: {}
           Checkout: {}
@@ -181,16 +182,16 @@ golem agent invoke 'Board("home")' finish 7     # { error: { id: 7 } }
 
 `http://docs-web.localhost:9006/openapi.json` is an OpenAPI document with all endpoints of the domain, with their parameters and types.
 
-## Phantoms answer requests in parallel
+## A fresh agent for each request
 
-An agent runs one call after the other. For requests that share no state, `phantom: true` creates a new agent for each request, so that they do not wait for each other:
+An agent runs one call after the other. For requests that share no state, `ephemeral: true` creates a new agent for each request, so that they do not wait for each other, and Golem keeps nothing of it afterwards:
 
 <!-- snippet: docs/snippets/web/src/board.blood#phantom -->
 ```blood
-/// Every request gets a new agent of its own, so requests run in parallel.
-/// Its state starts fresh each time.
+/// Every request gets a new agent of its own, so requests run in parallel, and Golem
+/// keeps nothing of it afterwards. Its state starts fresh each time.
 @derive(golem.Agent)
-@golem.Agent(mount: "/previews/{page}", phantom: true)
+@golem.Agent(mount: "/previews/{page}", ephemeral: true)
 pub service Preview {
     fn new(page: str) -> u32
 
@@ -209,3 +210,47 @@ pub layer Preview.Live: Preview {
 ```
 
 Every `POST /previews/home/render` answers `(render 1)`, since its agent is new.
+
+`phantom: true` also gives each request a new agent, but a durable one: it stays, with its state and its log, and `golem agent list` shows one `Preview("home")[<uuid>]` for each request that was ever made. Use `ephemeral: true` when nothing has to remain.
+
+`phantom_id` makes phantoms that stay on purpose. It names a query parameter, `"?desk"` here, whose value chooses the phantom, and `phantom_id_optional: true` sends a request without it to the plain agent:
+
+<!-- snippet: docs/snippets/web/src/board.blood#desk -->
+```blood
+/// The desks of one office. `?desk=<uuid>` chooses a phantom of its own for that
+/// desk, which stays and keeps its count. A request without `desk` goes to the
+/// office itself. The value has to be a UUID.
+@derive(golem.Agent)
+@golem.Agent(mount: "/offices/{office}", phantom_id: "?desk", phantom_id_optional: true)
+pub service Desk {
+    fn new(office: str) -> u64
+
+    /// The next ticket of this desk.
+    @golem.post(path: "/tickets")
+    fn ticket(mut issued: u64) -> u64
+}
+
+pub layer Desk.Live: Desk {
+    fn new(office: str) -> u64 { 0 }
+
+    fn ticket(mut issued: u64) -> u64 {
+        issued = issued + 1
+        issued
+    }
+}
+```
+
+```shell
+$ curl -X POST "http://docs-web.localhost:9006/offices/main/tickets?desk=$DESK"
+"1"
+$ curl -X POST "http://docs-web.localhost:9006/offices/main/tickets?desk=$DESK"
+"2"
+$ curl -X POST "http://docs-web.localhost:9006/offices/main/tickets?desk=$OTHER"
+"1"
+$ curl -X POST http://docs-web.localhost:9006/offices/main/tickets
+"1"
+$ curl -i -X POST "http://docs-web.localhost:9006/offices/main/tickets?desk=3"
+HTTP/1.1 400 Bad Request
+```
+
+`$DESK` and `$OTHER` are UUIDs: each one is a phantom of its own, which keeps its count. The value has to be a UUID; `?desk=3` gets 400 with `Expected type: UUID`. Like every `u64`, the count goes out as a JSON text.

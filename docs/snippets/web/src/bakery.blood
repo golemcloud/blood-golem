@@ -21,6 +21,17 @@ pub service Bakery {
 }
 // end: bakery
 
+// snippet: page
+/// The answer to the other requests. It needs nothing but the head, so a test can
+/// check it without Golem.
+fn page(head: golem.WebHead) -> (u16, str) {
+    match head.path {
+        "/bakery/hello" => (200, "Hello, ${head.header("X-Name") ?? "stranger"}"),
+        _ => (404, "no ${head.path} here"),
+    }
+}
+// end: page
+
 // snippet: handle
 pub layer Bakery.Live: Bakery needs { golem.Api } {
     fn new() -> () { () }
@@ -42,11 +53,11 @@ pub layer Bakery.Live: Bakery needs { golem.Api } {
         }
         golem.Stream.close(move body)
 
-        match head.path {
-            "/bakery/hours" => golem.WebResponse.json(mut cx.io, 200, ["Mo-Fr 7-18", "Sa 8-12"].to_vec())?,
-            "/bakery/hello" => golem.WebResponse.text(mut cx.io, 200, "Hello, ${head.header("X-Name") ?? "stranger"}")?,
-            _ => golem.WebResponse.text(mut cx.io, 404, "no ${head.path} here")?,
+        if head.path == "/bakery/hours" {
+            return golem.WebResponse.json(mut cx.io, 200, ["Mo-Fr 7-18", "Sa 8-12"].to_vec())?
         }
+        let (status, text) = page(head)
+        golem.WebResponse.text(mut cx.io, status, text)?
     }
 
     fn openapi(state: ()) -> str {

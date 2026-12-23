@@ -6,6 +6,7 @@ layer App: golem.Component needs {
     golem.Api,
     docs_web.Board,
     docs_web.Preview,
+    docs_web.Desk,
     docs_web.Library,
     docs_web.Press,
     docs_web.Notebook,
@@ -24,6 +25,7 @@ layer App: golem.Component needs {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } {
         docs_web.Board.serve(mut call)?
         docs_web.Preview.serve(mut call)?
+        docs_web.Desk.serve(mut call)?
         docs_web.Library.serve(mut call)?
         docs_web.Press.serve(mut call)?
         docs_web.Notebook.serve(mut call)?
@@ -44,6 +46,7 @@ layer App: golem.Component needs {
 bundle Agents = {
     docs_web.Board.Live,
     docs_web.Preview.Live,
+    docs_web.Desk.Live,
     docs_web.Library.Live,
     docs_web.Press.Live,
     docs_web.Notebook.Live,
