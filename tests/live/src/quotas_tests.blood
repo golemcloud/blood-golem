@@ -1,0 +1,43 @@
+/// Quotas, and rights that travel between agents: Meter, Lender and Borrower. All agents
+/// share the quotas, so these tests run one after the other, and once per server.
+namespace live;
+
+/// golem.yaml allows 10 pages in all, and 5 calls a minute. What a reservation does not use
+/// goes back, and all of it counts when nobody tells.
+test "quotas/reservations" {
+    provide { std.sys.Host, Watched("quotas/reservations") } {
+        let m = agent("Meter")?
+        let pages = text("pages")
+        m.expect("work", [pages.clone(), "4", "2"], r#""used 2 of 4""#)? // 8 are left
+        let _ = m.call("waste", [pages.clone(), "3"])? // 5
+        m.expect("share", [pages.clone()], "true")? // 3
+        same_json("4 of 3", m.fails_with("work", [pages.clone(), "4", "1"])?, r#"{"why": "used up"}"#)?
+        agent("Meter")?.expect("work", [pages.clone(), "3", "3"], r#""used 3 of 3""#)?
+        same_json("1 of 0", m.fails_with("work", [pages, "1", "1"])?, r#"{"why": "used up"}"#)?
+
+        has(why(m.fails_with("work", [text("calls"), "6", "0"])?)?, ["used up, wait "])?
+    }
+}
+
+/// Quotas, secrets and cards travel to another agent and back. The quota `calls` allows 5 a
+/// minute, and this test uses 4 of them.
+test "quotas/lender" {
+    provide { std.sys.Host, Watched("quotas/lender") } {
+        let friend = text(new_name()?)
+        let l = agent("Lender")?
+        let supplies = r#""for you, allows a.example.com:443, and a page left""#
+        l.expect("lend_pages", [friend.clone(), "2"], "true")?
+        l.expect("lend_pages", [friend.clone(), "1000"], "false")?
+        l.expect("lend_key", [friend.clone()], "${"dev-key-123".len()}")?
+        l.expect("lend_all", [friend.clone()], supplies)?
+        l.expect("lend_badly", [friend.clone()], r#""refused: no, thanks""#)?
+        l.expect("lend_all", [friend], supplies)?
+    }
+}
+
+/// Golem stops an agent that makes up the number of a quota.
+test "quotas/forged quota" {
+    provide { std.sys.Host, Watched("quotas/forged quota") } {
+        has(agent("Borrower")?.stops_with("forge", ["7", "1"])?, ["handle"])?
+    }
+}

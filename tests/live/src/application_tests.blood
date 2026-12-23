@@ -1,0 +1,137 @@
+/// The life of an application outside of this repository, as a user of the SDK has it.
+namespace live;
+
+/// Commits the files of this checkout, with all changes, to a repository of its own, and
+/// publishes that as a release. A Git host is a directory here.
+const PUBLISH: str = r#"
+set -e
+mkdir "$1/sdk"
+git ls-files -co --exclude-standard | while read -r f; do [ ! -e "$f" ] || echo "$f"; done | tar -cf - -T - | tar -xf - -C "$1/sdk"
+cd "$1/sdk"
+git init -q -b main .
+git add -A
+git commit -qm 'a release'
+git tag v0.1.0
+git init -q --bare "$1/sdk.git"
+git push -q "$1/sdk.git" main v0.1.0
+"#
+
+/// The next release has another last line in `golem-blood`.
+const PUBLISH_NEXT: str = r#"
+set -e
+cd "$1/sdk"
+echo '# the next release' >> sdk/golem-blood
+git commit -qam 'the next release'
+git tag v0.1.1
+git push -q "$1/sdk.git" main v0.1.1
+"#
+
+fn inside(place: str, args: [str]) -> str needs { Machine } fails { Wrong } { run_ok(place, 1800, args, suite()?.outside_env())? }
+
+/// Publishes the SDK below `root`, and starts the application `my-shop` with it.
+fn new_application(root: str) -> str needs { Machine } fails { Wrong } {
+    let _ = inside(".", ["sh", "-c", PUBLISH, "sh", root.clone()])?
+    let env = suite()?.outside_env()
+    env.push("GOLEM_BLOOD_SDK=file://${root}/sdk.git")
+    let app = "${root}/my-shop"
+    let _ = run_ok(root, 1800, ["sh", "${root}/sdk/sdk/golem-blood", "new", app.clone()], env)?
+    app
+}
+
+fn new_place() -> std.r#test.TempDir needs { Machine } fails { Wrong } {
+    std.r#test.TempDir.with_prefix("blood-golem-") catch { e => fail wrong(std.text.show(e)) }
+}
+
+/// `old` has to be in the file, and becomes `new`.
+fn edit(path: str, old: str, new: str) needs { Machine } fails { Wrong } {
+    let whole = read_file(path)?
+    ok("${path} has no `${old}`", whole.contains(old))?
+    write_file(path, whole.replace(old, new))?
+}
+
+/// The template works as it is, also over HTTP. It takes other components and log
+/// processors, and moves to another release of the SDK while its agents stay.
+test "application/from the first to the next release" {
+    provide { std.sys.Host, Watched("application/from the first to the next release") } {
+        let place = new_place()?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let root = place.path().clone()
+        let app = new_application(root)?
+        has(inside(app, ["blood", "test"])?, ["failed=0"])?
+        let _ = golem_ok(app, 1800, ["deploy"])?
+
+        // The counter of the template: steps of at most 1000.
+        let c = named(app, "Counter", "first")?
+        c.expect("add", ["2"], "2")?
+        same_json("too large a step", c.fails_with("add", ["1001"])?, r#"{"limit": 1000}"#)?
+        let headers: Vec<(str, str)> = [("Host", "my-shop.localhost:9006"), ("Content-Type", "application/json")]
+        let port = suite()?.custom
+        let a = ask(port, "POST", "/counters/first/add", headers, std.bytes.of_str(r#"{"by": "3"}"#))?
+        same("adding over HTTP", a.pair(), "200 \"5\"")?
+        same("the total over HTTP", ask(port, "GET", "/counters/first/total", headers, [])?.pair(), "200 \"5\"")?
+
+        more_components(app)?
+        c.expect("total", [], "5")?
+        named(app, "BillingCounter", "first")?.expect("add", ["7"], "7")?
+
+        next_release(root, app)?
+        c.expect("add", ["1"], "6")?
+        named(app, "Counter", "second")?.expect("add", ["1"], "1")?
+    }
+}
+
+const MORE_COMPONENTS: str = """
+      my-shop:billing:
+        dir: billing
+        templates: blood
+      my-shop:logs:
+        dir: logs
+        templates: blood-log-processor
+
+    """
+
+/// Adds `billing` from the template, and `logs` with the processor of examples/watcher.
+fn more_components(app: str) needs { Machine } fails { Wrong } {
+    let advice = inside(app, ["./golem-blood", "component", "billing", "billing"])?
+    has(advice, ["  my-shop:billing:\n    dir: billing\n    templates: blood\n", "agents:\n  BillingCounter: {}\n"])?
+    let _ = inside(app, ["./golem-blood", "component", "logs", "logs"])?
+    let _ = inside(".", ["sh", "-c", r#"rm "$1"/* && cp examples/watcher/src/* "$1""#, "sh", "${app}/logs/src"])?
+    edit("${app}/logs/package.blood", "name: \"logs\"", "name: \"watcher\"")?
+
+    edit("${app}/golem.yaml", "    dir: .\n    templates: blood\n", "    dir: .\n    templates: blood\n${MORE_COMPONENTS}")?
+    edit("${app}/golem.yaml", "agents:\n  Counter: {}\n", "agents:\n  Counter: {}\n  BillingCounter: {}\n")?
+
+    for part in ["billing", "logs"] { has(inside("${app}/${part}", ["blood", "test"])?, ["failed=0"])? }
+    let _ = golem_ok(app, 1800, ["deploy"])?
+}
+
+/// `update` moves all three packages, the script and the skills.
+fn next_release(root: str, app: str) needs { Machine } fails { Wrong } {
+    let _ = inside(".", ["sh", "-c", PUBLISH_NEXT, "sh", root.clone()])?
+    let _ = inside(app, ["./golem-blood", "update", "v0.1.1"])?
+    for part in ["", "/billing", "/logs"] {
+        ok("the package in .${part} asks for another release", read_file("${app}${part}/package.blood")?.contains("tag: \"v0.1.1\""))?
+        let lock = read_file("${app}${part}/package.lock")?
+        ok("the lock of .${part} is for another release", lock.contains("refs/tags/v0.1.1") && !lock.contains("refs/tags/v0.1.0"))?
+    }
+    ok("golem-blood is the old one", read_file("${app}/golem-blood")?.ends_with("# the next release\n"))?
+
+    let found = inside(app, ["./golem-blood", "doctor"])?
+    for name in ["golem", "blood", "clang", "wasm-ld", "curl"] { has(found, ["ok       ${name}: "])? }
+    let _ = golem_ok(app, 1800, ["deploy"])?
+}
+
+/// `add` puts the package for databases, and the one for Blood's HTTP client, into an
+/// application, and it still compiles.
+test "application/more packages" {
+    provide { std.sys.Host, Watched("application/more packages") } {
+        let place = new_place()?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let app = new_application(place.path())?
+        for name in ["sql", "http"] {
+            let _ = inside(app, ["./golem-blood", "add", name.clone()])?
+            has(read_file("${app}/package.blood")?, ["name: \"golem.${name}\""])?
+            let _ = inside(app, ["blood", "check"])?
+        }
+    }
+}

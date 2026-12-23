@@ -1,0 +1,102 @@
+/// Streams between agents, and waiting for them next to other things: Streamer, Listener and
+/// Relay.
+namespace live;
+
+/// `total` sums a stream, and `echo` gets every word back.
+test "streams/whole streams" {
+    provide { std.sys.Host, Watched("streams/whole streams") } {
+        let l = agent("Listener")?
+        l.expect("total", ["[1, 2, 3, 40]"], "46")?
+        l.expect("total", ["[]"], "0")?
+        l.expect("echo", [r#"["a", "", "long word"]"#], r#"["a", "", "long word"]"#)?
+    }
+}
+
+/// `hear` takes some of the numbers and leaves. The sender notices, and goes on living.
+test "streams/leaving early" {
+    provide { std.sys.Host, Watched("streams/leaving early") } {
+        let name = new_name()?
+        let l = named("features", "Listener", name)?
+        let s = named("features", "Streamer", name)?
+        l.expect("hear", ["5", "0", "100"], "[1, 2, 3, 4, 5]")?
+        s.expect("sent", [], "5")?
+
+        l.expect("hear", ["1000", "20", "3"], "[1, 2, 3]")?
+        let sent = std.text.parse_u64(s.call("sent", [])?)? - 5
+        ok("${sent} of 1000 numbers were sent to a reader who took 3", sent >= 3 && sent < 1000)?
+        l.expect("hear", ["2", "0", "100"], "[1, 2]")?
+    }
+}
+
+/// `talk` sends a number and waits for its double before the next one.
+test "streams/both directions" {
+    provide { std.sys.Host, Watched("streams/both directions") } {
+        let l = agent("Listener")?
+        l.expect("talk", ["[1, 2, 30]"], "[2, 4, 60]")?
+        l.expect("talk", ["[]"], "[]")?
+    }
+}
+
+/// `skipped` leaves out the first numbers, and passes the others on.
+test "streams/rest of a stream" {
+    provide { std.sys.Host, Watched("streams/rest of a stream") } {
+        let l = agent("Listener")?
+        l.expect("skipped", ["[1, 2, 3, 4, 5]", "2"], "[3, 4, 5]")?
+        l.expect("skipped", ["[1, 2]", "2"], "[]")?
+        l.expect("skipped", ["[1, 2]", "5"], "[]")?
+        l.expect("skipped", ["[]", "0"], "[]")?
+        l.expect("skipped", ["[1, 2, 3]", "0"], "[1, 2, 3]")?
+    }
+}
+
+/// Two streams at once, and the items of the second one hold streams.
+test "streams/streams in streams" {
+    provide { std.sys.Host, Watched("streams/streams in streams") } {
+        let l = agent("Listener")?
+        let want = r#"[["batch 0", "batch 0", [0, 0, 0]], ["batch 1", "batch 1", [1, 10, 100]], ["batch 2", "batch 2", [2, 20, 200]]]"#
+        l.expect("nested", ["3"], want)?
+        l.expect("nested", ["0"], "[]")?
+    }
+}
+
+/// Items can be failures. The limit 0 fails before there is a stream.
+test "streams/failures in streams" {
+    provide { std.sys.Host, Watched("streams/failures in streams") } {
+        let l = agent("Listener")?
+        l.expect("check", ["2"], r#"[{"ok": 0}, {"ok": 1}, {"err": "2 is the limit"}]"#)?
+        same_json("the limit 0", l.fails_with("check", ["0"])?, r#"{"Broken": {"why": "no limit"}}"#)?
+    }
+}
+
+/// A caller hears about a method that ends without an answer.
+test "streams/forgotten answer" {
+    provide { std.sys.Host, Watched("streams/forgotten answer") } {
+        has(agent("Listener")?.call("silence", [])?, ["Streamer.silent ended without an answer"])?
+    }
+}
+
+/// `juggle` sends to a slow reader while it receives, and returns both sums.
+test "streams/juggling" {
+    provide { std.sys.Host, Watched("streams/juggling") } {
+        let r = agent("Relay")?
+        r.expect("juggle", ["60", "10", "30"], "[${60u64 * 61 / 2}, ${10u64 * 11 / 2}]")?
+        r.expect("finished", [], "1")?
+    }
+}
+
+/// The first number comes after 200 ms: later than a timer of 50 ms, and before one of 5 s.
+test "streams/timer next to a stream" {
+    provide { std.sys.Host, Watched("streams/timer next to a stream") } {
+        let r = agent("Relay")?
+        r.expect("leave_early", ["50"], r#""nothing in time""#)?
+        r.expect("leave_early", ["5000"], r#""heard 1""#)?
+        r.expect("finished", [], "2")?
+    }
+}
+
+/// Reading a stream inside a durable step stops the agent, with advice.
+test "streams/no stream in a durable step" {
+    provide { std.sys.Host, Watched("streams/no stream in a durable step") } {
+        has(agent("Relay")?.stops_with("read_in_step", [])?, ["a durable step cannot use a stream"])?
+    }
+}

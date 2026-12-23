@@ -3,6 +3,12 @@ namespace shop;
 
 const PAYMENTS: str = "http://127.0.0.1:18080/watched"
 
+/// The address above, or the one in the variable `PAYMENTS` of the agent.
+fn payments() -> str needs { golem.Api } {
+    for (name, value) in golem.env_vars() { if name == "PAYMENTS" { return value.clone() } }
+    PAYMENTS
+}
+
 /// What the payment service has to know.
 @derive(std.Json)
 struct PaymentRequest { call_back: str }
@@ -12,7 +18,7 @@ fn request_payment(
     mut io: golem.Io,
     address: str,
 ) needs { golem.Api } fails { Refused, golem.Cancelled } {
-    let request = golem.HttpRequest.post(PAYMENTS).json(PaymentRequest { call_back: address.clone() })
+    let request = golem.HttpRequest.post(payments()).json(PaymentRequest { call_back: address.clone() })
     let answer = request.send(mut io) catch {
         golem.Cancelled {} => fail golem.Cancelled {},
         _ => fail Refused.NoPayments,

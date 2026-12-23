@@ -1,0 +1,137 @@
+/// Running programs. Each one gets a directory for its output, so that a test can look at
+/// it while the program still runs.
+namespace live;
+
+/// Where the suite keeps everything that it makes.
+pub const WORK: str = "tests/.work"
+
+/// The runner sets this variable for itself, so that only tests tell which programs they run.
+const QUIET: str = "LIVE_QUIET"
+
+fn tell(line: str) needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var(QUIET).is_none() { say(line) }
+}
+
+/// A program that was started, and may have ended.
+pub struct Running { pub place: str, pub line: str }
+
+/// How a program ended.
+pub struct Ended { pub code: u64, pub out: str, pub err: str }
+
+/// Notes the process and its exit code in files. `timeout` ends a program that hangs, and
+/// passes on the signal of `Running.stop`.
+const WRAPPER: str = r#"
+place=$1; limit=$2; shift 2
+timeout -k 5 "$limit" "$@" > "$place/out" 2> "$place/err" < /dev/null &
+echo $! > "$place/pid"
+wait $!
+echo $? > "$place/code.new"
+mv "$place/code.new" "$place/code"
+"#
+
+pub fn unique() -> str needs { std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let id = std.Uuid.v4() catch { _ => fail wrong("no random numbers") }
+    id.text()
+}
+
+pub fn read_file(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail wrong(std.text.show(e)) }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// What is in a file, or nothing if there is no such file.
+fn peek(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    if exists(path) { read_file(path) ?? "" } else { "" }
+}
+
+pub fn write_file(path: str, content: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let place = std.path.parent(path) ?? "."
+    std.sys.Fs.make_dir_all(place) catch { e => fail wrong(std.text.show(e)) }
+    // Another process never sees half of a file.
+    std.sys.Fs.write_atomic(path, content) catch { e => fail wrong(std.text.show(e)) }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// An absolute path for one below the root of the repository.
+pub fn absolute(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    std.path.join(std.sys.Fs.resolve(".") catch { e => fail wrong(std.text.show(e)) }, path)
+}
+
+/// Starts a process that goes on when this one ends. Returns its number.
+fn launch(command: std.sys.Command) -> u64 needs { std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: command.stdout.clone(), stderr: command.stderr.clone(),
+        own_group: true, reset_sigpipe: true, detached: true,
+    }
+    let child = std.sys.spawn_io(command, options) catch { e => fail wrong("${command.program}: ${std.text.show(e)}") }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(pid) => pid.to_u64(),
+        .Err(e) => {
+            let std.sys.IoDetachError { child, error } = move e
+            std.sys.IoChild.abort(move child)
+            fail wrong("${command.program}: ${std.text.show(error)}")
+        },
+    }
+}
+
+/// Starts a program below `cwd`, and ends it after `limit` seconds.
+pub fn start(cwd: str, limit: u64, args: [str], env: Vec<str>) -> Running needs { Machine } fails { Wrong } {
+    let place = absolute("${WORK}/out/${unique()?}")?
+    std.sys.Fs.make_dir_all(place) catch { e => fail wrong(std.text.show(e)) }
+
+    let line = std.text.join(args.to_vec(), " ")
+    tell("$$ ${short(line, 1000)}")
+    let command = std.sys.command("sh")
+    for a in ["-c", WRAPPER, "sh", place.clone(), "${limit}"] { std.sys.arg(mut command, a) }
+    for a in args { std.sys.arg(mut command, a) }
+    command.cwd = cwd.clone()
+    command.env = .Some(env.clone())
+    command.stdout = .Null
+    command.stderr = .Null
+    let _ = launch(command)?
+    Running { place, line }
+}
+
+pub fn Running.has_ended(r: Running) -> bool needs { std.sys.Fs } { exists("${r.place}/code") }
+
+pub fn Running.has_printed(r: Running) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    !peek("${r.place}/out").is_empty()
+}
+
+/// Waits for the end.
+pub fn Running.finish(r: Running) -> Ended needs { Machine } fails { Wrong } {
+    // The wrapper ends the program in time, so this waits for as long as it takes.
+    while !r.has_ended() { std.time.sleep(std.time.millis(20)) }
+
+    let out = read_file("${r.place}/out")?
+    let err = read_file("${r.place}/err")?
+    let code = std.text.parse_u64(read_file("${r.place}/code")?.trim()) catch { _ => fail wrong("no exit code") }
+    // The descriptions of types are long, and the same for each call.
+    let end = out.find(",\"resultJson\"") ?? out.len()
+    tell("-> ${code}\n${short(out[..end].clone(), 3000)}\n${short(err, 3000)}")
+    if code == 124 || code == 137 { fail wrong("no answer in time: ${short(r.line, 400)}") }
+    Ended { code, out, err }
+}
+
+/// Ends a program that nobody waits for any more. Returns whether it was still running.
+pub fn Running.stop(r: Running) -> bool needs { Machine } {
+    if r.has_ended() { return false }
+    let pid = std.text.parse_u64(peek("${r.place}/pid").trim()) ?? 0
+    // Something else can have the number by now.
+    if !peek("/proc/${pid}/cmdline").starts_with("timeout") { return false }
+    std.sys.Process.kill(pid, 15) catch { _ => () }
+    true
+}
+
+/// Runs a program to its end, whatever its exit code is.
+pub fn run(cwd: str, limit: u64, args: [str], env: Vec<str>) -> Ended needs { Machine } fails { Wrong } {
+    start(cwd, limit, args, env)?.finish()?
+}
+
+/// Runs a program that has to succeed, and returns what it prints.
+pub fn run_ok(cwd: str, limit: u64, args: [str], env: Vec<str>) -> str needs { Machine } fails { Wrong } {
+    let e = run(cwd, limit, args, env)?
+    if e.code != 0 { fail wrong("${short(std.text.join(args.to_vec(), " "), 400)} ended with ${e.code}") }
+    e.out
+}

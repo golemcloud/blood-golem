@@ -1,0 +1,112 @@
+/// The parts of HTTP/1.1 that both ends of a connection need. This works on the socket
+/// itself, because the tests also want what a good library prevents: parts that arrive one
+/// by one, bodies that break off, and headers that are no text.
+namespace servers;
+
+/// The other side is gone, or it does not speak HTTP.
+pub struct Gone { pub why: str }
+
+fn gone(why: str) -> Gone { Gone { why: why.clone() } }
+
+/// What has arrived on a connection, and how much of it is used up.
+pub struct Input { pub bytes: std.bytes.Bytes, pub at: u64 = 0 }
+
+pub fn Input.new() -> Input { Input { bytes: std.bytes.Bytes.new() } }
+
+/// Waits for more, and returns whether there is any.
+pub fn Input.more(mut in_: Input, fd: std.os.Fd) -> bool needs { std.sys.Net } fails { Gone } {
+    if in_.at == in_.bytes.len() {
+        in_.bytes.clear()
+        in_.at = 0
+    }
+    let n = std.sys.Net.recv_upto(fd, mut in_.bytes, 65536) catch { e => fail gone(std.text.show(e)) }
+    n > 0
+}
+
+/// A line without its end.
+pub fn Input.line(mut in_: Input, fd: std.os.Fd) -> Vec<u8> needs { std.sys.Net } fails { Gone } {
+    let line: Vec<u8> = []
+    loop {
+        while in_.at < in_.bytes.len() {
+            let b = in_.bytes.byte(in_.at)
+            in_.at += 1
+            if b == '\n' {
+                if line.len() > 0 && line[line.len() - 1] == '\r' { line.truncate(line.len() - 1) }
+                return line
+            }
+            line.push(b)
+        }
+        if !in_.more(fd)? { fail gone("the connection ended within a line") }
+    }
+}
+
+/// The next `n` bytes.
+pub fn Input.take(mut in_: Input, fd: std.os.Fd, n: u64) -> Vec<u8> needs { std.sys.Net } fails { Gone } {
+    let out = std.bytes.Bytes.with_capacity(n)
+    while out.len() < n {
+        if in_.at == in_.bytes.len() && !in_.more(fd)? { fail gone("the connection ended after ${out.len()} of ${n} bytes") }
+        let end = std.num.min(in_.bytes.len(), in_.at + n - out.len())
+        out.push_bytes(in_.bytes.view_range(in_.at, end))
+        in_.at = end
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The names and values of headers. A value is not always text.
+pub struct Headers { pub all: Vec<(str, Vec<u8>)> }
+
+/// Reads headers up to the empty line. Their names become small letters.
+pub fn Headers.read(mut in_: Input, fd: std.os.Fd) -> Headers needs { std.sys.Net } fails { Gone } {
+    let all: Vec<(str, Vec<u8>)> = []
+    loop {
+        let line = in_.line(fd)?
+        if line.is_empty() { return Headers { all } }
+
+        let colon = std.bytes.find_byte(line, 0, line.len(), ':')
+        if colon == line.len() { fail gone("a header without a colon") }
+        let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(line[..colon]))
+        all.push((name, std.bytes.trim_ascii(line[colon + 1..]).to_vec()))
+    }
+}
+
+/// The first value with this name.
+pub fn Headers.get(h: Headers, name: str) -> Option<str> {
+    for (key, value) in h.all {
+        if key == name { return .Some(std.text.from_utf8_lossy(value)) }
+    }
+    .None
+}
+
+/// A body, and in how many chunks it came: 0 if it came as a whole.
+pub struct Payload { pub bytes: Vec<u8>, pub parts: u64 = 0 }
+
+/// Reads a body in chunks or of a known length.
+pub fn Payload.read(mut in_: Input, fd: std.os.Fd, headers: Headers) -> Payload needs { std.sys.Net } fails { Gone } {
+    if headers.get("transfer-encoding") != .Some("chunked") {
+        let size = std.text.parse_u64(headers.get("content-length") ?? "0") catch { _ => fail gone("a length that is no number") }
+        return Payload { bytes: in_.take(fd, size)? }
+    }
+
+    let bytes: Vec<u8> = []
+    let parts = 0u64
+    loop {
+        let part = Payload.chunk(mut in_, fd)?
+        if part.is_empty() { return Payload { bytes, parts } }
+        bytes.append_copy(part)
+        parts += 1
+    }
+}
+
+/// The next chunk, or nothing at the end.
+pub fn Payload.chunk(mut in_: Input, fd: std.os.Fd) -> Vec<u8> needs { std.sys.Net } fails { Gone } {
+    let line = in_.line(fd)?
+    let at = 0u64
+    let size = std.bytes.parse_u64(line, 16, mut at) catch { _ => fail gone("a chunk without a size") }
+    let part = in_.take(fd, size)?
+    let _ = in_.line(fd)?
+    part
+}
+
+pub fn send(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { Gone } {
+    std.sys.Net.send(fd, bytes) catch { e => fail gone(std.text.show(e)) }
+}

@@ -1,6 +1,6 @@
 namespace checks;
 
-/// Runs random cases on Golem. `check.sh` compares the answers with a model.
+/// Runs random cases on Golem. tests/live compares the answers with a model.
 @derive(golem.Agent)
 pub service Checks {
     fn new(name: str) -> u32

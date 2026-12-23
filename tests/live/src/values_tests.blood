@@ -1,0 +1,189 @@
+/// Limits, units, unions, mixed content and settings: Parcels and Clerk.
+namespace live;
+
+/// A parcel in JSON. `changes` replace fields, as in `"discount": 0`.
+fn parcel(changes: [(str, str)]) -> str {
+    let fields: Vec<(str, str)> = [
+        ("to", r#"{"text":"BER"}"#), ("weight", r#"{"mantissa":"15","scale":1,"unit":"kg"}"#), ("size", "[1,2,3]"), ("discount", "100"),
+        ("handling", r#"["Fragile","Express"]"#), ("note", r#"{"text":"grüß","language":"de"}"#),
+        ("label", "{\"bytes\":\"${picture()}\",\"mimeType\":\"image/png\"}"), ("invoice", r#""/a/b.pdf""#), ("initial", r#""ä""#),
+    ]
+    let parts: Vec<str> = []
+    for (name, value) in fields {
+        let now = value.clone()
+        for (changed, other) in changes { if changed == name { now = other.clone() } }
+        parts.push("${text(name)}:${now}")
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// Five bytes that begin like a PNG.
+fn picture() -> str { std.enc.base64_str(b"\x89PNG\xff", .UrlNoPad) }
+
+fn weight(mantissa: str, scale: u64, unit: str) -> str { "{\"mantissa\":\"${mantissa}\",\"scale\":${scale},\"unit\":\"${unit}\"}" }
+
+fn at_office(path: str, body: str) -> Answer needs { Machine } fails { Wrong } { post("/parcels/berlin${path}", body)? }
+
+fn send_parcel(changes: [(str, str)]) -> Answer needs { Machine } fails { Wrong } {
+    at_office("/send", "{\"parcel\":${parcel(changes)}}")?
+}
+
+/// `send` tells in words what arrived, whatever is left out.
+test "values/parcel arrives whole" {
+    provide { std.sys.Host, Watched("values/parcel arrives whole") } {
+        same("all of it", send_parcel([])?.body_json()?,
+            r#""berlin: to BER, 1.5 kg, 1x2x3, -100%, fragile, express, de: grüß, 5 bytes of image/png, /a/b.pdf, U+228""#)?
+        let bare = send_parcel([("note", "null"), ("label", "null"), ("invoice", "null"), ("initial", "null"), ("handling", "[]"), ("discount", "0")])?
+        same("the least", bare.body_json()?, r#""berlin: to BER, 1.5 kg, 1x2x3, -0%""#)?
+    }
+}
+
+/// Golem refuses each value outside of the limits before the method runs, and tells where.
+test "values/parcel limits" {
+    provide { std.sys.Host, Watched("values/parcel limits") } {
+        let refused: Vec<(str, str, str)> = [
+            ("to", r#"{"text":"Ber"}"#, "^[A-Z]{3}$"), ("weight", weight("15", 1, "g"), "unit `g`"),
+            ("weight", weight("5", 2, "kg"), "below min"), ("weight", weight("301", 1, "kg"), "above max"),
+            ("size", "[1,2]", "expected 3"), ("discount", "101", "above maximum 100"), ("handling", r#"["Wet"]"#, "Wet"),
+            ("note", r#"{"text":"a","language":"fr"}"#, "`fr`"), ("note", "{\"text\":\"${"a".repeat(41)}\"}", "40"),
+            ("label", r#"{"bytes":"AA","mimeType":"image/gif"}"#, "image/gif"), ("invoice", r#""/a/b.txt""#, "`txt`"),
+            ("initial", r#""ab""#, "one char"),
+        ]
+        for (name, value, words) in refused {
+            let a = send_parcel([(name.clone(), value.clone())])?
+            ok("${name} ${value} was accepted: ${a.text()}", a.status >= 400)?
+            has(a.text(), [words.clone()])?
+        }
+
+        let accepted: Vec<(str, str)> = [
+            ("weight", weight("1", 1, "kg")), ("weight", weight("30", 0, "kg")), ("note", "{\"text\":\"${"a".repeat(40)}\"}"), ("discount", "0"),
+        ]
+        for (name, value) in accepted { same_number("the status for ${name} ${value}, at the limit", send_parcel([(name.clone(), value.clone())])?.status, 200)? }
+    }
+}
+
+/// Golem finds out from the value which case an origin is.
+test "values/union" {
+    provide { std.sys.Host, Watched("values/union") } {
+        for (value, words) in [
+            (r#""https://x.test/p""#, "page https://x.test/p"), (r#""C12""#, "counter C12"),
+            (r#"{"street":"Main 1","zip":"10115"}"#, "Main 1 in 10115"),
+        ] { same("the origin ${value}", at_office("/origin", "{\"from\":${value}}")?.pair(), "200 ${text(words)}")? }
+
+        for value in [r#""nowhere""#, r#""http://x.test/p""#, r#""C""#, r#"{"zip":"1"}"#] {
+            same_number("the status for ${value}", at_office("/origin", "{\"from\":${value}}")?.status, 400)?
+        }
+    }
+}
+
+/// `same` returns what it gets.
+test "values/values travel back" {
+    provide { std.sys.Host, Watched("values/values travel back") } {
+        for (origin, how) in [
+            (r#""C7""#, r#""Forever""#), (r#""https://x.test/""#, r#"{"Days":3}"#), (r#"{"street":"M","zip":"1"}"#, r#"{"Between":["5","9"]}"#),
+        ] {
+            let a = at_office("/same", "{\"parcel\":${parcel([])},\"from\":${origin},\"how\":${how}}")?
+            same_number("the status for ${origin}", a.status, 200)?
+            same_json("what came back", a.text(), "[${parcel([])},${origin},${how}]")?
+        }
+    }
+}
+
+/// A message is a list of texts and pictures, inline or at an address.
+test "values/mixed content" {
+    provide { std.sys.Host, Watched("values/mixed content") } {
+        let message = r#"[{"Words":{"inline":{"text":"hi"}}},{"Picture":{"url":"https://x.test/a.png"}},{"Picture":{"inline":{"bytes":"AAEC"}}},{"Words":{"url":"https://x.test/a.txt"}}]"#
+        let want = r#"["text hi","picture at https://x.test/a.png","3 bytes","text at https://x.test/a.txt"]"#
+        same("the answer", at_office("/ask", "{\"message\":${message}}")?.body_json()?, want)?
+    }
+}
+
+/// `relay` sends the parcel to another agent, and finds that everything arrived.
+test "values/parcel goes through another office" {
+    provide { std.sys.Host, Watched("values/parcel goes through another office") } {
+        same("relay", at_office("/relay", "{\"parcel\":${parcel([])}}")?.pair(), "200 true")?
+        let a = at_office("/relay", "{\"parcel\":${parcel([("discount", "101")])}}")?
+        ok("a discount of 101 % was accepted", a.status >= 400)?
+    }
+}
+
+/// Boxes come in pairs, up to 1000. Golem has no words for pairs, so the agent refuses odd
+/// numbers.
+test "values/pairs" {
+    provide { std.sys.Host, Watched("values/pairs") } {
+        let p = agent("Parcels")?
+        p.expect("pack", ["10", "50"], "5")?
+        p.expect("pack", ["1000", "0"], "1000")?
+        has(p.stops_with("pack", ["11", "0"])?, ["Pairs"])?
+        has(p.stops_with("pack", ["1002", "0"])?, ["above maximum 1000"])?
+        has(p.stops_with("pack", ["10", "101"])?, ["above maximum 100"])?
+    }
+}
+
+/// An answer over its limit stops the agent until it is reverted.
+test "values/limited answer" {
+    provide { std.sys.Host, Watched("values/limited answer") } {
+        let p = agent("Parcels")?
+        same_json("1500 g", at(json(p.call("weigh", ["1500"])?)?, ["weight"])?.encode(), r#"{"mantissa": 1500, "scale": 3, "unit": "kg"}"#)?
+        has(p.stops_with("weigh", ["30001"])?, ["above max"])?
+        let _ = p.stops_with("weigh", ["1"])?
+        p.revert(1)?
+        same("30 kg", field(p.call("weigh", ["30000"])?, ["weight", "mantissa"])?, "30000")?
+    }
+}
+
+fn airport(code: str) -> str { "Text(${text(code)})" }
+
+fn kilos(n: str) -> str { "Quantity(\"${n}kg\")" }
+
+const SIZE: str = "[1, 2, 3]"
+
+/// A kilo costs 250 cents, says golem.yaml. The weight, the airport and the size have limits.
+test "values/clerk prices" {
+    provide { std.sys.Host, Watched("values/clerk prices") } {
+        let c = agent("Clerk")?
+        for (weight, price) in [("1", "250"), ("1.5", "375"), ("0.1", "25"), ("30", "7500")] {
+            c.expect("price", [kilos(weight), airport("BER"), SIZE], price)?
+        }
+        has(c.stops_with("price", [kilos("31"), airport("BER"), SIZE])?, ["above max"])?
+        has(c.stops_with("price", [kilos("0.05"), airport("BER"), SIZE])?, ["below min"])?
+        has(c.stops_with("price", [kilos("1"), airport("Ber"), SIZE])?, ["[A-Z]{3}"])?
+        let _ = c.stops_with("price", [kilos("1"), airport("BER"), "[1, 2]"])?
+        c.expect("ask_price", ["1500", text("BER")], "375")?
+    }
+}
+
+/// The same limits hold between agents.
+test "values/clerk asks with wrong values" {
+    provide { std.sys.Host, Watched("values/clerk asks with wrong values") } {
+        let c = agent("Clerk")?
+        has(c.fails_with("ask_price", ["1500", text("Ber")])?, ["[A-Z]{3}"])?
+        has(c.fails_with("ask_price", ["31000", text("BER")])?, ["above max"])?
+    }
+}
+
+fn category(name: str, below: [str], more: bool) -> str {
+    "{ name: ${text(name)}, sub: { items: [${std.text.join(below.to_vec(), ", ")}], more: ${more} } }"
+}
+
+/// `count` counts a category and everything below it.
+test "values/recursive type" {
+    provide { std.sys.Host, Watched("values/recursive type") } {
+        let c = agent("Clerk")?
+        c.expect("count", [category("x", [], false)], "1")?
+        let inner = category("c", [category("d", [], false)], false)
+        c.expect("count", [category("a", [category("b", [], false), inner], true)], "4")?
+    }
+}
+
+/// golem.yaml says 8 to 17. `hours_of` opens another clerk at another hour, if it is new.
+test "values/opening hours" {
+    provide { std.sys.Host, Watched("values/opening hours") } {
+        let c = agent("Clerk")?
+        let other = text(agent("Clerk")?.id)
+        c.expect("hours", [], r#""8 to 17""#)?
+        c.expect("hours_of", [other.clone(), "10"], r#""10 to 17""#)?
+        // The hours of a clerk that exists do not change.
+        c.expect("hours_of", [other, "11"], r#""10 to 17""#)?
+    }
+}

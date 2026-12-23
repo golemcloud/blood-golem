@@ -1,0 +1,41 @@
+/// Deploying the examples to the server of the suite. The manifests stay as they are:
+/// changed copies lead from another directory to the same examples.
+namespace live;
+
+/// The address in examples/databases/golem.yaml.
+const POSTGRES_IN_MANIFEST: str = "postgres://blood@127.0.0.1:15432/postgres"
+
+/// The agent of docs/snippets/readme, which asks for payments at our own server.
+const ORDER_IN_MANIFEST: str = "agents:\n  Order: {}\n"
+
+/// Where an application is in the repository. The example of the README is no example.
+fn folder(app: str) -> str { if app == "readme" { "docs/snippets/readme" } else { "examples/${app}" } }
+
+/// The manifest of an example, but for our ports and databases, and for another place.
+pub fn manifest(s: Suite, app: str) -> str needs { Machine } fails { Wrong } {
+    let there = "../../../../${folder(app)}"
+    let whole = read_file("${folder(app)}/golem.yaml")?
+    let expected: Vec<str> = ["dir: .\n"]
+    if app == "databases" { expected.push(POSTGRES_IN_MANIFEST.clone()) }
+    if app == "readme" { expected.push(ORDER_IN_MANIFEST.clone()) }
+    for line in expected { if !whole.contains(line) { fail wrong("${folder(app)}/golem.yaml has no `${line.trim()}` any more") } }
+    whole
+        .replace("dir: .\n", "dir: ${there}\n")
+        .replace("sourcePath: ./", "sourcePath: ${there}/")
+        .replace("localhost:9006", "localhost:${s.custom}")
+        .replace(POSTGRES_IN_MANIFEST, s.postgres)
+        .replace(ORDER_IN_MANIFEST, "agents:\n  Order: {env: {PAYMENTS: '${helper_url("/watched")?}'}}\n")
+}
+
+/// Starts to build an example with the installed tools, and to deploy it.
+pub fn begin_deploy(app: str) -> Running needs { Machine } fails { Wrong } {
+    write_file("${WORK}/apps/${app}/golem.yaml", manifest(suite()?, app)?)?
+    begin_golem(app, 1800, ["deploy", "--force-build"])?
+}
+
+pub fn end_deploy(app: str, r: Running) needs { Machine } fails { Wrong } {
+    let _ = succeeded(r)?
+    let s = suite()?
+    s.deployed.push(app.clone())
+    s.save()?
+}

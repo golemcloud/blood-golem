@@ -1,0 +1,233 @@
+/// Durable Streams at URLs: Pipe from outside, and Plumber as their reader and writer.
+namespace live;
+
+/// The path of a new pipe.
+fn pipe() -> str needs { Machine } fails { Wrong } { "/pipes/${new_name()?}" }
+
+/// The same place as an agent needs it.
+fn full(path: str) -> str needs { Machine } fails { Wrong } { text("http://${host("features")?}${path}") }
+
+fn put(path: str) -> Answer needs { Machine } fails { Wrong } { web("PUT", path, [], [])? }
+
+/// Writes to a stream in JSON, and ends it if this was the `last` part.
+fn append(path: str, document: str, last: bool) -> u64 needs { Machine } fails { Wrong } {
+    let headers: Vec<(str, str)> = [("Content-Type", "application/json")]
+    if last { headers.push(("Stream-Closed", "true")) }
+    web("POST", path, headers, std.bytes.of_str(document))?.status
+}
+
+/// Reads a stream to its end.
+fn read_bytes(url: str) -> Vec<u8> needs { Machine } fails { Wrong } {
+    let out: Vec<u8> = []
+    let offset = "-1"
+    for _ in 0..2000 {
+        let a = get("${url}?offset=${offset}${if offset == "-1" { "" } else { "&live=long-poll" }}")?
+        if a.status != 200 && a.status != 204 { fail wrong("GET ${url}: ${a.pair()}") }
+        out.append_copy(a.body)
+        if !a.header("stream-next-offset").is_empty() { offset = a.header("stream-next-offset") }
+        if a.header("stream-closed") == "true" { return out }
+    }
+    fail wrong("${url} does not end")
+}
+
+/// The same for a stream of JSON, whose parts are lists. Returns one list.
+fn read_all(url: str) -> str needs { Machine } fails { Wrong } {
+    // The parts follow each other as `[1,2][3]`.
+    let whole = read_bytes(url)?
+    let parts = std.json.Cursor.new(whole)
+    let out: Vec<str> = []
+    try {
+        while parts.next_doc()? is .Some(part) {
+            for item in items(std.text.from_utf8_lossy(part.raw()?))? { out.push(item.clone()) }
+        }
+    } catch {
+        std.json.Bad { .. } => fail wrong("no JSON: ${short(std.text.from_utf8_lossy(whole), 500)}"),
+        _ => ?,
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// A call has streams with the names of `@golem.streams`, and starts once per name.
+test "pipes/words in and out" {
+    provide { std.sys.Host, Watched("pipes/words in and out") } {
+        let call = "${pipe()?}/loud/invocations/one"
+        same_number("the first PUT", put(call)?.status, 201)?
+        same_number("the second PUT", put(call)?.status, 200)?
+
+        let names = [field(s, ["name"])? for s in items(field(get(call)?.text(), ["streams"])?)?]
+        names.sort()
+        same("the streams", std.text.join(names, " "), "inbox outbox")?
+
+        same_number("two words", append("${call}/streams/inbox", r#"["one","two"]"#, false)?, 204)?
+        same_number("the last word", append("${call}/streams/inbox", r#""three""#, true)?, 204)?
+        for _ in 0..2 { same("the answer", read_all("${call}/streams/outbox")?, r#"["ONE","TWO","THREE"]"#)? }
+
+        same_number("writing after the end", append("${call}/streams/inbox", r#""x""#, false)?, 409)?
+        same_number("writing to a result", append("${call}/streams/outbox", r#""x""#, false)?, 405)?
+        same_number("the name in the code", get("${call}/streams/words?offset=-1")?.status, 404)?
+    }
+}
+
+/// Golem makes a name, and tells it in `Location`.
+test "pipes/call without a name" {
+    provide { std.sys.Host, Watched("pipes/call without a name") } {
+        let a = put("${pipe()?}/loud")?
+        same_number("the status", a.status, 201)?
+        has(a.header("location"), ["/loud/invocations/"])?
+    }
+}
+
+/// `count` needs only its URL. `total` returns a plain value, which is a stream, too.
+test "pipes/numbers" {
+    provide { std.sys.Host, Watched("pipes/numbers") } {
+        let p = pipe()?
+        same_number("count", put("${p}/count/3/invocations/c?pause=0")?.status, 201)?
+        same("the numbers", read_all("${p}/count/3/invocations/c/streams/$$result")?, "[1,2,3]")?
+
+        let call = "${p}/total/invocations/t"
+        same_number("total", web("PUT", call, [("Content-Type", "application/json")], r#"{"start":"100"}"#)?.status, 201)?
+        let status = append("${call}/streams/numbers", r#"["x"]"#, false)?
+        ok("a word as a number: ${status}", status == 400 || status == 409)?
+        same_number("three numbers", append("${call}/streams/numbers", "[1,2,3]", true)?, 204)?
+        same("the sum", read_all("${call}/streams/$$result")?, r#"["106"]"#)?
+    }
+}
+
+/// `halves` sorts numbers into two streams with URLs of their own.
+test "pipes/two results" {
+    provide { std.sys.Host, Watched("pipes/two results") } {
+        let call = "${pipe()?}/halves/invocations/h"
+        let _ = put(call)?
+        let _ = append("${call}/streams/numbers", "[1,2,3,4,5]", true)?
+        same("even", read_all("${call}/streams/even")?, "[2,4]")?
+        same("odd", read_all("${call}/streams/odd")?, "[1,3,5]")?
+    }
+}
+
+/// `picture` takes only PNG, returns the same bytes, and cannot be deleted.
+test "pipes/bytes as they are" {
+    provide { std.sys.Host, Watched("pipes/bytes as they are") } {
+        let call = "${pipe()?}/picture/invocations/p"
+        let _ = put(call)?
+        let data = all_bytes(300)
+        let other = web("POST", "${call}/streams/in", [("Content-Type", "application/octet-stream")], data)?
+        same_number("another type", other.status, 409)?
+        let png = web("POST", "${call}/streams/in", [("Content-Type", "image/png"), ("Stream-Closed", "true")], data)?
+        same_number("a PNG", png.status, 204)?
+
+        ok("other bytes came back", read_bytes("${call}/streams/out")? == data)?
+        same("the type", get("${call}/streams/out?offset=-1")?.header("content-type"), "image/png")?
+        same_number("deleting the stream", web("DELETE", "${call}/streams/out", [], [])?.status, 405)?
+        same_number("deleting the call", web("DELETE", call, [], [])?.status, 405)?
+    }
+}
+
+/// Every byte from 0 to 255, again and again.
+fn all_bytes(times: u64) -> Vec<u8> { [(i % 256).to_u8() for i in 0..times * 256] }
+
+/// Nobody outside can write to the input of `closed`, but the call can be deleted.
+test "pipes/closed to clients" {
+    provide { std.sys.Host, Watched("pipes/closed to clients") } {
+        let call = "${pipe()?}/closed/invocations/x"
+        let _ = put(call)?
+        same_number("writing", append("${call}/streams/words", r#""x""#, false)?, 405)?
+        same_number("deleting", web("DELETE", call, [], [])?.status, 204)?
+    }
+}
+
+/// `seen` counts the words that `loud` has read.
+test "pipes/seen counts words" {
+    provide { std.sys.Host, Watched("pipes/seen counts words") } {
+        let p = pipe()?
+        let _ = put("${p}/loud/invocations/a")?
+        let _ = append("${p}/loud/invocations/a/streams/inbox", r#"["a","b"]"#, true)?
+        same("the answer", read_all("${p}/loud/invocations/a/streams/outbox")?, r#"["A","B"]"#)?
+        named("features", "Pipe", p.split("/")[2])?.expect("seen", [], "2")?
+    }
+}
+
+/// The numbers from 1 to `n` as a list.
+fn up_to(n: u64) -> str { "[${std.text.join([std.text.show(i) for i in 1..=n], ",")}]" }
+
+/// A place in a stream, from JSON to the way in which the command line wants it.
+fn as_argument(place: str) -> str needs { std.sys.Stdio } fails { Wrong } {
+    let cursor = json(place)?.get("cursor") ?? std.json.Value.Null
+    "{ offset: ${at(json(place)?, ["offset"])?.encode()}, cursor: ${if cursor.is_null() { "undefined" } else { cursor.encode() }} }"
+}
+
+/// `receive` reads to the end, by polls or by events, and `kept` has what both have heard.
+/// `after` finds nothing more where `some` stopped at the end.
+test "pipes/agent reads" {
+    provide { std.sys.Host, Watched("pipes/agent reads") } {
+        let p = pipe()?
+        let a = agent("Plumber")?
+        let _ = put("${p}/count/50/invocations/a?pause=20")?
+        let url = full("${p}/count/50/invocations/a/streams/$$result")?
+        a.expect("receive", [url.clone(), "false"], up_to(50))?
+        a.expect("receive", [url.clone(), "true"], up_to(50))?
+        a.expect("kept", [], "${up_to(50)}${up_to(50)}".replace("][", ","))?
+        let place = as_argument(a.call("some", [url.clone(), "50"])?)?
+        a.expect("after", [url, place], "[]")?
+    }
+}
+
+/// `after` returns what `some` has not read.
+test "pipes/agent reads from a place" {
+    provide { std.sys.Host, Watched("pipes/agent reads from a place") } {
+        let a = agent("Plumber")?
+        let call = "${pipe()?}/halves/invocations/h"
+        let _ = put(call)?
+        let _ = append("${call}/streams/numbers", "[2,4]", false)?
+        let url = full("${call}/streams/even")?
+        let place = as_argument(a.call("some", [url.clone(), "2"])?)?
+        let _ = append("${call}/streams/numbers", "[6,7,8]", true)?
+        a.expect("after", [url, place], "[6, 8]")?
+    }
+}
+
+/// `send` appends each number and ends the stream. The server confirms them in order.
+test "pipes/agent writes" {
+    provide { std.sys.Host, Watched("pipes/agent writes") } {
+        let call = "${pipe()?}/total/invocations/b"
+        let _ = web("PUT", call, [("Content-Type", "application/json")], r#"{"start":"0"}"#)?
+        agent("Plumber")?.expect("send", [full("${call}/streams/numbers")?, "[1, 2, 3]", "0", "true"], "[0, 1, 2, 3]")?
+        same("the sum", read_all("${call}/streams/$$result")?, r#"["6"]"#)?
+    }
+}
+
+/// What `bytes` writes to one URL comes back from the other.
+test "pipes/agent sends bytes" {
+    provide { std.sys.Host, Watched("pipes/agent sends bytes") } {
+        let p = pipe()?
+        let a = agent("Plumber")?
+        for size in [0u64, 1000, 100000] {
+            let call = "${p}/picture/invocations/b${size}"
+            let _ = put(call)?
+            a.expect("bytes", [full("${call}/streams/in")?, full("${call}/streams/out")?, "${size}"], "true")?
+        }
+    }
+}
+
+/// `relayed` hears a durable stream through another agent.
+test "pipes/durable stream to another agent" {
+    provide { std.sys.Host, Watched("pipes/durable stream to another agent") } {
+        let p = pipe()?
+        let _ = put("${p}/count/30/invocations/a?pause=5")?
+        let url = full("${p}/count/30/invocations/a/streams/$$result")?
+        agent("Plumber")?.expect("relayed", [text(new_name()?), url], up_to(30))?
+    }
+}
+
+/// `problem` tells what is wrong with a URL.
+test "pipes/problems of streams" {
+    provide { std.sys.Host, Watched("pipes/problems of streams") } {
+        let p = pipe()?
+        let a = agent("Plumber")?
+        let call = "${p}/total/invocations/b"
+        let _ = web("PUT", call, [("Content-Type", "application/json")], r#"{"start":"0"}"#)?
+        let _ = append("${call}/streams/numbers", "[1]", true)?
+        has(a.call("problem", [full("${p}/count/50/invocations/none/streams/nope")?, "false"])?, ["NotFound"])?
+        has(a.call("problem", [full("${call}/streams/numbers")?, "true"])?, ["Closed"])?
+        has(a.call("problem", [text("http://127.0.0.1:1/x"), "false"])?, ["Transport"])?
+    }
+}

@@ -1,3 +1,6 @@
 # Caches of the Blood compiler, and what `golem build` makes
 .blood/
 golem-temp/
+
+# What `blood run live.main` makes
+tests/.work/

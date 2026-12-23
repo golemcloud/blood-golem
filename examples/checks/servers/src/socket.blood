@@ -1,0 +1,63 @@
+/// A WebSocket that sends everything back. It closes after "bye", breaks the connection
+/// after "drop", and waits a second after "wait".
+namespace servers;
+
+const TEXT_FRAME: u8 = 1
+const CLOSE_FRAME: u8 = 8
+
+fn socket(fd: std.os.Fd, mut in_: Input, asked: Asked) needs { std.sys.Net, std.sys.Clock } fails { Gone } {
+    let key = "${asked.headers.get("sec-websocket-key") ?? ""}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    let accept = std.enc.base64_str(std.crypto.sha1(key), .Standard)
+    send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n")?
+    send_frame(fd, TEXT_FRAME, "hello ${asked.headers.get("x-name") ?? "stranger"}")?
+
+    loop {
+        let (kind, data) = read_frame(mut in_, fd)?
+        if kind == CLOSE_FRAME { return send_frame(fd, CLOSE_FRAME, data)? }
+
+        match std.text.from_utf8_lossy(data) {
+            "bye" => {
+                let reason = std.bytes.Bytes.new()
+                reason.push_u16_be(4001)
+                reason.push_str("see you")
+                return send_frame(fd, CLOSE_FRAME, reason)?
+            },
+            "drop" => return,
+            "wait" => std.time.sleep(std.time.seconds(1)),
+            _ => (),
+        }
+        send_frame(fd, kind, data)?
+    }
+}
+
+/// The kind of a frame, and what is in it without the mask.
+fn read_frame(mut in_: Input, fd: std.os.Fd) -> (u8, Vec<u8>) needs { std.sys.Net } fails { Gone } {
+    let head = in_.take(fd, 2)?
+    let short = head[1] & 127
+    let size = match short {
+        126 => std.bytes.load_u16_be(in_.take(fd, 2)?, 0).to_u64(),
+        127 => std.bytes.load_u64_be(in_.take(fd, 8)?, 0),
+        _ => short.to_u64(),
+    }
+    let mask = in_.take(fd, 4)?
+    let data = in_.take(fd, size)?
+    for i in 0..data.len() { data[i] = data[i] ^ mask[i % 4] }
+    (head[0] & 15, data)
+}
+
+fn send_frame(fd: std.os.Fd, kind: u8, data: [u8]) needs { std.sys.Net } fails { Gone } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(128 | kind)
+    let size = data.len()
+    if size < 126 {
+        out.push_byte(size.to_u8())
+    } else if size < 65536 {
+        out.push_byte(126)
+        out.push_u16_be(size.to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(size)
+    }
+    out.push_bytes(data)
+    send(fd, out)?
+}

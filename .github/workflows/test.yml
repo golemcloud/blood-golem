@@ -1,0 +1,83 @@
+# Runs the whole suite: with the versions of tests/versions.env for each change, and with the
+# latest releases of Blood and Golem every Monday.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: Which releases of Blood and Golem
+        type: choice
+        options: [latest, pinned]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Choose the versions
+        id: versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ github.event_name == 'schedule' || inputs.versions == 'latest' }}
+        run: |
+          . tests/versions.env
+          if [ "$LATEST" = true ]; then
+            newest() { gh release view --repo "$1" --json tagName --jq .tagName; }
+            blood=$(newest anomalyco/blood) golem=$(newest golemcloud/golem)
+            BLOOD_VERSION=${blood#v} GOLEM_VERSION=${golem#v}
+          fi
+          echo "blood=$BLOOD_VERSION" >> "$GITHUB_OUTPUT"
+          echo "golem=$GOLEM_VERSION" >> "$GITHUB_OUTPUT"
+
+      # sdk/tools.sh downloads wasm-tools and Binaryen to this place, and pins them.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/golem-blood
+          key: tools-${{ runner.os }}-${{ hashFiles('sdk/tools.sh') }}
+
+      - name: Install Clang and LLD
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends clang lld
+
+      - name: Install Blood
+        env:
+          VERSION: ${{ steps.versions.outputs.blood }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh "$RUNNER_TEMP/install.sh" --version "$VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Golem
+        env:
+          VERSION: ${{ steps.versions.outputs.golem }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$HOME/.local/bin/golem" "https://github.com/golemcloud/golem/releases/download/v$VERSION/golem-x86_64-unknown-linux-gnu"
+          chmod +x "$HOME/.local/bin/golem"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run the tests
+        run: blood run live.main -- --strict
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs
+          include-hidden-files: true
+          path: |
+            tests/.work/logs
+            tests/.work/server.log

@@ -1,0 +1,94 @@
+/// The example of the README: an order that waits for its payment.
+namespace live;
+
+/// The routes of the example.
+fn order_web(o: Agent, path: str, document: str) -> Answer needs { Machine } fails { Wrong } {
+    let id = plain_text(json(o.id.replace("Order(", "").replace(")", ""))?)
+    let headers: Vec<(str, str)> = [("Host", host("shop")?), ("Content-Type", "application/json")]
+    ask(suite()?.custom, "POST", "/orders/${id}${path}", headers, std.bytes.of_str(document))?
+}
+
+/// The addresses that the payment service has got so far.
+fn call_backs() -> Vec<str> needs { Machine } fails { Wrong } {
+    let out: Vec<str> = []
+    for report in items(helper("/watched")?)? { if report.contains("call_back") { out.push(field(report, ["call_back"])?) } }
+    out
+}
+
+/// Waits for a new request for a payment, and returns its address.
+fn next_call_back(before: u64) -> str needs { Machine } fails { Wrong } {
+    until("a request for a payment", 60) { call_backs()?.len() > before }?
+    call_backs()?[before].clone()
+}
+
+/// The payment service calls the address.
+fn pay(address: str) needs { Machine } fails { Wrong } {
+    let start = "http://${host("shop")?}/"
+    ok("${address} is not at ${start}", address.starts_with(start))?
+    let a = ask(suite()?.custom, "POST", address[start.len() - 1..], [("Host", host("shop")?)], [])?
+    ok("the webhook answers ${a.pair()}", a.status < 300)?
+}
+
+fn order() -> Agent needs { Machine } fails { Wrong } { agent_in("readme", "Order")? }
+
+/// An order with two entries.
+fn full_order() -> Agent needs { Machine } fails { Wrong } {
+    let o = order()?
+    o.expect("add", [text("lamp"), "2"], "1")?
+    o.expect("add", [text("chair"), "4"], "2")?
+    o
+}
+
+/// Nobody is asked to pay for an empty order.
+test "readme/empty order" {
+    provide { std.sys.Host, Watched("readme/empty order") } {
+        let before = call_backs()?.len()
+        let o = order()?
+        same("checkout", o.fails_with("checkout", [])?, r#""Empty""#)?
+        let a = order_web(o, "/checkout", "")?
+        ok("status ${a.status}", a.status >= 400)?
+        same("the reason", a.body_json()?, r#""Empty""#)?
+        same_number("the requests for payments", call_backs()?.len(), before)?
+    }
+}
+
+/// `Pieces` is a number from 1 to 100. Golem refuses others before the code runs.
+test "readme/too many pieces" {
+    provide { std.sys.Host, Watched("readme/too many pieces") } {
+        let o = order()?
+        for (pieces, words) in [("101", "above maximum 100"), ("0", "below minimum 1")] {
+            has(o.stops_with("add", [text("lamp"), pieces.clone()])?, [words.clone()])?
+            let a = order_web(o, "/items", "{\"item\":\"lamp\",\"pieces\":${pieces}}")?
+            ok("${pieces} pieces: ${a.pair()}", a.status >= 400)?
+            has(a.text(), [words.clone()])?
+        }
+        same("100 pieces", order_web(o, "/items", r#"{"item":"lamp","pieces":100}"#)?.pair(), r#"200 "1""#)?
+    }
+}
+
+/// `POST /orders/o-1/checkout` answers when the payment service has called the webhook.
+test "readme/checkout" {
+    provide { std.sys.Host, Watched("readme/checkout") } {
+        let o = full_order()?
+        let before = call_backs()?.len()
+        let paid = o.start("checkout", [])?
+        let address = next_call_back(before)?
+        ok("the order did not wait", paid.is_running())?
+        pay(address)?
+        same_json("the receipt", paid.value()?, r#"{"entries": 2}"#)?
+    }
+}
+
+/// The agent can crash in between, and the caller still gets the receipt.
+test "readme/checkout with a crash" {
+    provide { std.sys.Host, Watched("readme/checkout with a crash") } {
+        let o = full_order()?
+        let before = call_backs()?.len()
+        let paid = o.start("checkout", [])?
+        let address = next_call_back(before)?
+        let _ = golem_ok("readme", 60, ["agent", "simulate-crash", "--", o.id.clone()])?
+        pay(address)?
+        same_json("the receipt", paid.value()?, r#"{"entries": 2}"#)?
+        same_number("the requests for payments", call_backs()?.len(), before + 1)?
+    }
+}

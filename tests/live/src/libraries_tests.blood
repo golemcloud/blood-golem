@@ -1,0 +1,76 @@
+/// Blood's own HTTP client and OpenTelemetry exporter inside of an agent: Traveler.
+namespace live;
+
+fn traveler() -> Agent needs { Machine } fails { Wrong } { agent_in("libraries", "Traveler")? }
+
+/// `visit` gets a page, and counts the pages so far.
+test "libraries/visits" {
+    provide { std.sys.Host, Watched("libraries/visits") } {
+        let t = traveler()?
+        t.expect("visit", [address("/item")?], "[200, 26, 1]")?
+        t.expect("visit", [address("/big?300000")?], "[200, 300000, 2]")?
+        t.expect("visit", [address("/nowhere")?], "[404, 8, 3]")?
+
+        for url in [address("/breaks")?, text("http://127.0.0.1:1/"), text("nonsense")] {
+            ok("no reason for ${url}", !why(t.fails_with("visit", [url.clone()])?)?.is_empty())?
+        }
+        // The client takes 16 MiB at most.
+        has(t.fails_with("visit", [address("/big?20000000")?])?, ["BodyTooLarge"])?
+
+        // Only pages that arrived count.
+        t.expect("visit", [address("/item")?], "[200, 26, 4]")?
+    }
+}
+
+/// `hurry` has a limit for the whole request. The server takes 3 seconds.
+test "libraries/time limits" {
+    provide { std.sys.Host, Watched("libraries/time limits") } {
+        let t = traveler()?
+        let _ = t.fails_with("hurry", [address("/slow")?, "1000"])?
+        t.expect("hurry", [address("/slow")?, "20000"], "200")?
+    }
+}
+
+/// `tour` gets several pages at once, or only as many as it may. The results are in the
+/// order of the addresses.
+test "libraries/tours" {
+    provide { std.sys.Host, Watched("libraries/tours") } {
+        let slow = address("/slow")?
+        let t = traveler()?
+        let began = std.time.Timer.start()
+        let urls = "[${slow}, ${slow}, ${slow}, ${address("/item")?}, ${address("/nowhere")?}, \"ftp://x\"]"
+        let got = items(t.call("tour", [urls, "0"])?)?
+        same("the pages", std.text.join(got.slice(0, 5), " "), r#""200 4" "200 4" "200 4" "200 26" "404 8""#)?
+        same_number("the results", got.len(), 6)?
+        ok("`ftp:` worked: ${got[5]}", !got[5].starts_with("\"200"))?
+        ok("three pages at once took ${began.elapsed_ms()} ms", began.elapsed_ms() < 8900)?
+
+        let began = std.time.Timer.start()
+        t.expect("tour", ["[${slow}, ${slow}, ${address("/item")?}]", "1"], r#"["200 4", "200 4", "200 26"]"#)?
+        ok("two pages one after the other took ${began.elapsed_ms()} ms", began.elapsed_ms() >= 6000)?
+    }
+}
+
+/// `post` sends a text, and returns what the server says.
+test "libraries/posts" {
+    provide { std.sys.Host, Watched("libraries/posts") } {
+        let seen = plain_text(json(traveler()?.call("post", [address("/echo")?, text("grüße")])?)?)
+        same("the verb", field(seen, ["method"])?, "POST")?
+        same("the text", field(seen, ["text"])?, "grüße")?
+    }
+}
+
+/// `trace` exports a span with Blood's `otel` package.
+test "libraries/traces" {
+    provide { std.sys.Host, Watched("libraries/traces") } {
+        let name = new_name()?
+        let _ = traveler()?.call("trace", [address("/v1/traces")?, text(name)])?
+        let trace = helper("/v1/traces")?
+        let span = at(json(trace)?, ["resourceSpans", "0", "scopeSpans", "0", "spans", "0"])?.encode()
+        same("the span", field(span, ["name"])?, name)?
+        same("its start", field(span, ["startTimeUnixNano"])?, "1700000000000000000")?
+        same("its end", field(span, ["endTimeUnixNano"])?, "1700000000005000000")?
+        same("its attribute", field(span, ["attributes", "0", "value", "stringValue"])?, "blood")?
+        has(trace, ["traveler"])?
+    }
+}

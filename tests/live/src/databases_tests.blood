@@ -1,0 +1,172 @@
+/// Postgres, MySQL and Ignite: the agents of examples/databases.
+namespace live;
+
+/// The probes compare a database with itself, and return a list of what is wrong.
+fn finds_nothing(kind: str, method: str, address: str, variable: str) needs { Machine } fails { Wrong } {
+    if address.is_empty() { return skip(no_database(variable)) }
+    with_id("databases", "${kind}(${text(new_name()?)}, ${text(address)})")?.expect(method, [], "[]")?
+}
+
+/// A value of each type arrives, and goes back, as Postgres writes it.
+test "databases/postgres values" {
+    provide { std.sys.Host, Watched("databases/postgres values") } {
+        finds_nothing("PostgresProbe", "values", suite()?.postgres, "TEST_POSTGRES")?
+    }
+}
+
+/// Parameters, errors, transactions, savepoints and streams.
+test "databases/postgres statements" {
+    provide { std.sys.Host, Watched("databases/postgres statements") } {
+        finds_nothing("PostgresProbe", "statements", suite()?.postgres, "TEST_POSTGRES")?
+    }
+}
+
+/// `count` reads the rows in parts, and returns their sum and the number of parts. `left`
+/// tells what a stream says after its layer has ended.
+test "databases/postgres streams" {
+    provide { std.sys.Host, Watched("databases/postgres streams") } {
+        let address = suite()?.postgres
+        if address.is_empty() { return skip(no_database("TEST_POSTGRES")) }
+        let p = with_id("databases", "PostgresProbe(${text(new_name()?)}, ${text(address)})")?
+        let parts = items(p.call("count", ["1000"])?)?
+        same("the sum", parts[0], "${1000u64 * 1001 / 2}")?
+        ok("${parts[1]} parts are no parts", std.text.parse_u64(parts[1])? > 1)?
+        has(p.call("left", [])?, ["the transaction or the layer of this answer has ended"])?
+    }
+}
+
+test "databases/mysql values" {
+    provide { std.sys.Host, Watched("databases/mysql values") } {
+        finds_nothing("MysqlProbe", "values", suite()?.mysql, "TEST_MYSQL")?
+    }
+}
+
+test "databases/mysql statements" {
+    provide { std.sys.Host, Watched("databases/mysql statements") } {
+        finds_nothing("MysqlProbe", "statements", suite()?.mysql, "TEST_MYSQL")?
+    }
+}
+
+/// After a deadlock and after a lock that takes too long, MySQL has undone the whole
+/// transaction. Nothing that follows may look like a success. For the deadlock, we lock what
+/// the agent wants next, and want what it has locked.
+test "databases/mysql locks" {
+    provide { std.sys.Host, Watched("databases/mysql locks") } {
+        let s = suite()?
+        if s.mysql.is_empty() { return skip(no_database("TEST_MYSQL")) }
+        if std.sys.which(s.mysql_client[0], .AllowScripts).is_none() {
+            return skip("`${s.mysql_client[0]}` is not on PATH, and $$MYSQL does not name MySQL's client")
+        }
+        same_number("removing the table", mysql("drop table if exists blood_lock")?.code, 0)?
+
+        let probe = with_id("databases", "MysqlProbe(${text(new_name()?)}, ${text(s.mysql)})")?
+        let running = probe.start("locks", [])?
+        until("the lock of the agent", 60) {
+            mysql("select n from blood_lock where id = 1 for update nowait")?.err.contains("NOWAIT")
+        }?
+        // MySQL undoes the side with fewer changes, which has to be the agent.
+        let other = mysql("""
+            begin;
+            insert into blood_lock values (10, 0), (11, 0), (12, 0), (13, 0), (14, 0);
+            update blood_lock set n = 9 where id = 2;
+            update blood_lock set n = 9 where id = 1;
+            commit
+            """)?
+        same_number("our own transaction", other.code, 0)?
+        same("what is wrong", running.value()?, "[]")?
+    }
+}
+
+test "databases/ignite values" {
+    provide { std.sys.Host, Watched("databases/ignite values") } {
+        finds_nothing("IgniteProbe", "values", suite()?.ignite, "TEST_IGNITE")?
+    }
+}
+
+test "databases/ignite statements" {
+    provide { std.sys.Host, Watched("databases/ignite statements") } {
+        finds_nothing("IgniteProbe", "statements", suite()?.ignite, "TEST_IGNITE")?
+    }
+}
+
+// --- The shop ---
+
+/// A thing that no other test has: its number, its name, and `stock` pieces.
+struct Thing { id: u64, name: str, stock: u64 }
+
+fn thing(stock: u64) -> Thing needs { Machine } fails { Wrong } {
+    Thing { id: std.sys.Clock.wall().ns.to_u64() / 1000, name: new_name()?, stock }
+}
+
+fn Thing.argument(t: Thing) -> str { "{ id: ${t.id}, name: ${text(t.name)}, stock: ${t.stock}, note: \"fresh\" }" }
+
+/// What `find` returns, with this stock.
+fn Thing.found(t: Thing, stock: u64) -> str {
+    "{\"id\": ${t.id}, \"name\": ${text(t.name)}, \"stock\": ${stock}, \"note\": \"fresh\"}"
+}
+
+/// A shop with its tables.
+fn shop() -> Agent needs { Machine } fails { Wrong } {
+    let s = agent_in("databases", "Shop")?
+    let _ = s.call("open", [])?
+    s
+}
+
+/// `open` counts the new changes. After it there are none.
+test "databases/shop opens once" {
+    provide { std.sys.Host, Watched("databases/shop opens once") } {
+        if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
+        shop()?.expect("open", [], "0")?
+    }
+}
+
+/// A name is there once. A sale takes what is there, or nothing.
+test "databases/shop sells" {
+    provide { std.sys.Host, Watched("databases/shop sells") } {
+        if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
+        let s = shop()?
+        let apple = thing(5)?
+        let _ = s.call("add", [apple.argument()])?
+        same("the name twice", s.fails_with("add", [Thing { id: apple.id + 1, name: apple.name.clone(), stock: 5 }.argument()])?, r#""Taken""#)?
+        s.expect("find", [text(apple.name)], apple.found(5))?
+        s.expect("find", [text(new_name()?)], "null")?
+
+        s.expect("sell", [text(apple.name), "2"], "3")?
+        same_json("too many", s.fails_with("sell", [text(apple.name), "9"])?, r#"{"NotEnough": {"left": 3}}"#)?
+        same("an unknown name", s.fails_with("sell", [text(new_name()?), "1"])?, r#""Unknown""#)?
+        s.expect("find", [text(apple.name)], apple.found(3))?
+        s.expect("sales", [text(apple.name)], "1")?
+    }
+}
+
+/// `sell_slowly` waits in the middle of the transaction, and then ends it.
+test "databases/shop waits in a transaction" {
+    provide { std.sys.Host, Watched("databases/shop waits in a transaction") } {
+        if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
+        let s = shop()?
+        let plum = thing(5)?
+        let _ = s.call("add", [plum.argument()])?
+        s.expect("sell_slowly", [text(plum.name), "1000"], "4")?
+        let long = s.start("sell_slowly", [text(plum.name), "12000"])?.outcome()?
+        if long is .Failed(why) { has(why, ["transaction was lost"])? }
+        known_bug("no ticket", "a transaction is lost when the agent waits in it for more than 10 seconds, as Golem suspends the agent", try {
+            ok("the sale failed", long is .Returned("3"))?
+        })
+    }
+}
+
+/// The second sale fails, and its savepoint leaves the first one alone.
+test "databases/shop sells two things" {
+    provide { std.sys.Host, Watched("databases/shop sells two things") } {
+        if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
+        let s = shop()?
+        let apple = thing(5)?
+        let pear = thing(0)?
+        for t in [apple.clone(), pear.clone()] { let _ = s.call("add", [t.argument()])? }
+        s.expect("sell_both", [text(apple.name), text(pear.name)], "[true, false]")?
+        s.expect("find", [text(apple.name)], apple.found(4))?
+        s.expect("sales", [text(apple.name)], "1")?
+        s.expect("find", [text(pear.name)], pear.found(0))?
+        s.expect("sales", [text(pear.name)], "0")?
+    }
+}

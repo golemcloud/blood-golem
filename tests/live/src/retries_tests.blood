@@ -1,0 +1,80 @@
+/// Trying again under a retry policy, rules, spans, ids and raw log entries: Stubborn.
+namespace live;
+
+fn stubborn() -> Agent needs { Machine } fails { Wrong } { agent("Stubborn")? }
+
+fn attempts(made: u64, ended: str) -> str { "{\"made\": ${made}, \"ended\": ${text(ended)}}" }
+
+/// There are at most 4 attempts, with a pause between them.
+test "retries/insist" {
+    provide { std.sys.Host, Watched("retries/insist") } {
+        let s = stubborn()?
+        s.expect("insist", ["1", "100"], attempts(1, "done"))?
+        s.expect("insist", ["4", "100"], attempts(4, "done"))?
+        s.expect("insist", ["5", "100"], attempts(4, "gave up: attempt 4 failed"))?
+
+        let began = std.time.Timer.start()
+        s.expect("insist", ["3", "1500"], attempts(3, "done"))?
+        ok("two pauses of 1.5 s took ${began.elapsed_ms()} ms", began.elapsed_ms() >= 3000)?
+    }
+}
+
+/// `while_busy` tries again only while the code is 503, and at most 5 times.
+test "retries/while busy" {
+    provide { std.sys.Host, Watched("retries/while busy") } {
+        let s = stubborn()?
+        s.expect("while_busy", ["[]"], attempts(1, "done"))?
+        s.expect("while_busy", ["[503, 503]"], attempts(3, "done"))?
+        s.expect("while_busy", ["[503, 404, 503]"], attempts(2, "gave up: 404"))?
+        s.expect("while_busy", ["[503, 503, 503, 503, 503, 503]"], attempts(6, "gave up: 503"))?
+    }
+}
+
+/// The policy asks for something that nobody told it, so there is no second attempt.
+test "retries/uninformed" {
+    provide { std.sys.Host, Watched("retries/uninformed") } {
+        let told = stubborn()?.call("uninformed", [])?
+        same("the attempts", field(told, ["made"])?, "1")?
+        has(field(told, ["ended"])?, ["bad policy after 503", "status-code"])?
+    }
+}
+
+/// The rule is found for the verb `send` and for no other, and allows one more attempt.
+test "retries/by rule" {
+    provide { std.sys.Host, Watched("retries/by rule") } {
+        for (verb, found) in [("send", "true"), ("receive", "false")] {
+            let told = items(stubborn()?.call("by_rule", [text(verb)])?)?
+            ok("the new rule is missing in ${told[0]}", items(told[0])?.contains(r#""sending""#))?
+            same("found for `${verb}`", told[1], found)?
+            same_json("the attempts", told[2], attempts(2, "gave up: attempt 2 failed"))?
+        }
+    }
+}
+
+/// Two spans are open, besides those of the caller. The inner one has a size of its own, and
+/// sees what the outer one says. Golem keeps the name of a span as an attribute.
+test "retries/spans" {
+    provide { std.sys.Host, Watched("retries/spans") } {
+        let told = items(stubborn()?.call("spans", [])?)?
+        ok("${told[0]} open spans", std.text.parse_u64(told[0])? >= 2)?
+        same_json("the attributes", told[1], r#"[["name", "inner"], ["size", "2"]]"#)?
+        same("size, outer and the times", "${told[2]} ${told[3]} ${told[4]}", r#""2" "yes" true"#)?
+    }
+}
+
+/// `look_up` tells whether there is a component, an id for the agent, and the agent.
+test "retries/look up" {
+    provide { std.sys.Host, Watched("retries/look up") } {
+        let s = stubborn()?
+        s.expect("look_up", [text("blood:features"), text(s.id)], "[true, true, true]")?
+        s.expect("look_up", [text("blood:features"), text(r#"Stubborn("nobody")"#)], "[true, true, false]")?
+        s.expect("look_up", [text("no:such"), text("X()")], "[false, false, false]")?
+    }
+}
+
+/// Raw log entries keep their numbers, and what is in them.
+test "retries/readable entries" {
+    provide { std.sys.Host, Watched("retries/readable entries") } {
+        stubborn()?.expect("readable", [], r#"[[7, "suspend"], [9, "grow by 65536"]]"#)?
+    }
+}

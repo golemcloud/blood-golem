@@ -1,0 +1,237 @@
+/// The HTTP and WebSocket server that the examples talk to:
+///
+///     blood run servers.main -- 18080
+namespace servers;
+
+/// How many connections it serves at the same time.
+const WORKERS: u64 = 64
+
+/// What the server remembers between two requests.
+struct Memory {
+    /// The last trace that came to `/v1/traces`.
+    trace: Vec<u8>,
+    /// How the last upload ended.
+    upload: str,
+    /// The reports of the plugin in `examples/watcher`, as JSON objects.
+    watched: Vec<str>,
+    /// How long it takes to answer a report.
+    delay: std.time.Duration,
+}
+
+/// One request, whose body is still on its way.
+struct Asked { method: str, path: str, query: str, headers: Headers }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } { serve() }
+}
+
+fn serve() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    let port = std.text.parse_u64(std.sys.Env.arg(0) ?? "") catch {
+        _ => {
+            std.sys.Stdio.eprintln("usage: servers PORT")
+            return 2
+        }
+    }
+    std.sys.Process.ignore_sigpipe()
+
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port.to_u16()), std.sys.ListenOptions {}) catch {
+        e => {
+            std.sys.Stdio.eprintln("port ${port}: ${std.text.show(e)}")
+            return 1
+        }
+    }
+    defer std.sys.Net.close_quiet(move listener)
+
+    let memory = std.sync.Mutex.new(Memory { trace: b"{}".to_vec(), upload: "none", watched: [], delay: std.time.seconds(0) })
+    std.tasks.for_n_unordered(WORKERS, WORKERS) { _ => work(listener, memory) }
+    let _ = std.sync.Mutex.into_inner(move memory)
+    0
+}
+
+/// Serves one connection after the other.
+fn work(listener: std.os.Fd, memory: std.sync.Mutex<Memory>) needs { std.sys.Net, std.sys.Clock } {
+    while true {
+        let fd = std.sys.Net.accept(listener) catch { _ => continue }
+        converse(fd, memory) catch { Gone { .. } => () }
+        // The other side may still be reading.
+        std.sys.Net.shutdown_write(fd) catch { _ => () }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+/// Answers requests until one side ends the connection.
+fn converse(fd: std.os.Fd, memory: std.sync.Mutex<Memory>) needs { std.sys.Net, std.sys.Clock } fails { Gone } {
+    let in_ = Input.new()
+    loop {
+        let words = std.text.from_utf8_lossy(in_.line(fd)?).split(" ")
+        if words.len() != 3 { return }
+        let headers = Headers.read(mut in_, fd)?
+
+        let at = words[1].find("?") catch { _ => words[1].len() }
+        let query = if at < words[1].len() { words[1][at + 1..].clone() } else { "" }
+        let asked = Asked { method: words[0].clone(), path: words[1][..at].clone(), query, headers }
+
+        if asked.headers.get("expect") is .Some(_) { send(fd, "HTTP/1.1 100 Continue\r\n\r\n")? }
+        if !answer(fd, mut in_, asked, memory)? { return }
+        if asked.headers.get("connection") == .Some("close") { return }
+    }
+}
+
+fn reply(fd: std.os.Fd, status: str, kind: str, body: [u8]) needs { std.sys.Net } fails { Gone } {
+    send(fd, "HTTP/1.1 ${status}\r\nContent-Type: ${kind}\r\nContent-Length: ${body.len()}\r\n\r\n")?
+    send(fd, body)?
+}
+
+const JSON: str = "application/json"
+const TEXT: str = "text/plain"
+
+/// Answers one request. Returns whether another one can follow on this connection.
+fn answer(
+    fd: std.os.Fd,
+    mut in_: Input,
+    asked: Asked,
+    memory: std.sync.Mutex<Memory>,
+) -> bool needs { std.sys.Net, std.sys.Clock } fails { Gone } {
+    match asked.path {
+        "/echo" => reply(fd, "200 OK", JSON, echo(asked, Payload.read(mut in_, fd, asked.headers)?))?,
+
+        "/item" => reply(fd, "200 OK", JSON, r#"{"name":"lamp","price":30}"#)?,
+
+        "/big" => {
+            let size = std.text.parse_u64(asked.query) catch { _ => fail gone("no size") }
+            let bytes = [(i % 251).to_u8() for i in 0..size]
+            reply(fd, "200 OK", "application/octet-stream", bytes)?
+        },
+
+        // An OpenTelemetry collector that keeps the last trace.
+        "/v1/traces" => if asked.method == "POST" {
+            let trace = Payload.read(mut in_, fd, asked.headers)?.bytes
+            memory.with { mut m => m.trace = trace.clone() }
+            reply(fd, "200 OK", JSON, "{}")?
+        } else {
+            let trace = memory.with { mut m => m.trace.clone() }
+            reply(fd, "200 OK", JSON, trace)?
+        },
+
+        // What the plugin in `examples/watcher` reports. The key tells a repeated report.
+        "/watched" => if asked.method == "POST" {
+            let report = std.text.from_utf8_lossy(Payload.read(mut in_, fd, asked.headers)?.bytes).trim()
+            if !report.ends_with("}") { fail gone("a report that is no object") }
+            let key = std.json.encode(asked.headers.get("idempotency-key"))
+            let noted = "${report[..report.len() - 1]},\"key\":${key}}"
+            let delay = memory.with { mut m =>
+                m.watched.push(noted.clone())
+                m.delay
+            }
+            std.time.sleep(delay)
+            reply(fd, "200 OK", JSON, "{}")?
+        } else {
+            let reports = memory.with { mut m => m.watched.clone() }
+            reply(fd, "200 OK", JSON, "[${std.text.join(reports, ",")}]")?
+        },
+
+        // How many seconds it takes from now on to answer a report.
+        "/watched-delay" => {
+            let seconds = std.text.parse_i64(asked.query) catch { _ => fail gone("no number") }
+            memory.with { mut m => m.delay = std.time.seconds(seconds) }
+            reply(fd, "200 OK", JSON, "{}")?
+        },
+
+        "/slow" => {
+            std.time.sleep(std.time.seconds(3))
+            reply(fd, "200 OK", JSON, "late")?
+        },
+
+        // Announces more than it sends.
+        "/breaks" => {
+            send(fd, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nonly this")?
+            return false
+        },
+
+        // Answers first, and then reads everything.
+        "/eager" => {
+            reply(fd, "200 OK", TEXT, "reading")?
+            return note_upload(fd, mut in_, asked, memory)
+        },
+
+        // Reads everything, and then answers.
+        "/note" => {
+            let whole = note_upload(fd, mut in_, asked, memory)
+            let how = memory.with { mut m => m.upload.clone() }
+            reply(fd, "200 OK", TEXT, how)?
+            return whole
+        },
+
+        // How the last upload to `/eager` or `/note` ended.
+        "/upload" => {
+            std.time.sleep(std.time.millis(500))
+            let how = memory.with { mut m => m.upload.clone() }
+            reply(fd, "200 OK", TEXT, how)?
+        },
+
+        // Answers, and leaves the body where it is.
+        "/ignores" => {
+            reply(fd, "200 OK", TEXT, "no, thanks")?
+            std.time.sleep(std.time.seconds(12))
+            return false
+        },
+
+        // Refuses without reading the body.
+        "/early" => {
+            reply(fd, "413 Content Too Large", TEXT, "too large")?
+            return false
+        },
+
+        "/socket" => {
+            socket(fd, mut in_, asked)?
+            return false
+        },
+
+        _ => {
+            reply(fd, "404 Not Found", TEXT, "not here")?
+            // A body would look like the next request.
+            return asked.method == "GET"
+        },
+    }
+    true
+}
+
+/// Tells in JSON what arrived.
+fn echo(asked: Asked, body: Payload) -> str {
+    // Of several headers with one name, the last one counts.
+    let headers = std.OrderedMap.new<str, str>()
+    for (name, value) in asked.headers.all { headers.insert(name.clone(), std.text.from_utf8_lossy(value)) }
+    let shown: Vec<str> = []
+    headers.for_each() { name, value => shown.push("${std.json.encode(name)}:${std.json.encode(value)}") }
+
+    let start = body.bytes[..std.num.min(body.bytes.len(), 100)]
+    let fields: Vec<str> = [
+        "\"method\":${std.json.encode(asked.method)}",
+        "\"query\":${std.json.encode(asked.query)}",
+        "\"size\":${body.bytes.len()}",
+        "\"parts\":${body.parts}",
+        "\"digest\":\"${std.enc.hex_32(std.crypto.sha256(body.bytes))}\"",
+        "\"text\":${std.json.encode(std.text.from_utf8_lossy(start))}",
+        "\"headers\":{${std.text.join(shown, ",")}}",
+    ]
+    "{${std.text.join(fields, ",")}}"
+}
+
+/// Reads a body, and remembers how it ended. Returns whether it is complete.
+fn note_upload(
+    fd: std.os.Fd,
+    mut in_: Input,
+    asked: Asked,
+    memory: std.sync.Mutex<Memory>,
+) -> bool needs { std.sys.Net } {
+    memory.with { mut m => m.upload = "still reading" }
+    let (how, whole) = try {
+        let body = Payload.read(mut in_, fd, asked.headers)?
+        ("complete, ${body.bytes.len()} bytes", true)
+    } catch {
+        // It broke off within a part.
+        Gone { .. } => ("broken off", false),
+    }
+    memory.with { mut m => m.upload = how.clone() }
+    whole
+}

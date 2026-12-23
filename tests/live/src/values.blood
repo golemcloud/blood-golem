@@ -1,0 +1,103 @@
+/// Results of Golem as plain JSON. Golem describes each value with its type; here records
+/// become objects, cases without a value become texts, and `none` becomes `null`.
+namespace live;
+
+/// How a call ended.
+pub enum Outcome {
+    /// The result as JSON, or `null` for a method that returns nothing.
+    Returned(str),
+    /// A failure that the method declares, as JSON.
+    Failed(str),
+    /// Golem refused the call, or the agent stopped. This is what Golem says.
+    Stopped(str),
+}
+
+fn outcome_of(document: str) -> Outcome needs { std.sys.Stdio } fails { Wrong } {
+    let whole = json(document)?
+    let result = whole.get("resultJson") ?? std.json.Value.Null
+    if result.is_null() { return .Returned("null") }
+    let node = at(result, ["value"])?
+    let shown = plain(result)?
+    if plain_text(at(node, ["kind"])?) != "result" { return .Returned(shown) }
+
+    let way = plain_text(at(node, ["value", "tag"])?)
+    let inner = (json(shown)?.get(way) ?? std.json.Value.Null).encode()
+    if way == "ok" { .Returned(inner) } else { .Failed(inner) }
+}
+
+/// A value with its type, in the form `{"graph": .., "value": ..}`.
+pub fn plain(typed: std.json.Value) -> str needs { std.sys.Stdio } fails { Wrong } {
+    let types = Map.new<str, std.json.Value>()
+    let defs = typed.get_view("graph") is .Some(g) && g.get_view("defs") is .Some(_)
+    if defs {
+        let list = at(typed, ["graph", "defs"])?
+        for i in 0..list.len() {
+            let def = list.at(i) ?? std.json.Value.Null
+            types.insert(plain_text(at(def, ["id"])?), at(def, ["body"])?)
+        }
+    }
+    show(at(typed, ["value"])?, at(typed, ["graph", "root"])?, types)?
+}
+
+fn show(node: std.json.Value, kind: std.json.Value, types: Map<str, std.json.Value>) -> str needs { std.sys.Stdio } fails { Wrong } {
+    if node.is_null() { return "null" }
+    if plain_text(at(kind, ["kind"])?) == "ref" {
+        let id = plain_text(at(kind, ["value", "id"])?)
+        let .Some(real) = types.get_cloned(id) else { fail wrong("the type ${id} is missing") }
+        return show(node, real, types)?
+    }
+
+    let value = node.get("value") ?? std.json.Value.Null
+    let info = kind.get("value") ?? std.json.Value.Null
+    match plain_text(at(node, ["kind"])?) {
+        "record" => {
+            let fields = at(info, ["fields"])?
+            let parts: Vec<str> = []
+            for i in 0..fields.len() {
+                let name = at(fields, ["${i}", "name"])?.encode()
+                parts.push("${name}:${show(child(value, "fields", i), at(fields, ["${i}", "body"])?, types)?}")
+            }
+            "{${std.text.join(parts, ",")}}"
+        },
+        "tuple" => {
+            let kinds = at(info, ["elements"])?
+            let parts: Vec<str> = []
+            for i in 0..kinds.len() { parts.push(show(child(value, "elements", i), kinds.at(i) ?? std.json.Value.Null, types)?) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        "list" | "fixed-list" => {
+            let one = at(info, ["element"])?
+            let n = at(value, ["elements"])?.len()
+            let parts: Vec<str> = []
+            for i in 0..n { parts.push(show(child(value, "elements", i), one, types)?) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        "option" => {
+            let inner = value.get("inner") ?? std.json.Value.Null
+            show(inner, at(info, ["inner"])?, types)?
+        },
+        "variant" => {
+            let case = at(info, ["cases", at(value, ["case"])?.encode()])?
+            let name = at(case, ["name"])?.encode()
+            let payload = value.get("payload") ?? std.json.Value.Null
+            if payload.is_null() { name } else { "{${name}:${show(payload, at(case, ["payload"])?, types)?}}" }
+        },
+        "enum" => at(info, ["cases", at(value, ["case"])?.encode()])?.encode(),
+        "result" => {
+            let way = plain_text(at(value, ["tag"])?)
+            let spec = at(info, ["spec"])?
+            let inner = value.get("value") ?? std.json.Value.Null
+            "{${text(way)}:${show(inner, spec.get(way) ?? std.json.Value.Null, types)?}}"
+        },
+        "duration" => at(value, ["nanoseconds"])?.encode(),
+        "datetime" => at(value, ["value"])?.encode(),
+        // A number, a text, or the fields of a rich value.
+        _ => value.encode(),
+    }
+}
+
+/// An item of the list `field`. Unlike `at`, this lets `null` through.
+fn child(value: std.json.Value, field: str, i: u64) -> std.json.Value {
+    let list = value.get(field) ?? std.json.Value.Null
+    list.at(i) ?? std.json.Value.Null
+}

@@ -1,0 +1,175 @@
+/// A log processor: examples/watcher as a plugin of an application with counters. It tells
+/// our web server which methods the agents ran.
+namespace live;
+
+/// The public token of every local Golem server.
+const LOCAL_TOKEN: str = "5c832d93-ff85-4a8f-9803-513950fdfdb1"
+
+/// The version is new each time: Golem remembers the parameters of a plugin for each version.
+fn plugin_file(version: str, component: str) -> str needs { std.sys.Stdio } fails { Wrong } {
+    """
+    name: blood-watcher
+    version: "${version}"
+    description: Tells a server which methods ran
+    icon: icon.svg
+    homepage: none
+    specs:
+      type: OplogProcessor
+      componentId: ${field(component, ["componentId"])?}
+      componentRevision: ${field(component, ["componentRevision"])?}
+
+    """
+}
+
+fn watched_manifest(plugins: str) -> str {
+    """
+    manifestVersion: 1.6.0
+    app: blood-watched
+    environments:
+      local:
+        server: local
+    components:
+      blood:watched:
+        dir: .
+        componentWasm: counter.wasm
+    ${plugins}agents:
+      Counter: {}
+
+    """
+}
+
+fn use_plugin(version: str) -> str needs { Machine } fails { Wrong } {
+    "    plugins:\n      - name: blood-watcher\n        version: \"${version}\"\n        parameters:\n          url: ${helper_url("/watched")?}\n"
+}
+
+/// Registers the watcher as a plugin, and deploys an application that uses it.
+fn watched() -> str needs { Machine } fails { Wrong } {
+    let s = suite()?
+    let app = absolute("${WORK}/apps/watched")?
+    let version = new_name()?
+    let component = golem_ok("watcher", 120, ["component", "get", "--format", "json"])?
+    write_file("${app}/icon.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#)?
+    write_file("${app}/plugin.yaml", plugin_file(version, component)?)?
+    write_file("${app}/golem.yaml", watched_manifest(""))?
+    let _ = run_ok(".", 900, ["sdk/build-component.sh", "examples/counter", "${app}/counter.wasm"], s.env())?
+    let _ = golem_ok(app, 120, ["plugin", "register", "plugin.yaml"])?
+    let plugin = golem_ok(app, 120, ["plugin", "get", "blood-watcher", version.clone(), "--format", "json"])?
+
+    // Golem's command line cannot give an environment the right to use a plugin: GOL-2381.
+    let _ = golem_ok(app, 300, ["deploy"])?
+    let environment = field(golem_ok(app, 120, ["component", "get", "--format", "json"])?, ["environmentId"])?
+    let headers: Vec<(str, str)> = [("Authorization", "Bearer ${LOCAL_TOKEN}"), ("Content-Type", "application/json")]
+    let grant = "{\"pluginRegistrationId\":${text(field(plugin, ["id"])?)}}"
+    let a = ask(s.router, "POST", "/v1/envs/${environment}/plugins", headers, std.bytes.of_str(grant))?
+    ok("the grant: ${a.pair()}", a.status < 300)?
+
+    write_file("${app}/golem.yaml", watched_manifest(use_plugin(version)?))?
+    let _ = golem_ok(app, 300, ["deploy"])?
+    app
+}
+
+/// What the watcher sent about one batch of an agent's log.
+struct Report { first: u64, entries: u64, batches: u64, finished: Vec<str>, key: str }
+
+/// All reports about an agent in the order of its log. A crash can repeat a report, but then
+/// it says the same, with the same key.
+fn reports_about(a: Agent) -> Vec<Report> needs { Machine } fails { Wrong } {
+    let out: Vec<Report> = []
+    for r in items(helper("/watched")?)? {
+        // Orders ask for payments at the same address.
+        if !r.contains("\"finished\"") || !field(r, ["agent"])?.contains(a.id) { continue }
+        let finished = [plain_text(json(m)?) for m in items(field(r, ["finished"])?)?]
+        let one = Report { first: number_at(r, "first")?, entries: number_at(r, "entries")?, batches: number_at(r, "batches")?, finished, key: field(r, ["key"])? }
+        let repeated = false
+        for old in out {
+            if old.first != one.first { continue }
+            repeated = true
+            ok("a repeated report differs: ${r}", old.key == one.key && old.finished == one.finished)?
+        }
+        if !repeated { out.push(one) }
+    }
+    out.sort_by_key() { r => r.first }
+    out
+}
+
+/// Waits until the reports have named exactly these methods, and checks that no entry of the
+/// log was there twice.
+fn tells(a: Agent, methods: Vec<str>) needs { Machine } fails { Wrong } {
+    settles("the methods of ${a.id}", 120, std.text.join(methods, " ")) {
+        let all: Vec<str> = []
+        for r in reports_about(a)? { for m in r.finished { all.push(m.clone()) } }
+        std.text.join(all, " ")
+    }?
+    let next = 1u64
+    for r in reports_about(a)? {
+        ok("entry ${r.first} came after ${next - 1}", if next == 1 { r.first == 1 } else { r.first >= next })?
+        next = r.first + r.entries
+    }
+}
+
+/// The most batches that a processor has counted. Its state holds this number.
+fn most_batches(agents: [Agent]) -> u64 needs { Machine } fails { Wrong } {
+    let most = 0u64
+    for a in agents { for r in reports_about(a)? { if r.batches > most { most = r.batches } } }
+    most
+}
+
+/// Each method of each agent is reported once, and in order.
+test "plugin/reports" {
+    provide { std.sys.Host, Watched("plugin/reports") } {
+        let app = watched()?
+        let (a, b) = (named(app, "Counter", new_name()?)?, named(app, "Counter", new_name()?)?)
+        for total in ["2", "4", "6"] { a.expect("add", ["2"], total)? }
+        b.expect("add", ["5"], "5")?
+        b.expect("total", [], "5")?
+        tells(a, ["new", "add", "add", "add"])?
+        tells(b, ["new", "add", "total"])?
+    }
+}
+
+/// The same with crashes: between two reports, after the processor's state was saved, and
+/// while a report waits for its answer.
+test "plugin/reports with crashes" {
+    provide { std.sys.Host, Watched("plugin/reports with crashes") } {
+        let app = watched()?
+        let a = named(app, "Counter", new_name()?)?
+        let wanted: Vec<str> = ["new"]
+        for i in 0..3 {
+            let _ = a.call("add", ["1"])?
+            wanted.push("add")
+        }
+        tells(a, wanted)?
+        crash()?
+        let _ = a.call("add", ["1"])?
+        wanted.push("add")
+        tells(a, wanted)?
+
+        // Golem saves the state of a processor after ten batches.
+        while most_batches([a.clone()])? <= 11 {
+            ok("${wanted.len()} calls are too many for 12 batches", wanted.len() < 60)?
+            let _ = a.call("add", ["1"])?
+            wanted.push("add")
+            tells(a, wanted)?
+        }
+        let before = most_batches([a.clone()])?
+        crash()?
+        let _ = a.call("add", ["1"])?
+        wanted.push("add")
+        tells(a, wanted)?
+        let after = most_batches([a.clone()])?
+        ok("the processor counted ${before} batches, and ${after} after a crash", after > before)?
+
+        // The server has the report, but the processor does not know it yet.
+        let _ = helper("/watched-delay?20")?
+        defer { let _ = try helper("/watched-delay?0") }
+        let had = items(helper("/watched")?)?.len()
+        let _ = a.call("add", ["1"])?
+        wanted.push("add")
+        until("a report", 60) { items(helper("/watched")?)?.len() > had }?
+        crash()?
+        let _ = helper("/watched-delay?0")?
+        let _ = a.call("add", ["1"])?
+        wanted.push("add")
+        tells(a, wanted)?
+    }
+}

@@ -1,0 +1,36 @@
+/// Killing the server in the middle of a transaction of examples/databases.
+namespace live;
+
+/// Starts to sell one of 5 pieces, and kills the server before the end of the transaction.
+/// Returns the call after the crash.
+fn crash_during_sale(s: Agent, cherry: Thing, method: str) -> Call needs { Machine } fails { Wrong } {
+    let _ = s.call("add", [cherry.argument()])?
+    let sale = s.start(method, [text(cherry.name), "8000"])?
+    s.logs("update blood_goods", 1)?
+    crash_during(sale)?
+    sale.again(180)?
+}
+
+/// `sell_slowly` says that the transaction is lost, and nothing of it stays.
+test "database-crash/lost transaction" {
+    provide { std.sys.Host, Watched("database-crash/lost transaction") } {
+        if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
+        let s = shop()?
+        let cherry = thing(5)?
+        has(crash_during_sale(s, cherry, "sell_slowly")?.failure()?, ["Trouble", "Busy"])?
+        s.expect("find", [text(cherry.name)], cherry.found(5))?
+        s.expect("sales", [text(cherry.name)], "0")?
+    }
+}
+
+/// `sell_surely` begins again, and sells exactly one.
+test "database-crash/repeated transaction" {
+    provide { std.sys.Host, Watched("database-crash/repeated transaction") } {
+        if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
+        let s = shop()?
+        let cherry = thing(5)?
+        same("what is left", crash_during_sale(s, cherry, "sell_surely")?.value()?, "4")?
+        s.expect("find", [text(cherry.name)], cherry.found(4))?
+        s.expect("sales", [text(cherry.name)], "1")?
+    }
+}
