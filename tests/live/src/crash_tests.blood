@@ -157,7 +157,7 @@ test "crash/tool with middleware" {
         t.reaches(1500)?
         crash_during(flood)?
 
-        let recovered = try { let _ = flood.again(60)?.value()? }
+        let recovered = try { let _ = flood.again(30)?.value()? }
         if recovered is .Err(e) { has(e.why, ["no answer in time"])? }
         known_bug("GOL-2374", "a call that streams through middleware does not end after a crash", recovered)
         // It would try again at each start of the server.

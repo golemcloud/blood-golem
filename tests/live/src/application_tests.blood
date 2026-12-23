@@ -1,12 +1,10 @@
 /// The life of an application outside of this repository, as a user of the SDK has it.
 namespace live;
 
-/// Commits the files of this checkout, with all changes, to a repository of its own, and
-/// publishes that as a release. A Git host is a directory here.
+/// Commits a copy of this checkout to a repository of its own, and publishes that as a
+/// release. A Git host is a directory here.
 const PUBLISH: str = r#"
 set -e
-mkdir "$1/sdk"
-git ls-files -co --exclude-standard | while read -r f; do [ ! -e "$f" ] || echo "$f"; done | tar -cf - -T - | tar -xf - -C "$1/sdk"
 cd "$1/sdk"
 git init -q -b main .
 git add -A
@@ -30,16 +28,13 @@ fn inside(place: str, args: [str]) -> str needs { Machine } fails { Wrong } { ru
 
 /// Publishes the SDK below `root`, and starts the application `my-shop` with it.
 fn new_application(root: str) -> str needs { Machine } fails { Wrong } {
+    copy_checkout("${root}/sdk")?
     let _ = inside(".", ["sh", "-c", PUBLISH, "sh", root.clone()])?
     let env = suite()?.outside_env()
     env.push("GOLEM_BLOOD_SDK=file://${root}/sdk.git")
     let app = "${root}/my-shop"
     let _ = run_ok(root, 1800, ["sh", "${root}/sdk/sdk/golem-blood", "new", app.clone()], env)?
     app
-}
-
-fn new_place() -> std.r#test.TempDir needs { Machine } fails { Wrong } {
-    std.r#test.TempDir.with_prefix("blood-golem-") catch { e => fail wrong(std.text.show(e)) }
 }
 
 /// `old` has to be in the file, and becomes `new`.
@@ -101,8 +96,11 @@ fn more_components(app: str) needs { Machine } fails { Wrong } {
     edit("${app}/golem.yaml", "    dir: .\n    templates: blood\n", "    dir: .\n    templates: blood\n${MORE_COMPONENTS}")?
     edit("${app}/golem.yaml", "agents:\n  Counter: {}\n", "agents:\n  Counter: {}\n  BillingCounter: {}\n")?
 
-    for part in ["billing", "logs"] { has(inside("${app}/${part}", ["blood", "test"])?, ["failed=0"])? }
+    // Compiling takes long, so all of it happens at once.
+    let env = suite()?.outside_env()
+    let tests = [start("${app}/${part}", 1800, ["blood", "test"], env)? for part in ["billing", "logs"]]
     let _ = golem_ok(app, 1800, ["deploy"])?
+    for t in tests { has(succeeded(t)?, ["failed=0"])? }
 }
 
 /// `update` moves all three packages, the script and the skills.

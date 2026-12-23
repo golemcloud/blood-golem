@@ -135,3 +135,19 @@ pub fn run_ok(cwd: str, limit: u64, args: [str], env: Vec<str>) -> str needs { M
     if e.code != 0 { fail wrong("${short(std.text.join(args.to_vec(), " "), 400)} ended with ${e.code}") }
     e.out
 }
+
+/// A directory outside of the repository.
+fn new_place() -> std.r#test.TempDir needs { Machine } fails { Wrong } {
+    std.r#test.TempDir.with_prefix("blood-golem-") catch { e => fail wrong(std.text.show(e)) }
+}
+
+const COPY: str = r#"
+set -e
+mkdir "$1"
+git ls-files -co --exclude-standard | while read -r f; do [ ! -e "$f" ] || echo "$f"; done | tar -cf - -T - | tar -xf - -C "$1"
+"#
+
+/// Copies the files of this checkout, with all changes, to a new directory.
+fn copy_checkout(to: str) needs { Machine } fails { Wrong } {
+    let _ = run_ok(".", 60, ["sh", "-c", COPY, "sh", to.clone()], Suite.find()?.env())?
+}

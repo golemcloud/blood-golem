@@ -29,6 +29,10 @@ pub fn manifest(s: Suite, app: str) -> str needs { Machine } fails { Wrong } {
 
 /// Starts to build an example with the installed tools, and to deploy it.
 pub fn begin_deploy(app: str) -> Running needs { Machine } fails { Wrong } {
+    if app == "databases" {
+        let s = suite()?
+        s.open_databases()?
+    }
     write_file("${WORK}/apps/${app}/golem.yaml", manifest(suite()?, app)?)?
     begin_golem(app, 1800, ["deploy", "--force-build"])?
 }

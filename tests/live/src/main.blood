@@ -5,9 +5,6 @@
 /// See tests/README.md. The tests themselves are in the files `*_tests.blood`.
 namespace live;
 
-/// Where the cases of `tools.refused.main` are while it runs. A killed run leaves it behind.
-const PROBE: str = "sdk/src/tests/refused_probe"
-
 const USAGE: str = """
     usage: blood run live.main -- [OPTION..] [TEXT..]
 
@@ -26,19 +23,28 @@ struct Group {
     /// It needs the server, also without any of the examples.
     server: bool = false,
     /// Its tests get in each other's way, so they run one after the other.
-    alone: bool = false,
+    serial: bool = false,
+    needs_quiet: Quiet = .No,
     /// Its tests take long, so the runner also says when one starts.
     slow: bool = false,
+    /// The names of its tests that have to run.
+    tests: Vec<str> = [],
 }
 
-/// All groups in the order in which they run: the ones that kill the server come last.
+/// Where no other group may run at the same time.
+enum Quiet { No, InItsExamples, Everywhere }
+
+/// All groups. They start in this order, but for those that wait for their examples. The
+/// ones that kill the server come last.
 fn groups() -> Vec<Group> {
     [
-        Group { name: "offline", apps: [], alone: true, slow: true },
-        Group { name: "counter", apps: ["counter"] },
+        Group { name: "offline", apps: [], serial: true, slow: true },
+        Group { name: "application", apps: [], server: true, slow: true },
+        // `tools/flood` takes long, and `history` waits for it.
+        Group { name: "tools", apps: ["features"] },
         Group { name: "laboratory", apps: ["features"] },
         Group { name: "machine", apps: ["features"] },
-        Group { name: "quotas", apps: ["features"], alone: true },
+        Group { name: "quotas", apps: ["features"], serial: true },
         Group { name: "permissions", apps: ["features"] },
         Group { name: "values", apps: ["features"] },
         Group { name: "reflection", apps: ["features"] },
@@ -47,17 +53,17 @@ fn groups() -> Vec<Group> {
         Group { name: "web", apps: ["features"] },
         Group { name: "streams", apps: ["features"] },
         Group { name: "pipes", apps: ["features"] },
-        Group { name: "tools", apps: ["features"] },
-        Group { name: "history", apps: ["features"], alone: true },
-        Group { name: "libraries", apps: ["libraries"] },
+        // It counts the agents, and deploys again.
+        Group { name: "history", apps: ["features"], serial: true, needs_quiet: .InItsExamples },
         // Each run of the model has the same directory in /tmp for itself.
-        Group { name: "checks", apps: ["checks"], alone: true },
-        Group { name: "readme", apps: ["readme"], alone: true },
-        Group { name: "application", apps: [], server: true, alone: true, slow: true },
-        Group { name: "databases", apps: ["databases"], alone: true },
-        Group { name: "plugin", apps: ["watcher"], alone: true },
-        Group { name: "crash", apps: ["features"], alone: true, slow: true },
-        Group { name: "database-crash", apps: ["databases"], alone: true },
+        Group { name: "checks", apps: ["checks"], serial: true },
+        Group { name: "databases", apps: ["databases"], serial: true },
+        Group { name: "libraries", apps: ["libraries"] },
+        Group { name: "readme", apps: ["readme"], serial: true },
+        Group { name: "counter", apps: ["counter"] },
+        Group { name: "plugin", apps: ["watcher"], serial: true, needs_quiet: .Everywhere },
+        Group { name: "crash", apps: ["features"], serial: true, needs_quiet: .Everywhere, slow: true },
+        Group { name: "database-crash", apps: ["databases"], serial: true, needs_quiet: .Everywhere },
     ]
 }
 
@@ -119,7 +125,7 @@ fn run_all(options: Options) -> u8 needs { Machine, std.sys.Signals } fails { Wr
     let versions = s.versions()?
     announce(versions)
 
-    let verdicts = try { run_chosen(mut s, chosen, signals)? }
+    let verdicts = try { run_chosen(s, chosen, signals)? }
     if options.keep && verdicts is .Ok(_) { announce("Golem goes on. End it with --stop") } else { clean_up()? }
     announce("\n${versions}")
     match verdicts {
@@ -132,7 +138,6 @@ fn run_all(options: Options) -> u8 needs { Machine, std.sys.Signals } fails { Wr
 fn clean_up() needs { Machine } fails { Wrong } {
     // Programs of an interrupted run can still be at work, and start others before they end.
     until("the end of the programs of the last run", 60) { stop_programs() == 0 }?
-    if exists(PROBE) { std.sys.Fs.remove_tree(PROBE) catch { e => fail wrong(std.text.show(e)) } }
     if exists(STATE) {
         let s = suite()?
         s.kill()?
@@ -190,157 +195,27 @@ fn choose(all: Vec<str>, texts: Vec<str>) -> Vec<str> needs { std.sys.Stdio } fa
     out
 }
 
-/// Waits for a program, and calls `look` meanwhile and once after the end. A signal ends the
-/// program.
-fn follow(
-    r: Running,
-    signals: std.sys.SignalWatcher,
-    look: () -> () fails E,
-) needs { Machine, std.sys.Signals } fails { Wrong, E } {
-    loop {
-        let ended = r.has_ended()
-        look()?
-        if ended { return }
-        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(_) {
-            announce("interrupted, cleaning up")
-            let _ = r.stop()
-            fail Wrong { why: "interrupted" }
-        }
-        std.time.sleep(std.time.millis(100))
-    }
-}
-
+/// Prepares the directories, and runs the chosen tests.
 fn run_chosen(
-    mut s: Suite,
+    s: Suite,
     chosen: Vec<str>,
     signals: std.sys.SignalWatcher,
 ) -> Vec<Verdict> needs { Machine, std.sys.Signals } fails { Wrong } {
     for d in ["out", "logs", "apps"] { std.sys.Fs.remove_tree("${WORK}/${d}") catch { _ => () } }
-    if exists("${WORK}/server.log") { std.sys.Fs.remove("${WORK}/server.log") catch { _ => () } }
     write_file("${WORK}/server.log", "")?
     s.save()?
 
-    let verdicts: Vec<Verdict> = []
-    let tried: Vec<str> = []
-    let done = 0u64
-    let wanted = [g.clone() for g in groups() if chosen.any { n => n.starts_with("${g.name}/") }]
-    for i in 0..wanted.len() {
-        let g = wanted[i].clone()
-        let names = [n.clone() for n in chosen if n.starts_with("${g.name}/")]
-        announce("[${i + 1}/${wanted.len()}] ${g.name}: ${names.len()} tests")
-
-        if (g.server || !g.apps.is_empty()) && s.router == 0 {
-            s.serve()?
-            s.start_helper()?
-        }
-        for app in g.apps {
-            if tried.contains(app) { continue }
-            tried.push(app.clone())
-            verdicts.push(try_to_deploy(app, signals)?)
-        }
-        for v in run_group(g, names, done, chosen.len(), signals)? { verdicts.push(v.clone()) }
-        done += names.len()
-        // A test can restart the server.
-        s = suite()?
+    let wanted: Vec<Group> = []
+    for g in groups() {
+        let one = g.clone()
+        one.tests = [name.clone() for name in chosen if name.starts_with("${g.name}/")]
+        if !one.tests.is_empty() { wanted.push(one) }
     }
-    verdicts
-}
-
-fn try_to_deploy(
-    app: str,
-    signals: std.sys.SignalWatcher,
-) -> Verdict needs { Machine, std.sys.Signals } fails { Wrong } {
-    let began = std.time.Timer.start()
-    let name = "deploy/${app}"
-    announce("START ${name}")
-    let started = try {
-        if app == "databases" {
-            let s = suite()?
-            s.open_databases()?
-        }
-        begin_deploy(app)?
-    }
-    let v = match started {
-        .Err(e) => Verdict { how: "FAIL", name, why: e.why.clone() },
-        .Ok(r) => {
-            follow(r, signals) { }?
-            match (try end_deploy(app, r)) {
-                .Ok(_) => Verdict { how: "PASS", name, why: "" },
-                .Err(e) => Verdict { how: "FAIL", name, why: e.why.clone() },
-            }
-        },
-    }
-    show_verdict(v, seconds(began.elapsed_ms()))
-    v
-}
-
-/// Runs the tests of a group, and shows each verdict as soon as the log of the test has it.
-/// `done` tests of `total` ran before.
-fn run_group(
-    g: Group,
-    names: Vec<str>,
-    done: u64,
-    total: u64,
-    signals: std.sys.SignalWatcher,
-) -> Vec<Verdict> needs { Machine, std.sys.Signals } fails { Wrong } {
-    let s = suite()?
-    let args: Vec<str> = [s.blood.clone(), "--json", "test", "--show-output", "--timeout", "1200"]
-    for n in names { args.push("live.${n}") }
-    let env = s.env()
-    // The result depends on more than the code.
-    env.push("BLOOD_NO_VERDICT_CACHE=1")
-    env.push(if g.alone { "BLOOD_JOBS=1" } else { "BLOOD_JOBS=6" })
-
-    let started: Vec<str> = []
-    let seen = Map.new<str, Verdict>()
-    let r = start(".", 7200, args, env)?
-    follow(r, signals) {
-        for n in names {
-            if seen.contains(n) { continue }
-            if g.slow && !started.contains(n) && exists(log_of(n)) {
-                started.push(n.clone())
-                announce("START ${n}")
-            }
-            if verdict_so_far(n) is .Some(v) {
-                seen.insert(n.clone(), v.clone())
-                show_verdict(v, "${seconds(v.ms)}, ${done + seen.len()}/${total}")
-            }
-        }
-    }?
-
-    // Blood has the last word: it also knows of tests that crashed, hung or did not compile.
-    let choices = at(json(r.finish()?.out)?, ["choices"])?
-    let out: Vec<Verdict> = []
-    for i in 0..choices.len() {
-        let v = verdict_of(choices.at(i) ?? std.json.Value.Null)?
-        match seen.lookup(v.name) {
-            .Some(old) => { if v.how != old.how { show_verdict(v, "after all") } },
-            .None => {
-                if v.how == "PASS" { v = Verdict { how: "FAIL", name: v.name.clone(), why: "it has no `Watched(\"${v.name}\")`" } }
-                seen.insert(v.name.clone(), v.clone())
-                show_verdict(v, "${done + seen.len()}/${total}")
-            },
-        }
-        out.push(v)
-    }
-    if out.len() != names.len() { fail wrong("${names.len()} tests of ${g.name} were chosen, and ${out.len()} ran") }
-    out
-}
-
-/// Reads how Blood tells about one test, and keeps all that the test has said.
-fn verdict_of(choice: std.json.Value) -> Verdict needs { Machine } fails { Wrong } {
-    let name = short_name(plain_text(at(choice, ["name"])?))
-    let refusal = plain_text(at(choice, ["refusal"])?)
-    if !refusal.is_empty() { return Verdict { how: "FAIL", name, why: refusal } }
-
-    let seen = at(choice, ["observation"])?
-    let log = "${plain_text(at(seen, ["detail"])?)}\n${plain_text(at(seen, ["stderr"])?)}"
-    write_file(log_of(name), log)?
-    judge(name, log, plain_text(at(seen, ["stop"])?) != "Complete")
+    run_groups(wanted, signals)?
 }
 
 /// The summary. Returns the exit code.
-fn report(all: Vec<Verdict>, options: Options, seconds: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+fn report(all: Vec<Verdict>, options: Options, took: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let counts: Vec<str> = []
     let bad = 0u64
     for how in ["PASS", "SKIPPED", "KNOWN", "FIXED", "FAIL"] {
@@ -350,6 +225,11 @@ fn report(all: Vec<Verdict>, options: Options, seconds: u64) -> u8 needs { std.s
         for v in these { announce("${how} ${v.name}: ${v.why.lines().get_cloned(0) ?? ""}") }
         if how == "FAIL" || (options.strict && how != "KNOWN") { bad += these.len() }
     }
-    announce("${std.text.join(counts, ", ")} in ${seconds} s")
+
+    let slowest = all.clone()
+    slowest.sort_by_key() { v => std.u64.MAX - v.ms }
+    announce("the slowest:")
+    for v in slowest[..std.num.min(all.len(), 10)] { announce("  ${seconds(v.ms)}  ${v.name}") }
+    announce("${std.text.join(counts, ", ")} in ${took} s")
     if bad > 0 { 1 } else { 0 }
 }
