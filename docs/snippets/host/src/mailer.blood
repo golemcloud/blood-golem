@@ -1,0 +1,134 @@
+/// Retry policies: trying again in the agent, and the rules that Golem follows.
+namespace docs_host;
+
+/// The mail server did not take the letter. `code` is like an HTTP status.
+@derive(golem.Schema, Eq, Show)
+pub struct Bounce { pub code: u16 }
+
+/// A mail server that is busy for the first `busy` letters it gets.
+@derive(golem.Agent)
+pub service MailServer {
+    fn new(name: str, busy: u32) -> MailLog
+
+    /// Takes a letter, or answers 503 while it is busy.
+    fn send(mut state: MailLog, to: str) -> str fails { Bounce }
+
+    /// Who got a letter.
+    fn delivered(state: MailLog) -> Vec<str>
+}
+
+@derive(std.Json)
+pub struct MailLog { pub busy: u32, pub tries: u32, pub delivered: Vec<str> }
+
+pub layer MailServer.Live: MailServer needs { golem.Api } {
+    fn new(name: str, busy: u32) -> MailLog { MailLog { busy, tries: 0, delivered: [] } }
+
+    fn send(mut state: MailLog, to: str) -> str fails { Bounce } {
+        state.tries = state.tries + 1
+        if to == "" { fail Bounce { code: 550 } }
+        if state.tries <= state.busy { fail Bounce { code: 503 } }
+        state.delivered.push(to.clone())
+        "sent after ${state.tries} tries"
+    }
+
+    fn delivered(state: MailLog) -> Vec<str> { state.delivered.clone() }
+}
+
+/// How sending ended.
+@derive(golem.Schema, Eq, Show)
+pub struct Sent { pub attempts: u32, pub outcome: str }
+
+/// Sends welcome letters through a mail server.
+@derive(golem.Agent)
+pub service Mailer {
+    fn new(server: str) -> str
+
+    /// Sends one letter, and tries again while the server is busy.
+    fn welcome(mut cx: golem.Cx<str>, to: str) -> Sent fails { golem.Cancelled }
+
+    /// Adds a rule for the whole agent and returns the names of all rules.
+    fn add_rule(state: str) -> Vec<str>
+
+    /// The number of nodes of the policy that Golem picks for a verb and a URI,
+    /// or 0 when no rule matches.
+    fn policy_for(state: str, verb: str, uri: str) -> u64 fails { Refused }
+}
+
+// snippet: policy
+/// Up to 4 more attempts, 100 ms apart and then longer, but only after a 503.
+fn while_busy() -> golem.Retry {
+    golem.Retry.exponential(std.time.millis(100), 2.0)
+        .clamp(std.time.millis(100), std.time.seconds(2))
+        .jitter(0.1)
+        .max(4)
+        .only(golem.When.is("status-code", .Integer(503)))
+}
+// end: policy
+
+// snippet: retry
+/// Sends a letter. Each attempt is one call to the mail server; Golem picks
+/// the delay before the next one from the policy, and records it.
+fn send_with_retry(mut io: golem.Io, server: str, to: str) -> Sent
+    needs { golem.Api }
+    fails { golem.Cancelled }
+{
+    let attempts = 0u32
+    let mail = MailServer.Client.new(server, 2) catch { e => return Sent { attempts, outcome: std.text.show(e) } }
+    defer MailServer.Client.close(move mail)
+
+    // `about` tells the policy what it may ask about a failure.
+    let out = golem.retry_about<str, Bounce>(mut io, while_busy(), { bounce =>
+        [("status-code", .Integer(bounce.code.to_i64()))]
+    }, { mut io =>
+        attempts = attempts + 1
+        try { Result<str, Bounce>.Ok(mail.send(mut io, to)?) } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            Bounce { code } => .Err(Bounce { code }),
+            _ => .Err(Bounce { code: 500 }),
+        }
+    })?
+
+    let outcome = match out {
+        .Ok(text) => text.clone(),
+        .Err(.GaveUp(bounce)) => "gave up after ${bounce.code}",
+        .Err(.BadPolicy { reason, .. }) => "cannot follow the policy: ${reason}",
+    }
+    Sent { attempts, outcome }
+}
+// end: retry
+
+// snippet: rule
+/// A rule for this agent. Golem uses it for its own retries of failed host
+/// calls that match `when`.
+fn add_mail_rule() needs { golem.Api } {
+    golem.set_retry(golem.RetryRule {
+        name: "mail-server",
+        policy: golem.Retry.every(std.time.seconds(1)).max(5),
+        when: golem.When.starts_with("uri-host", "mail"),
+        priority: 20,
+    })
+}
+// end: rule
+
+pub layer Mailer.Live: Mailer needs { golem.Api } {
+    fn new(server: str) -> str { server.clone() }
+
+    fn welcome(mut cx: golem.Cx<str>, to: str) -> Sent fails { golem.Cancelled } {
+        let server = cx.with_state { mut s => s.clone() }
+        send_with_retry(mut cx.io, server, to)?
+    }
+
+    fn add_rule(state: str) -> Vec<str> {
+        add_mail_rule()
+        [r.name.clone() for r in golem.retry_rules()]
+    }
+
+    fn policy_for(state: str, verb: str, uri: str) -> u64 fails { Refused } {
+        // snippet: find
+        let found = golem.find_retry(verb, uri, []) catch {
+            golem.BadRetry { reason } => fail Refused { why: reason.clone() }
+        }
+        // end: find
+        match found { .Some(p) => p.policy().nodes.len(), .None => 0 }
+    }
+}

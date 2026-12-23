@@ -1,0 +1,139 @@
+/// The history of agents: reading and searching their logs, taking back
+/// invocations, and forks.
+namespace docs_host;
+
+// snippet: snapshot
+/// Keeps the balance of an account. Golem saves a snapshot of the state, as
+/// JSON, after every 5 invocations, and a recovery starts from the last one.
+@derive(golem.Agent)
+@golem.Agent(snapshot: "every 5")
+pub service Ledger {
+    fn new(account: str) -> u64
+
+    /// Adds to the balance and writes it to the log.
+    fn deposit(mut state: u64, cents: u64) -> u64
+    fn balance(state: u64) -> u64
+
+    /// Copies this agent. Both copies go on from here, each with its own answer.
+    fn branch(mut state: u64) -> str fails { Refused }
+}
+// end: snapshot
+
+pub layer Ledger.Live: Ledger needs { golem.Api, std.Log } {
+    fn new(account: str) -> u64 { 0 }
+
+    fn deposit(mut state: u64, cents: u64) -> u64 {
+        state = state + cents
+        std.Log.info("deposited ${cents}", [.Uint("balance", state)])
+        state
+    }
+
+    fn balance(state: u64) -> u64 { state }
+
+    // snippet: fork
+    fn branch(mut state: u64) -> str fails { Refused } {
+        let which = golem.fork() catch {
+            golem.api.host.AgentOperationError.PermissionDenied => fail Refused { why: "not allowed" },
+            golem.api.host.AgentOperationError.BackendError(why) => fail Refused { why: why.clone() },
+        }
+        // The copy is a phantom of the same agent type and parameters.
+        match which {
+            .Original(copy) => "original, the copy is ${copy}",
+            .Copy(me) => {
+                state = 0
+                "the copy ${me}, which starts again at 0"
+            },
+        }
+    }
+    // end: fork
+}
+
+/// Looks into the past of ledgers.
+@derive(golem.Agent)
+pub service Auditor {
+    fn new(name: str) -> str
+
+    /// The finished invocations of a ledger, with the numbers of their log entries.
+    fn invocations(state: str, ledger: str) -> Vec<(u64, str)> fails { Refused }
+
+    /// Log messages of a ledger that match a search, at most `limit`.
+    fn search(state: str, ledger: str, text: str, limit: u64) -> Vec<(u64, str)> fails { Refused }
+
+    /// Takes back the last `n` invocations of a ledger.
+    fn undo(state: str, ledger: str, n: u64) fails { Refused }
+
+    /// Takes back everything after a log entry.
+    fn revert(state: str, ledger: str, entry: u64) fails { Refused }
+
+    /// Makes a new ledger that remembers everything of another one up to a log entry.
+    fn fork_at(state: str, ledger: str, new_ledger: str, entry: u64) fails { Refused }
+}
+
+// snippet: id
+/// The id of a ledger, from the name of the component and the agent.
+fn ledger_id(account: str) -> golem.core.types.AgentId needs { golem.Api } fails { Refused } {
+    match golem.agent_id("docs:host", "Ledger(${std.json.encode(account)})") {
+        .Some(id) => id,
+        .None => fail Refused { why: "no component docs:host" },
+    }
+}
+// end: id
+
+fn log_refused(e: golem.LogError) -> Refused { Refused { why: std.text.show(e) } }
+
+fn operation_refused(e: golem.api.host.AgentOperationError) -> Refused {
+    match e {
+        .PermissionDenied => Refused { why: "not allowed" },
+        .BackendError(why) => Refused { why: why.clone() },
+    }
+}
+
+pub layer Auditor.Live: Auditor needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    // snippet: read
+    fn invocations(state: str, ledger: str) -> Vec<(u64, str)> fails { Refused } {
+        let found: Vec<(u64, str)> = []
+        let id = ledger_id(ledger)?
+        golem.read_log(id, 1) { index, entry =>
+            if entry is .AgentInvocationFinished(done) && done.method_name is .Some(name) {
+                found.push((index, name.clone()))
+            }
+            true
+        } catch { e => fail log_refused(e) }
+        found
+    }
+    // end: read
+
+    // snippet: search
+    fn search(state: str, ledger: str, text: str, limit: u64) -> Vec<(u64, str)> fails { Refused } {
+        let found: Vec<(u64, str)> = []
+        let id = ledger_id(ledger)?
+        golem.search_log(id, text) { index, entry =>
+            if entry is .Log(line) { found.push((index, line.message.clone())) }
+            // `false` stops the search.
+            found.len() < limit
+        } catch { e => fail log_refused(e) }
+        found
+    }
+    // end: search
+
+    // snippet: revert
+    fn undo(state: str, ledger: str, n: u64) fails { Refused } {
+        let id = ledger_id(ledger)?
+        golem.revert_last(id, n) catch { e => fail operation_refused(e) }
+    }
+
+    fn revert(state: str, ledger: str, entry: u64) fails { Refused } {
+        let id = ledger_id(ledger)?
+        golem.revert_to(id, entry) catch { e => fail operation_refused(e) }
+    }
+    // end: revert
+
+    // snippet: fork-at
+    fn fork_at(state: str, ledger: str, new_ledger: str, entry: u64) fails { Refused } {
+        let (from, to) = (ledger_id(ledger)?, ledger_id(new_ledger)?)
+        golem.fork_agent(from, to, entry) catch { e => fail operation_refused(e) }
+    }
+    // end: fork-at
+}

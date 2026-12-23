@@ -1,0 +1,101 @@
+manifestVersion: 1.6.0
+app: docs-host
+environments:
+  local:
+    server: local
+components:
+  docs:host:
+    dir: .
+    build:
+      - command: ../../../sdk/build-component.sh . golem-temp/host.wasm
+        sources: [src, ../../../sdk/src, ../../../sdk/bindings]
+        targets: [golem-temp/host.wasm]
+    componentWasm: golem-temp/host.wasm
+agents:
+  Checkout: {}
+  Airline: {}
+  Hotel: {}
+  TripPlanner: {}
+  MailServer: {}
+  Mailer: {}
+  Expense: {}
+  Manager: {}
+  Parcel: {}
+  Notebook:
+    env:
+      NOTEBOOK_OWNER: ada
+    files:
+      - sourcePath: ./files/rules.txt
+        targetPath: /config/rules.txt
+        permissions: read-only
+  Catalog: {}
+  Storefront: {}
+  Thermostat: {}
+  Summarizer: {}
+  Editor: {}
+  # A fetcher may find out who it is, and do nothing else.
+  Fetcher:
+    initialCard:
+      lowerBound:
+        positive: ["env(?agent) @ ?agent : read : GOLEM_AGENT_ID"]
+        negative: []
+      upperBound: {positive: [], negative: []}
+  # `@ *` lets a gatekeeper pass its network access on to others.
+  Gatekeeper:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "network() @ * : connect : *"
+          - "card(?account) @ ?agent : * : *"
+          - "agent(?env/docs:host/*) @ ?agent : * : *"
+        negative: []
+      upperBound: {positive: [], negative: []}
+  Ledger: {}
+  Converter: {}
+  # The card lets an auditor read the logs of ledgers, and revert and fork them.
+  Auditor:
+    initialCard:
+      lowerBound:
+        positive:
+          - "env(?agent) @ ?agent : read : GOLEM_AGENT_ID"
+          - "oplog(?env/docs:host/Ledger(*)) @ ?agent : read : *"
+          - "agent(?env/docs:host/*) @ ?agent : * : *"
+        negative: []
+      upperBound: {positive: [], negative: []}
+# snippet: http
+httpApi:
+  deployments:
+    local:
+      - subdomain: docs-host
+        agents:
+          Parcel: {}
+# end: http
+# snippet: retry-defaults
+retryPolicyDefaults:
+  local:
+    slow-mail:
+      priority: 10
+      predicate:
+        propEq: { property: "uri-host", value: "mail.example.com" }
+      policy:
+        countBox:
+          maxRetries: 5
+          inner:
+            clamp:
+              minDelay: "200ms"
+              maxDelay: "5s"
+              inner:
+                exponential:
+                  baseDelay: "200ms"
+                  factor: 2.0
+# end: retry-defaults
+# snippet: resources
+resourceDefaults:
+  local:
+    model-tokens:
+      limit: {type: Rate, value: 30, period: minute, max: 30}
+      enforcementAction: reject
+      unit: token
+      units: tokens
+# end: resources

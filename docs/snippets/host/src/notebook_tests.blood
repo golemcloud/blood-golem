@@ -1,0 +1,13 @@
+/// Tests that run without Golem: `blood test docs/snippets/host`.
+namespace docs_host;
+
+// snippet: test
+test "a notebook keeps its pages in files" {
+    provide { std.sys.MemFs } {
+        assert add_page("monday", "rain")? == ["monday.txt"]
+        assert add_page("tuesday", "sun")? == ["monday.txt", "tuesday.txt"]
+        assert read_page("monday")? == .Some("rain")
+        assert read_page("sunday")? == .None
+    }
+}
+// end: test

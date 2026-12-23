@@ -1,0 +1,118 @@
+/// Quotas: `golem.yaml` gives all agents together a budget of model tokens,
+/// and each call reserves what it may need.
+namespace docs_host;
+
+/// The budget is used up for now.
+@derive(golem.Schema, Eq, Show)
+pub struct OverBudget { pub retry_in_seconds: Option<u64> }
+
+fn over_budget(e: golem.QuotaExceeded) -> OverBudget {
+    OverBudget {
+        retry_in_seconds: match e.wait {
+            .Some(time) => .Some(golem.nanoseconds(time) / 1000000000),
+            .None => .None,
+        }
+    }
+}
+
+/// Summarizes texts with a language model that is paid by the token.
+@derive(golem.Agent)
+pub service Summarizer {
+    fn new(name: str) -> str
+
+    /// The first words of the text. Reserves `most` tokens, and reports what it used.
+    fn summarize(mut cx: golem.Cx<str>, text: str, most: u64) -> str fails { golem.Cancelled, OverBudget }
+
+    /// The same, for a budget that the caller hands over.
+    fn summarize_with(mut cx: golem.Cx<str>, text: str, move tokens: golem.Quota) -> str fails { golem.Cancelled, OverBudget }
+}
+
+/// Hands part of its own budget to a summarizer.
+@derive(golem.Agent)
+pub service Editor {
+    fn new(name: str) -> str
+
+    fn summarize_for_me(mut cx: golem.Cx<str>, summarizer: str, text: str) -> str fails { golem.Cancelled, OverBudget }
+}
+
+/// Stands in for the language model: the summary is the first few words, and
+/// every word costs one token.
+fn call_model(mut io: golem.Io, text: str) -> (str, u64) needs { golem.Api } fails { golem.Cancelled } {
+    golem.sleep(mut io, std.time.millis(5))?
+    let words = std.text.split_whitespace(text)
+    let first = words.slice(0, if words.len() > 5 { 5 } else { words.len() })
+    (std.text.join(first, " "), words.len())
+}
+
+// snippet: using
+/// Reserves `most` tokens for the call, and reports the tokens it really used.
+/// Without a report, all of `most` counts as used.
+fn summarize_within(mut io: golem.Io, tokens: golem.Quota, text: str, most: u64) -> str
+    needs { golem.Api }
+    fails { golem.Cancelled, OverBudget }
+{
+    tokens.using(mut io, most, { mut io, mut used =>
+        let (summary, cost) = call_model(mut io, text)?
+        used = cost
+        summary
+    }) catch {
+        golem.QuotaExceeded { wait } => fail over_budget(golem.QuotaExceeded { wait }),
+        _ => ?,
+    }
+}
+// end: using
+
+// snippet: reserve
+/// The same by hand: `reserve`, then `commit` what was used.
+fn summarize_by_hand(mut io: golem.Io, tokens: golem.Quota, text: str, most: u64) -> str
+    needs { golem.Api }
+    fails { golem.Cancelled, OverBudget }
+{
+    let reservation = tokens.reserve(most) catch { e => fail over_budget(e) }
+    let (summary, cost) = {
+        errdefer golem.Reservation.close(move reservation)
+        call_model(mut io, text)?
+    }
+    golem.Reservation.commit(move reservation, cost)
+    summary
+}
+// end: reserve
+
+pub layer Summarizer.Live: Summarizer needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    // snippet: new
+    fn summarize(mut cx: golem.Cx<str>, text: str, most: u64) -> str fails { golem.Cancelled, OverBudget } {
+        // The name is the one in `resourceDefaults`. A typical call needs about 10 tokens.
+        let tokens = golem.Quota.new("model-tokens", 10)
+        defer golem.Quota.close(move tokens)
+        summarize_within(mut cx.io, tokens, text, most)?
+    }
+    // end: new
+
+    fn summarize_with(mut cx: golem.Cx<str>, text: str, move tokens: golem.Quota) -> str fails { golem.Cancelled, OverBudget } {
+        defer golem.Quota.close(move tokens)
+        summarize_by_hand(mut cx.io, tokens, text, 10)?
+    }
+}
+
+pub layer Editor.Live: Editor needs { golem.Api } {
+    fn new(name: str) -> str { name.clone() }
+
+    // snippet: split
+    fn summarize_for_me(mut cx: golem.Cx<str>, summarizer: str, text: str) -> str fails { golem.Cancelled, OverBudget } {
+        let mine = golem.Quota.new("model-tokens", 20)
+        defer golem.Quota.close(move mine)
+
+        let other = Summarizer.Client.new(summarizer) catch { _ => fail OverBudget { retry_in_seconds: .None } }
+        defer Summarizer.Client.close(move other)
+
+        // Half of the expected use goes along with the call. The summarizer owns that part now.
+        other.summarize_with(mut cx.io, text, mine.split(10)) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            OverBudget { retry_in_seconds } => fail OverBudget { retry_in_seconds },
+            _ => fail OverBudget { retry_in_seconds: .None },
+        }
+    }
+    // end: split
+}

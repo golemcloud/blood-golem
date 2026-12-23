@@ -1,0 +1,95 @@
+/// Files, environment variables, the clock and randomness, all through
+/// Blood's own services. `golem.Machine` in `main.blood` connects them to Golem.
+namespace docs_host;
+
+// snippet: library
+/// Where a notebook keeps its pages.
+const PAGES: str = "/notes"
+
+/// Adds a page and returns the names of all pages, sorted. Nothing here
+/// mentions Golem: the same code runs in a unit test on `std.sys.MemFs`.
+pub fn add_page(title: str, text: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(PAGES)?
+    std.sys.Fs.write("${PAGES}/${title}.txt", std.bytes.of_str(text))?
+
+    let names = [e.name.clone() for e in std.sys.Fs.list(PAGES)?]
+    names.sort()
+    names
+}
+
+/// The text of a page, if there is one.
+pub fn read_page(title: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "${PAGES}/${title}.txt"
+    if !std.sys.Fs.exists(path)? { return .None }
+    .Some(std.sys.Fs.read_text(path)?)
+}
+// end: library
+
+/// A file or directory could not be used.
+@derive(golem.Schema, Eq, Show)
+pub struct FileProblem { pub why: str }
+
+fn file_problem(e: std.sys.IoError) -> FileProblem { FileProblem { why: std.text.show(e) } }
+
+// snippet: service
+/// Keeps notes in files of its own. Each agent has its own files, and they
+/// survive restarts like the rest of its state.
+@derive(golem.Agent)
+pub service Notebook {
+    fn new(name: str) -> str
+
+    /// Writes a page and returns the names of all pages.
+    fn write(state: str, title: str, text: str) -> Vec<str> fails { FileProblem }
+
+    /// Reads a page.
+    fn read(state: str, title: str) -> Option<str> fails { FileProblem }
+
+    /// The file that `golem.yaml` puts into every notebook.
+    fn rules(state: str) -> str fails { FileProblem }
+
+    /// Tries to change that file, which is read-only.
+    fn change_rules(state: str, text: str) -> str
+
+    /// The owner from the environment, the time, and a random number.
+    fn stamp(state: str) -> Stamp
+}
+// end: service
+
+/// What `stamp` found out.
+@derive(golem.Schema, Eq, Show)
+pub struct Stamp { pub owner: Option<str>, pub at: std.time.Timestamp, pub lucky: u8 }
+
+// snippet: live
+pub layer Notebook.Live: Notebook needs { golem.Api, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    fn new(name: str) -> str { name.clone() }
+
+    fn write(state: str, title: str, text: str) -> Vec<str> fails { FileProblem } {
+        add_page(title, text) catch { e => fail file_problem(e) }
+    }
+
+    fn read(state: str, title: str) -> Option<str> fails { FileProblem } {
+        read_page(title) catch {
+            std.sys.IoError { kind, path } => fail file_problem(std.sys.io(kind, path)),
+            std.Malformed { .. } => fail FileProblem { why: "the page is not text" },
+        }
+    }
+
+    fn rules(state: str) -> str fails { FileProblem } {
+        std.sys.Fs.read_text("/config/rules.txt") catch {
+            std.sys.IoError { kind, path } => fail file_problem(std.sys.io(kind, path)),
+            std.Malformed { .. } => fail FileProblem { why: "the rules are not text" },
+        }
+    }
+
+    fn change_rules(state: str, text: str) -> str {
+        try { std.sys.Fs.write("/config/rules.txt", std.bytes.of_str(text))?; "changed" } catch {
+            e => std.text.show(e)
+        }
+    }
+
+    fn stamp(state: str) -> Stamp {
+        let lucky = try { std.sys.Random.bytes(1)?[0] } catch { _ => 0 }
+        Stamp { owner: std.sys.Env.var("NOTEBOOK_OWNER"), at: std.sys.Clock.wall(), lucky }
+    }
+}
+// end: live

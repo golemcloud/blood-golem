@@ -1,0 +1,180 @@
+/// Storage that agents share: a bucket of products, a container of manuals,
+/// and the cache.
+namespace docs_host;
+
+// snippet: product
+/// A product, kept as JSON under its SKU.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct Product { pub sku: str, pub name: str, pub cents: u64 }
+// end: product
+
+/// A storage operation failed.
+@derive(golem.Schema, Eq, Show)
+pub struct StoreProblem { pub why: str }
+
+fn store_problem(e: golem.StorageError) -> StoreProblem { StoreProblem { why: e.reason.clone() } }
+
+/// Writes the catalog of a shop.
+@derive(golem.Agent)
+pub service Catalog {
+    fn new(shop: str) -> str
+
+    // --- Products in a bucket ---
+
+    fn add(state: str, product: Product) fails { StoreProblem }
+
+    /// Takes sold products off the catalog and returns the SKUs that are left.
+    fn sold_out(state: str, skus: Vec<str>) -> Vec<str> fails { StoreProblem }
+
+    // --- Manuals in a container ---
+
+    /// Stores a manual and returns its size in bytes.
+    fn upload_manual(mut cx: golem.Cx<str>, sku: str, text: str) -> u64 fails { golem.Cancelled, StoreProblem }
+
+    /// The names of all manuals.
+    fn manuals(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled, StoreProblem }
+
+    // --- The cache ---
+
+    /// The shipping cost to a country, and whether it had to be computed now.
+    fn shipping(mut cx: golem.Cx<str>, country: str) -> Shipping fails { golem.Cancelled, StoreProblem }
+}
+
+/// Reads the catalog that a `Catalog` agent of the same shop writes.
+@derive(golem.Agent)
+pub service Storefront {
+    fn new(shop: str) -> str
+
+    fn product(state: str, sku: str) -> Option<Product> fails { StoreProblem }
+
+    /// Bytes `start` to `end` of a manual.
+    fn manual_part(state: str, sku: str, start: u64, end: u64) -> str fails { StoreProblem }
+}
+
+/// What `shipping` answers.
+@derive(golem.Schema, Eq, Show)
+pub struct Shipping { pub cents: u64, pub computed: bool }
+
+// snippet: bucket
+/// The bucket of a shop. Every agent that opens a bucket with this name, of
+/// any type, sees the same keys.
+fn products(shop: str) -> golem.Bucket needs { golem.Api } fails { StoreProblem } {
+    golem.Bucket.open("products-${shop}") catch { e => fail store_problem(e) }
+}
+
+fn add_product(shop: str, product: Product) needs { golem.Api } fails { StoreProblem } {
+    let bucket = products(shop)?
+    defer golem.Bucket.close(move bucket)
+    bucket.set_json(product.sku, product) catch { e => fail store_problem(e) }
+}
+
+fn find_product(shop: str, sku: str) -> Option<Product> needs { golem.Api } fails { StoreProblem } {
+    let bucket = products(shop)?
+    defer golem.Bucket.close(move bucket)
+    bucket.get_json<Product>(sku) catch {
+        golem.StorageError { reason } => fail StoreProblem { why: reason.clone() },
+        golem.BadValue { reason } => fail StoreProblem { why: "not a product: ${reason}" },
+    }
+}
+// end: bucket
+
+// snippet: container
+/// Manuals can be large, so they go into a container. `open` creates it when
+/// it is missing.
+fn upload(mut io: golem.Io, shop: str, sku: str, text: str) -> u64
+    needs { golem.Api }
+    fails { golem.Cancelled, StoreProblem }
+{
+    let manuals = golem.Container.open("manuals-${shop}") catch { e => fail store_problem(e) }
+    defer golem.Container.close(move manuals)
+
+    manuals.put(mut io, "${sku}.txt", std.bytes.of_str(text)) catch {
+        golem.StorageError { reason } => fail StoreProblem { why: reason.clone() },
+        _ => ?,
+    }
+    (manuals.info("${sku}.txt") catch { e => fail store_problem(e) }).size
+}
+
+fn read_part(shop: str, sku: str, start: u64, end: u64) -> str needs { golem.Api } fails { StoreProblem } {
+    let manuals = golem.Container.open("manuals-${shop}") catch { e => fail store_problem(e) }
+    defer golem.Container.close(move manuals)
+
+    // `end` is not included. A range past the end of the object fails.
+    let bytes = manuals.get_range("${sku}.txt", start, end) catch { e => fail store_problem(e) }
+    std.text.from_utf8_lossy(bytes)
+}
+// end: container
+
+fn manual_names(mut io: golem.Io, shop: str) -> Vec<str> needs { golem.Api } fails { golem.Cancelled, StoreProblem } {
+    let manuals = golem.Container.open("manuals-${shop}") catch { e => fail store_problem(e) }
+    defer golem.Container.close(move manuals)
+    manuals.names(mut io) catch {
+        golem.StorageError { reason } => fail StoreProblem { why: reason.clone() },
+        _ => ?,
+    }
+}
+
+// snippet: cache
+/// The cost of shipping to a country. Computing it is slow, so the result
+/// stays in the cache for an hour, for every agent. The cache may forget it
+/// earlier.
+fn shipping_cost(mut io: golem.Io, country: str) -> Shipping
+    needs { golem.Api }
+    fails { golem.Cancelled, StoreProblem }
+{
+    let computed = false
+    let hour = std.time.seconds(3600)
+
+    let bytes = golem.cached(mut io, "shipping-${country}", .Some(hour), { mut io =>
+        computed = true
+        // Stands in for a call to the carrier.
+        golem.sleep(mut io, std.time.millis(50))?
+        std.bytes.of_str(if country == "PT" { "450" } else { "1200" })
+    }) catch {
+        golem.StorageError { reason } => fail StoreProblem { why: reason.clone() },
+        _ => ?,
+    }
+
+    let cents = std.text.parse_u64(std.text.from_utf8_lossy(bytes)) catch { _ => fail StoreProblem { why: "not a number" } }
+    Shipping { cents, computed }
+}
+// end: cache
+
+pub layer Catalog.Live: Catalog needs { golem.Api } {
+    fn new(shop: str) -> str { shop.clone() }
+
+    fn add(state: str, product: Product) fails { StoreProblem } { add_product(state, product)? }
+
+    // snippet: many
+    fn sold_out(state: str, skus: Vec<str>) -> Vec<str> fails { StoreProblem } {
+        let bucket = products(state)?
+        defer golem.Bucket.close(move bucket)
+        bucket.delete_many(skus) catch { e => fail store_problem(e) }
+        bucket.keys() catch { e => fail store_problem(e) }
+    }
+    // end: many
+
+    fn upload_manual(mut cx: golem.Cx<str>, sku: str, text: str) -> u64 fails { golem.Cancelled, StoreProblem } {
+        let shop = cx.with_state { mut s => s.clone() }
+        upload(mut cx.io, shop, sku, text)?
+    }
+
+    fn manuals(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled, StoreProblem } {
+        let shop = cx.with_state { mut s => s.clone() }
+        manual_names(mut cx.io, shop)?
+    }
+
+    fn shipping(mut cx: golem.Cx<str>, country: str) -> Shipping fails { golem.Cancelled, StoreProblem } {
+        shipping_cost(mut cx.io, country)?
+    }
+}
+
+pub layer Storefront.Live: Storefront needs { golem.Api } {
+    fn new(shop: str) -> str { shop.clone() }
+
+    fn product(state: str, sku: str) -> Option<Product> fails { StoreProblem } { find_product(state, sku)? }
+
+    fn manual_part(state: str, sku: str, start: u64, end: u64) -> str fails { StoreProblem } {
+        read_part(state, sku, start, end)?
+    }
+}
