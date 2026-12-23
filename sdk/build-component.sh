@@ -13,6 +13,8 @@ out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 . "$sdk/tools.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# Without this dash leaves on Ctrl-C without running the trap for EXIT.
+trap 'exit 1' HUP INT TERM
 
 # Every package links the code for both kinds of components. A component may only
 # import what belongs to its own kind, so `without` stands in for the rest.
@@ -34,7 +36,27 @@ features="--enable-simd --enable-bulk-memory --enable-bulk-memory-opt --enable-s
   --enable-nontrapping-float-to-int --enable-mutable-globals --enable-multivalue --enable-reference-types"
 
 cd "$package"
-name=$(sed -n 's/^ *name: *"\(.*\)".*/\1/p' package.blood | head -1)
+# The `name:` of `Package { .. }` itself, at depth 1, and not the one of a dependency.
+name=$(awk '
+  { text = text $0 "\n" }
+  END {
+    for (i = 1; i <= length(text); i++) {
+      c = substr(text, i, 1)
+      if (c == "/" && substr(text, i + 1, 1) == "/") i += index(substr(text, i), "\n") - 1
+      else if (c == "\"") i += index(substr(text, i + 1), "\"")
+      else if (c == "{" || c == "[" || c == "(") depth++
+      else if (c == "}" || c == "]" || c == ")") depth--
+      else if (depth == 1 && substr(text, i, 5) == "name:" && substr(text, i - 1, 1) !~ /[A-Za-z0-9_]/) {
+        if (match(substr(text, i + 5), /^[ \t\n]*"[^"]*"/)) {
+          found = substr(text, i + 5 + RSTART - 1, RLENGTH)
+          sub(/^[ \t\n]*"/, "", found)
+          print substr(found, 1, length(found) - 1)
+        }
+        exit
+      }
+    }
+  }' package.blood)
+[ -n "$name" ] || { echo "$0: package.blood in $package has no name" >&2; exit 1; }
 # BLOOD_FLAGS=--symbols keeps function names for backtraces.
 blood build "$name" --target wasm32-unknown-unknown --emit cdylib ${BLOOD_FLAGS:-} -o "$work/core.wasm"
 

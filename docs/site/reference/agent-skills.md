@@ -18,9 +18,9 @@ The skills cover the same ground as the official Golem skills for Rust, Go and M
 | `./golem-blood skills` | Copies the skills of the SDK version in `package.lock` again. |
 | `./golem-blood update TAG` | Moves the application to another release of the SDK, and then copies its skills. |
 
-Each copy replaces the folder of a skill of the same name, and leaves other folders in `.agents/skills` alone. So a skill of your own survives, but a change to a skill of the SDK is lost at the next `skills` or `update`: give your version another name.
+Each copy writes the files of a skill over those of the same name, and leaves other files and folders in `.agents/skills` alone. So a skill or a file of your own survives, but a change to a file of the SDK is lost at the next `skills` or `update`: give your version another name. A file that a later release of a skill no longer has stays.
 
-Claude Code looks for skills in `.claude/skills`. When the application has no `.claude` folder, `golem-blood` creates one with a link `.claude/skills` to `../.agents/skills`, so both kinds of agents find the same files.
+Claude Code looks for skills in `.claude/skills`. When there is nothing at `.claude/skills`, `golem-blood` creates a link there to `../.agents/skills`, so both kinds of agents find the same files. When something else is there, it says so.
 
 The `AGENTS.md` of a new application tells an agent to read the skill that fits before it uses a feature of Golem, and to run `blood guide` before it writes Blood.
 
