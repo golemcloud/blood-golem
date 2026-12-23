@@ -1,0 +1,44 @@
+/// Endpoints for people who signed in, and for pages of other sites.
+namespace docs_web;
+
+// snippet: notebook
+/// Notes that only signed-in people may write. Pages of `https://app.example.com`
+/// may call every endpoint from a browser.
+@derive(golem.Agent)
+@golem.Agent(mount: "/notebooks/{owner}", auth: true, cors: "https://app.example.com")
+pub service Notebook {
+    fn new(owner: str) -> Vec<str>
+
+    /// Needs a session, as the mount says. Golem fills `who` in; callers do not pass it.
+    @golem.post(path: "/notes")
+    fn write(mut notes: Vec<str>, who: golem.agent.common.Principal, text: str) -> u32
+
+    @golem.get(path: "/notes")
+    fn read(notes: Vec<str>) -> Vec<str>
+
+    /// Open to everybody, and to pages of one more site.
+    @golem.get(path: "/health", auth: false, cors: "https://status.example.com")
+    fn health(notes: Vec<str>) -> str
+}
+// end: notebook
+
+// snippet: principal
+pub layer Notebook.Live: Notebook {
+    fn new(owner: str) -> Vec<str> { [] }
+
+    fn write(mut notes: Vec<str>, who: golem.agent.common.Principal, text: str) -> u32 {
+        let author = match who {
+            .Oidc(user) => user.name ?? user.sub,
+            .Agent(_) => "an agent",
+            .GolemUser(_) => "a developer",
+            .Anonymous => "nobody",
+        }
+        notes.push("${author}: ${text}")
+        notes.len().to_u32()
+    }
+
+    fn read(notes: Vec<str>) -> Vec<str> { notes.clone() }
+
+    fn health(notes: Vec<str>) -> str { "ok" }
+}
+// end: principal

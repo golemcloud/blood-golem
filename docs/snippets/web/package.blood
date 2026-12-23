@@ -1,6 +1,17 @@
 Package {
     name: "docs_web"
-    deps: [Dep { name: "golem", source: .Path { path: "../../../sdk" }, allow_ffi: true }]
+    deps: [
+        Dep { name: "golem", source: .Path { path: "../../../sdk" }, allow_ffi: true }
+        // What `./golem-blood add http` adds, here from this repository.
+        Dep {
+            name: "golem.http", source: .Path { path: "../../../sdk-http" }, allow_ffi: true
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep {
+            name: "http", source: .Blood
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+    ]
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi { symbols: ["blood_dispatch"] }
 }

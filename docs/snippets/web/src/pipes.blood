@@ -1,0 +1,103 @@
+/// Durable Streams: streams of methods at URLs, and streams at URLs read and written by agents.
+namespace docs_web;
+
+// snippet: translator
+/// Its streams have URLs: clients write words to `inbox` and read them back from `outbox`.
+@derive(golem.Agent)
+@golem.Agent(mount: "/translators/{name}")
+pub service Translator {
+    fn new(name: str) -> u64
+
+    /// PUT .../shout/invocations/<call> starts a call. Then
+    /// .../shout/invocations/<call>/streams/inbox takes words, and .../outbox returns them.
+    @golem.put_(path: "/shout")
+    @golem.streams(names: "inbox=words, outbox=result", max_readers: 4)
+    fn shout(mut cx: golem.Cx<u64>, move words: golem.Stream<str>, mut answer: golem.Answer<golem.Stream<str>>)
+        fails { golem.Cancelled }
+
+    /// Everything that the call needs is in the URL, so a client only reads.
+    @golem.put_(path: "/ticks/{count}")
+    fn ticks(mut cx: golem.Cx<u64>, count: u32, mut answer: golem.Answer<golem.Stream<u32>>) fails { golem.Cancelled }
+}
+// end: translator
+
+pub layer Translator.Live: Translator needs { golem.Api } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn shout(mut cx: golem.Cx<u64>, move words: golem.Stream<str>, mut answer: golem.Answer<golem.Stream<str>>)
+        fails { golem.Cancelled }
+    {
+        let input = golem.Stream.open(move words, mut cx.io)?
+        defer golem.Reader.close(move input)
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+
+        while next_word(mut cx.io, mut input)? is .Some(word) {
+            cx.with_state { mut n => n = n + 1 }
+            if !out.write(mut cx.io, std.text.upper(word))? { break }
+        }
+        golem.StreamWriter.finish(move out)
+    }
+
+    fn ticks(mut cx: golem.Cx<u64>, count: u32, mut answer: golem.Answer<golem.Stream<u32>>) fails { golem.Cancelled } {
+        let out = answer.open(mut cx.io)?
+        errdefer golem.StreamWriter.abort(move out)
+        for i in 1u32..=count {
+            golem.sleep(mut cx.io, std.time.Duration { ns: 200_000_000 })?
+            if !out.write(mut cx.io, i)? { break }
+        }
+        golem.StreamWriter.finish(move out)
+    }
+}
+
+// snippet: archive
+/// Reads and writes durable streams at any URL that speaks the protocol.
+@derive(golem.Agent)
+pub service Archive {
+    fn new(name: str) -> Vec<str>
+
+    /// Appends the lines to the stream at `url`, and ends it.
+    fn publish(mut cx: golem.Cx<Vec<str>>, url: str, lines: Vec<str>) -> u64 fails { golem.Cancelled, FetchFailed }
+
+    /// Reads the stream at `url` to its end, and keeps what it read.
+    fn collect(mut cx: golem.Cx<Vec<str>>, url: str) -> Vec<str> fails { golem.Cancelled, FetchFailed }
+}
+
+fn stream_failed(e: golem.DurableError) -> FetchFailed { FetchFailed { why: "${std.text.show(e.problem)}: ${e.message}" } }
+
+pub layer Archive.Live: Archive needs { golem.Api } {
+    fn new(name: str) -> Vec<str> { [] }
+
+    fn publish(mut cx: golem.Cx<Vec<str>>, url: str, lines: Vec<str>) -> u64 fails { golem.Cancelled, FetchFailed } {
+        let out = golem.DurableWriter.json(url, golem.DurableWriteOptions {})
+        defer golem.DurableWriter.close(move out)
+        try {
+            // Golem records each append, so a restart sends nothing twice.
+            let _ = out.append_all(mut cx.io, lines)?
+            let _ = out.finish(mut cx.io)?
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail FetchFailed { why: reason.clone() },
+            e => fail stream_failed(e),
+        }
+        lines.len()
+    }
+
+    fn collect(mut cx: golem.Cx<Vec<str>>, url: str) -> Vec<str> fails { golem.Cancelled, FetchFailed } {
+        let input = golem.DurableReader.json(url, golem.DurableReadOptions {})
+        defer golem.DurableReader.close(move input)
+
+        let out: Vec<str> = []
+        try {
+            // `.None` only at the end of the stream: until then this waits for more.
+            while input.next_as<str>(mut cx.io)? is .Some(line) { out.push(line) }
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            golem.BadValue { reason } => fail FetchFailed { why: reason.clone() },
+            e => fail stream_failed(e),
+        }
+        cx.with_state { mut kept => for line in out { kept.push(line.clone()) } }
+        out
+    }
+}
+// end: archive

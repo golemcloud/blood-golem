@@ -1,0 +1,96 @@
+/// An HTTP router: it gets whole requests, and answers with whole responses.
+namespace docs_web;
+
+// snippet: bakery
+/// The web site of a bakery under `/bakery`. Files come first: `/bakery/` is the page,
+/// `/bakery/assets/..` are its files, and `handle` gets every other request.
+@derive(golem.Router)
+@golem.Router(
+    mount: "/bakery",
+    files: "/=/web/index.html, /assets/*=/web/assets",
+    file_headers: "X-Frame-Options: DENY",
+)
+pub service Bakery {
+    /// A router has no parameters. Its state is fresh for every request.
+    fn new() -> ()
+
+    fn handle(mut cx: golem.Cx<()>, move request: golem.WebRequest) -> golem.WebResponse fails { golem.Cancelled }
+
+    /// An OpenAPI document for `GET /bakery/openapi.json`.
+    fn openapi(state: ()) -> str
+}
+// end: bakery
+
+// snippet: handle
+pub layer Bakery.Live: Bakery needs { golem.Api } {
+    fn new() -> () { () }
+
+    fn handle(mut cx: golem.Cx<()>, move request: golem.WebRequest) -> golem.WebResponse fails { golem.Cancelled } {
+        let (head, body) = golem.WebRequest.split(move request)
+
+        // An order is the only request with a body.
+        if head.method == "POST" && head.path == "/bakery/orders" {
+            let (status, text) = try {
+                let bytes = golem.read_body(move body, mut cx.io, 1000)?
+                (201u16, "ordered: ${std.text.from_utf8_lossy(bytes)}")
+            } catch {
+                golem.Cancelled {} => fail golem.Cancelled {},
+                golem.BodyTooLarge { limit } => (413u16, "an order has at most ${limit} bytes"),
+                golem.BadValue { reason } => (400u16, reason),
+            }
+            return golem.WebResponse.text(mut cx.io, status, text)?
+        }
+        golem.Stream.close(move body)
+
+        match head.path {
+            "/bakery/hours" => golem.WebResponse.json(mut cx.io, 200, ["Mo-Fr 7-18", "Sa 8-12"].to_vec())?,
+            "/bakery/hello" => golem.WebResponse.text(mut cx.io, 200, "Hello, ${head.header("X-Name") ?? "stranger"}")?,
+            _ => golem.WebResponse.text(mut cx.io, 404, "no ${head.path} here")?,
+        }
+    }
+
+    fn openapi(state: ()) -> str {
+        "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"Bakery\",\"version\":\"1\"},\"paths\":{\"/hours\":{\"get\":{\"responses\":{\"200\":{\"description\":\"Opening hours\"}}}}}}"
+    }
+}
+// end: handle
+
+// snippet: stream
+/// Sends the body back in capitals while it still arrives. A router that answers
+/// through a `golem.Answer` can write the body after the status and headers.
+@derive(golem.Router)
+@golem.Router(mount: "/echo")
+pub service Shouter {
+    fn new() -> ()
+
+    fn handle(
+        mut cx: golem.Cx<()>,
+        move request: golem.WebRequest,
+        mut answer: golem.Answer<golem.WebResponse>,
+    ) fails { golem.Cancelled }
+}
+
+pub layer Shouter.Live: Shouter needs { golem.Api } {
+    fn new() -> () { () }
+
+    fn handle(
+        mut cx: golem.Cx<()>,
+        move request: golem.WebRequest,
+        mut answer: golem.Answer<golem.WebResponse>,
+    ) fails { golem.Cancelled } {
+        let (head, body) = golem.WebRequest.split(move request)
+        let input = golem.Stream.open(move body, mut cx.io)?
+        defer golem.Reader.close(move input)
+
+        let out = answer.respond(mut cx.io, 200, [golem.WebHeader.new("Content-Type", "text/plain")].to_vec())?
+        errdefer golem.StreamWriter.abort(move out)
+        loop {
+            let part = input.next(mut cx.io) catch { golem.Cancelled {} => fail golem.Cancelled {}, _ => break }
+            let .Some(bytes) = part else { break }
+            let loud = [if b >= 'a' && b <= 'z' { b - 32 } else { b } for b in bytes]
+            if !out.write(mut cx.io, move loud)? { break }
+        }
+        golem.StreamWriter.finish(move out)
+    }
+}
+// end: stream

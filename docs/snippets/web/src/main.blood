@@ -1,2 +1,88 @@
-/// The code that the documentation quotes about: web.
-namespace docs_web;
+/// The code that the documentation about the web quotes, as one component.
+namespace docs_web.main;
+
+/// Every agent and router of the component.
+layer App: golem.Component needs {
+    golem.Api,
+    docs_web.Board,
+    docs_web.Preview,
+    docs_web.Library,
+    docs_web.Press,
+    docs_web.Notebook,
+    docs_web.Checkout,
+    docs_web.PriceCheck,
+    docs_web.Headlines,
+    docs_web.Chat,
+    docs_web.Words,
+    docs_web.Editor,
+    docs_web.Translator,
+    docs_web.Archive,
+    docs_web.Assistant,
+    docs_web.Bakery,
+    docs_web.Shouter,
+} {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        docs_web.Board.serve(mut call)?
+        docs_web.Preview.serve(mut call)?
+        docs_web.Library.serve(mut call)?
+        docs_web.Press.serve(mut call)?
+        docs_web.Notebook.serve(mut call)?
+        docs_web.Checkout.serve(mut call)?
+        docs_web.PriceCheck.serve(mut call)?
+        docs_web.Headlines.serve(mut call)?
+        docs_web.Chat.serve(mut call)?
+        docs_web.Words.serve(mut call)?
+        docs_web.Editor.serve(mut call)?
+        docs_web.Translator.serve(mut call)?
+        docs_web.Archive.serve(mut call)?
+        docs_web.Assistant.serve(mut call)?
+        docs_web.Bakery.serve(mut call)?
+        docs_web.Shouter.serve(mut call)?
+    }
+}
+
+bundle Agents = {
+    docs_web.Board.Live,
+    docs_web.Preview.Live,
+    docs_web.Library.Live,
+    docs_web.Press.Live,
+    docs_web.Notebook.Live,
+    docs_web.Checkout.Live,
+    docs_web.PriceCheck.Live,
+    docs_web.Headlines.Live,
+    docs_web.Chat.Live,
+    docs_web.Words.Live,
+    docs_web.Editor.Live,
+    docs_web.Translator.Live,
+    docs_web.Archive.Live,
+    docs_web.Assistant.Live,
+    docs_web.Bakery.Live,
+    docs_web.Shouter.Live,
+}
+
+// snippet: dispatch
+/// Golem enters the component here. `golem.http.Live` gives Blood's `http.Client` to
+/// the agents that need it, here to `Headlines`.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide {
+            golem.Machine,
+            // The test server speaks plain HTTP. Without this, only https:// works.
+            golem.http.Live(golem.http.Config { allow_http: true }),
+            Agents,
+            App,
+        } {
+            golem.entry.dispatch(export, state, args)
+        }
+    }
+}
+// end: dispatch
+
+test "Golem takes this component" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, golem.http.Live(golem.http.Config {}), Agents, App } {
+            assert golem.problems() == []
+        }
+    }
+}
