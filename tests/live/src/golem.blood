@@ -64,7 +64,7 @@ fn is_healthy(port: u64) -> bool needs { Machine } {
 
 /// Ends the server like a crash does. The process has to be ours.
 pub fn Suite.kill(s: Suite) needs { Machine } fails { Wrong } {
-    let words = read_file("/proc/${s.pid}/cmdline") ?? ""
+    let words = peek("/proc/${s.pid}/cmdline")
     if !words.contains(absolute("${WORK}/data")?) { return }
 
     std.sys.Process.kill(s.pid, 9) catch { _ => () }

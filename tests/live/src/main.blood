@@ -120,12 +120,14 @@ fn run_all(options: Options) -> u8 needs { Machine } fails { Wrong } {
     }
 }
 
-/// Ends the server and the helper of an earlier run, and removes their data.
+/// Ends the server, the helper and the programs of an earlier run, and removes their data.
 fn clean_up() needs { Machine } fails { Wrong } {
+    // Programs of an interrupted run can still be at work.
+    for e in std.sys.Fs.list("${WORK}/out") ?? [] { Running { place: "${WORK}/out/${e.name}", line: "" }.stop() }
     if exists(STATE) {
         let s = suite()?
         s.kill()?
-        if s.helper_pid > 0 && (read_file("/proc/${s.helper_pid}/cmdline") ?? "").contains(absolute(HELPER)?) {
+        if s.helper_pid > 0 && peek("/proc/${s.helper_pid}/cmdline").contains(absolute(HELPER)?) {
             std.sys.Process.kill(s.helper_pid, 9) catch { _ => () }
         }
         for c in s.containers { let _ = run(".", 60, ["docker", "rm", "-f", "-v", c.clone()], s.env())? }

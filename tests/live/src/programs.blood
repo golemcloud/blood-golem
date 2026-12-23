@@ -39,6 +39,11 @@ pub fn read_file(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { W
     std.text.from_utf8_lossy(bytes)
 }
 
+/// What is in a file, or nothing if there is no such file.
+fn peek(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    if exists(path) { read_file(path) ?? "" } else { "" }
+}
+
 pub fn write_file(path: str, content: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
     let place = std.path.parent(path) ?? "."
     std.sys.Fs.make_dir_all(place) catch { e => fail wrong(std.text.show(e)) }
@@ -90,7 +95,9 @@ pub fn start(cwd: str, limit: u64, args: [str], env: Vec<str>) -> Running needs 
 
 pub fn Running.has_ended(r: Running) -> bool needs { std.sys.Fs } { exists("${r.place}/code") }
 
-pub fn Running.has_printed(r: Running) -> bool needs { std.sys.Fs, std.sys.Stdio } { !(read_file("${r.place}/out") ?? "").is_empty() }
+pub fn Running.has_printed(r: Running) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    !peek("${r.place}/out").is_empty()
+}
 
 /// Waits for the end.
 pub fn Running.finish(r: Running) -> Ended needs { Machine } fails { Wrong } {
@@ -110,8 +117,9 @@ pub fn Running.finish(r: Running) -> Ended needs { Machine } fails { Wrong } {
 /// Ends a program that nobody waits for any more.
 pub fn Running.stop(r: Running) needs { Machine } {
     if r.has_ended() { return }
-    let pid = std.text.parse_u64((read_file("${r.place}/pid") ?? "").trim()) ?? 0
-    if pid > 0 { std.sys.Process.kill(pid, 15) catch { _ => () } }
+    let pid = std.text.parse_u64(peek("${r.place}/pid").trim()) ?? 0
+    // Something else can have the number by now.
+    if peek("/proc/${pid}/cmdline").starts_with("timeout") { std.sys.Process.kill(pid, 15) catch { _ => () } }
 }
 
 /// Runs a program to its end, whatever its exit code is.
