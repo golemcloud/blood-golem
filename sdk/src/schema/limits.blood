@@ -1,5 +1,5 @@
 /// Limits on values: the options of `@golem.Schema(..)` and the rules of refined
-/// types, translated to what Golem checks before a value reaches an agent.
+/// types, translated to what Golem checks before a value reaches an actor.
 ///
 /// ```
 /// pub type Percent = u8 where self <= 100
@@ -12,7 +12,7 @@
 /// ```
 ///
 /// The limits hold for answers, too, and there a mistake is expensive: when a method
-/// returns a value outside of its limits, Golem 1.6 fails the invocation, and the agent
+/// returns a value outside of its limits, Golem 1.6 fails the invocation, and the actor
 /// takes no more calls until somebody reverts it. Check a value that may not fit before
 /// you return it, and `fail` with a failure that the method declares.
 ///
@@ -204,7 +204,7 @@ fn bound_less(a: golem.core.types.NumericBound, b: golem.core.types.NumericBound
 }
 
 /// The next whole number above `b`. Golem has only inclusive limits, so a limit
-/// on fractions stays where it is; the agent still checks the exact rule.
+/// on fractions stays where it is; the actor still checks the exact rule.
 fn above(b: golem.core.types.NumericBound) -> Option<golem.core.types.NumericBound> {
     match b {
         .Signed(x) => if x == 9223372036854775807 { .None } else { .Some(.Signed(x + 1)) },
@@ -233,7 +233,7 @@ fn in_range(b: golem.core.types.NumericBound, kind: NumberKind) -> bool {
 
 /// The limits in a rule such as `1 <= self && self <= 100`. Parts that Golem has
 /// no words for, such as `self != 0`, are left out: a limit that is found holds
-/// for every value of the type, but there can be values that only the agent
+/// for every value of the type, but there can be values that only the actor
 /// refuses.
 fn rule_limits(
     rule: str,

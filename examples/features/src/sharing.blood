@@ -1,4 +1,4 @@
-/// Handing rights to other agents. Quotas, secrets and permission cards are
+/// Handing rights to other actors. Quotas, secrets and permission cards are
 /// values: they travel as arguments and results, also inside of structs. Each
 /// one has a single owner, so a parameter for it is `move`.
 namespace features;
@@ -21,7 +21,7 @@ pub fn Supplies.close(move s: Supplies) needs { golem.Api } {
 }
 
 /// Uses what others give it.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Borrower {
     fn new(name: str) -> str
 
@@ -29,7 +29,7 @@ pub service Borrower {
     fn spend(state: str, move pages: golem.Quota, amount: u64) -> bool
 
     /// Tries to use a quota that nobody gave to it, by a number it made up.
-    /// Golem stops the agent, because the number is not in its own table.
+    /// Golem stops the actor, because the number is not in its own table.
     fn forge(state: str, handle: u32, amount: u64) -> bool
 
     /// The length of a secret, which stays secret.
@@ -43,7 +43,7 @@ pub service Borrower {
 }
 
 /// Gives its rights away for a while.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Lender {
     fn new(name: str, settings: golem.Settings<LenderConfig>) -> str
 

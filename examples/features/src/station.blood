@@ -2,9 +2,9 @@
 /// Blood's own API: `golem.Machine` in `main.blood` connects it to Golem.
 namespace features;
 
-/// Works with the machine that an agent runs on.
-@derive(golem.Agent)
-@golem.Agent(mount: "/stations/{name}")
+/// Works with the machine that an actor runs on.
+@derive(golem.Actor)
+@golem.Actor(mount: "/stations/{name}")
 pub service Station {
     fn new(name: str) -> str
 

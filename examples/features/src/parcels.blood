@@ -5,7 +5,7 @@ namespace features;
 pub type Percent = u8 where self <= 100;
 
 /// Boxes are packed in pairs. Golem has no words for this rule, so it is the
-/// agent that refuses odd numbers.
+/// actor that refuses odd numbers.
 pub type Pairs = u32 where self % 2 == 0 && self <= 1000;
 @derive(Copy, std.BitFlags, golem.Schema)
 pub enum Handling { Fragile, Cooled, Express }
@@ -47,8 +47,8 @@ pub enum Piece { Words(golem.TextSource), Picture(golem.BinarySource) }
 pub enum Storage { Forever, Days(u16), Between(u64, u64) }
 
 /// Tells in words what arrived.
-@derive(golem.Agent)
-@golem.Agent(mount: "/parcels/{office}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/parcels/{office}")
 pub service Parcels {
     fn new(office: str) -> str
 
@@ -71,8 +71,8 @@ pub service Parcels {
     fn relay(mut cx: golem.Cx<str>, parcel: Parcel) -> bool fails { golem.Cancelled, golem.RemoteError }
 
     /// Weighs a parcel, without looking at the limit of `Weighed`. Over 30 kg, Golem
-    /// refuses the answer, and this agent takes no more calls until it is reverted. A
-    /// real agent should `fail` before that.
+    /// refuses the answer, and this actor takes no more calls until it is reverted. A
+    /// real actor should `fail` before that.
     fn weigh(office: str, grams: i64) -> Weighed
 }
 
@@ -160,7 +160,7 @@ fn Category.count(c: Category) -> u32 {
 }
 
 /// Takes parcels at the counter.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Clerk {
     fn new(name: str, prices: golem.Settings<Prices>, hours: golem.Settings<Opening>) -> str
 

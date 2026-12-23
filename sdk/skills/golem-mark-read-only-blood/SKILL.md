@@ -1,17 +1,17 @@
 ---
 name: golem-mark-read-only-blood
-description: Marks methods of a Blood Golem agent as read-only with `@golem.read_only`, so that Golem caches their results and answers them while the agent is busy, and HTTP GET endpoints send cache headers. Use when the user wants a query or getter method, result caching, a method that must not change anything, or fast reads of an agent in a Blood project.
+description: Marks methods of a Blood Golem actor (agent) as read-only with `@golem.read_only`, so that Golem caches their results and answers them while the actor is busy, and HTTP GET endpoints send cache headers. Use when the user wants a query or getter method, result caching, a method that must not change anything, or fast reads of an actor in a Blood project.
 ---
 
 # Read-only methods in Blood
 
-`@golem.read_only` promises that a method only reads the state. Golem then keeps its result for each input until the next call that may change the agent, and gives it out without running the method again. Such a cached answer comes back at once even while another call of the agent runs or waits in the queue; every other call waits for its turn, since Golem 1.6 runs one call of an agent at a time. So a cached answer can be old: it shows the state before the change that runs. Measured: `total` answered 450 while a call that emptied the cart was running.
+`@golem.read_only` promises that a method only reads the state. Golem then keeps its result for each input until the next call that may change the actor, and gives it out without running the method again. Such a cached answer comes back at once even while another call of the actor runs or waits in the queue; every other call waits for its turn, since Golem 1.6 runs one call of an actor at a time. So a cached answer can be old: it shows the state before the change that runs. Measured: `total` answered 450 while a call that emptied the cart was running.
 
-<!-- snippet: docs/snippets/agents/src/cart.blood#service -->
+<!-- snippet: docs/snippets/actors/src/cart.blood#service -->
 ```blood
 /// A customer's cart. Each owner has one: `Cart("ana")`.
-@derive(golem.Agent)
-@golem.Agent(snapshot: "every 5", mount: "/carts/{owner}")
+@derive(golem.Actor)
+@golem.Actor(snapshot: "every 5", mount: "/carts/{owner}")
 pub service Cart {
     /// Starts an empty cart.
     fn new(owner: str) -> CartState
@@ -45,9 +45,9 @@ pub service Cart {
 ## Rules
 
 - The method takes `state: S`. With `mut state: S` the deriver says `a read-only method takes state: S, not mut state: S`.
-- Ephemeral agents have none: `an ephemeral agent has no read-only methods`.
+- Ephemeral actors have none: `an ephemeral actor has no read-only methods`.
 - Keep the result a function of the state and the parameters. Reading the clock, random numbers, settings or the environment makes a cached answer wrong, and Golem does not notice it.
-- A read-only method that calls another agent, even with `trigger`, fails with `Read-only agent method attempted a side effect`, and the agent then refuses every further call until `golem agent revert '<id>' --number-of-invocations 1` takes the failed call back.
+- A read-only method that calls another actor, even with `trigger`, fails with `Read-only agent method attempted a side effect`, and the actor then refuses every further call until `golem actor revert '<id>' --number-of-invocations 1` takes the failed call back.
 - A method that takes `caller: golem.agent.common.Principal` has its own cached result for each caller, and its HTTP answers are `private`. Without such a parameter one cached result serves every caller.
 
 ## Cache options

@@ -1,4 +1,4 @@
-/// Quotas: limits on a resource that all agents share. `golem.yaml` declares
+/// Quotas: limits on a resource that all actors share. `golem.yaml` declares
 /// them under `resourceDefaults`, and says what happens when one runs out.
 namespace golem;
 
@@ -19,7 +19,7 @@ pub linear struct Quota { priv raw: golem.core.types.QuotaToken }
 pub struct QuotaExceeded { pub wait: Option<std.time.Duration> }
 
 /// Asks for a part of the resource `name`. `expected` is what a reservation
-/// usually needs; Golem uses it to be fair to all agents.
+/// usually needs; Golem uses it to be fair to all actors.
 pub fn Quota.new(name: str, expected: u64) -> Quota needs { golem.Api } {
     Quota { raw: golem.quota.types.new_token(name, expected) }
 }
@@ -35,7 +35,7 @@ pub fn Quota.into_raw(move q: Quota) -> golem.core.types.QuotaToken {
     raw
 }
 
-/// Splits off a part, for example for another agent. `expected` moves from this
+/// Splits off a part, for example for another actor. `expected` moves from this
 /// quota to the new one, and must not be more than this one has.
 pub fn Quota.split(q: Quota, expected: u64) -> Quota needs { golem.Api } {
     Quota { raw: golem.quota.types.split(q.raw, expected) }

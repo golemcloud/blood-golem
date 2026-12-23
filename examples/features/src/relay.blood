@@ -3,7 +3,7 @@ namespace features;
 
 /// The state counts the finished calls, so asking for it after a restart shows
 /// that Golem could repeat them all.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Relay {
     fn new(name: str) -> u64
 
@@ -21,7 +21,7 @@ pub service Relay {
     fn leave_early(mut cx: golem.Cx<u64>, patience: u32) -> str
         fails { golem.Cancelled, golem.RemoteError, Broken }
 
-    /// Reads inside a durable step, which stops the agent.
+    /// Reads inside a durable step, which stops the actor.
     fn read_in_step(mut cx: golem.Cx<u64>) -> u64 fails { golem.Cancelled, golem.RemoteError, Broken }
 
     fn finished(state: u64) -> u64

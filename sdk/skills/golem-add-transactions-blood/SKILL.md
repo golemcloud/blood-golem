@@ -1,9 +1,9 @@
 ---
 name: golem-add-transactions-blood
-description: "Adds saga-style transactions with compensation to a Blood Golem agent using golem.saga and golem.repeat_saga. Use when the user asks for transactions, sagas, compensation, rollback, undo logic, or several steps across agents or services that must all happen or none, in a Blood Golem project."
+description: "Adds saga-style transactions with compensation to a Blood Golem actor (agent) using golem.saga and golem.repeat_saga. Use when the user asks for transactions, sagas, compensation, rollback, undo logic, or several steps across actors or services that must all happen or none, in a Blood Golem project."
 ---
 
-# Sagas in Blood agents
+# Sagas in Blood actors
 
 `golem.saga<U, T, X>(mut io, work, undo)` runs `work`, which records how to take back each step with `steps.done(u)`. When `work` answers `.Err`, `undo` runs for each recorded step, the last one first.
 
@@ -12,11 +12,11 @@ description: "Adds saga-style transactions with compensation to a Blood Golem ag
 - Record the undo with `steps.done(undo_value)` before the call of each step, not after it and not at the end. A call that fails with an unknown outcome, such as a lost answer, may have happened; recorded first, it is still taken back. So the caller chooses the id of each step (from `golem.idempotency_key()`, which stays the same after a crash), the call takes it, and the undo accepts an id that was never booked. `U` is usually an enum with one case for each kind of step, holding that id.
 - `work` and `undo` answer their errors as `Result` values. `.Err` from `work` gives `.Err(.Undone(failure))` after all steps are taken back. `.Err` from `undo` stops taking back: `.Err(.Stuck { failure, undo, left })`, with `left` steps still in place.
 - A failure that leaves `work` with `?`, or a cancellation, also takes the steps back, but then the failure goes on to the caller and nobody learns whether undo got stuck. A failure that leaves `undo` with `?` replaces the first one, and the earlier steps stay.
-- A crash is no failure. The agent recovers and the saga goes on; calls that had ended do not happen again, but the call that was running happens again. Make each step's call harmless to repeat (booking a code that is booked already changes nothing). Do not add compensation for crashes.
+- A crash is no failure. The actor recovers and the saga goes on; calls that had ended do not happen again, but the call that was running happens again. Make each step's call harmless to repeat (booking a code that is booked already changes nothing). Do not add compensation for crashes.
 - Undo is a new call, not a rewind. Make it harmless to repeat: cancelling a code that is gone succeeds.
-- A saga is not isolated: other agents see each step until it is taken back, and after `Stuck` some steps stay.
+- A saga is not isolated: other actors see each step until it is taken back, and after `Stuck` some steps stay.
 - Undo runs inside a shield of 30 seconds, so a cancellation does not stop it halfway.
-- Catch errors of other agents (`golem.RemoteError`) and turn them into `.Err` inside `work` and `undo`, but pass `golem.Cancelled` on with `fail`.
+- Catch errors of other actors (`golem.RemoteError`) and turn them into `.Err` inside `work` and `undo`, but pass `golem.Cancelled` on with `fail`.
 
 ## Example: a seat and a room, or neither
 
@@ -66,7 +66,7 @@ fn trip_steps(
 ) -> Result<(str, str), str> needs { golem.Api } fails { golem.Cancelled } {
     let flights = Airline.Client.new(airline) catch { e => return .Err(std.text.show(e)) }
     defer Airline.Client.close(move flights)
-    // Golem records the key, so it stays the same when the agent recovers.
+    // Golem records the key, so it stays the same when the actor recovers.
     let seat = "seat-${traveler}-${code_of(golem.idempotency_key())}"
     steps.done(Undo.FreeSeat { airline: airline.clone(), code: seat.clone() })
     flights.book(mut io, seat) catch {
@@ -117,8 +117,8 @@ With the hotel full, the trip answers `Undone("no room left")`, and the airline 
 ## Checking it
 
 ```shell
-golem agent invoke 'TripPlanner("dan")' book '"vueling"' '"faro"'
-golem agent oplog 'Airline("vueling")' --query 'cancel'
+golem actor invoke 'TripPlanner("dan")' book '"vueling"' '"faro"'
+golem actor oplog 'Airline("vueling")' --query 'cancel'
 ```
 
-The oplog of the other agent shows the `cancel` invocations of the undo.
+The oplog of the other actor shows the `cancel` invocations of the undo.

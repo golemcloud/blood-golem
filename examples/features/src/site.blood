@@ -98,7 +98,7 @@ fn size_page(
     golem.WebResponse.text(mut io, status, text)?
 }
 
-/// Lets an ordinary agent count.
+/// Lets an ordinary actor count.
 fn count_page(mut io: golem.Io, name: str) -> golem.WebResponse needs { golem.Api } fails { golem.Cancelled } {
     let (status, text) = try {
         let tally = Tally.Client.new(name)?

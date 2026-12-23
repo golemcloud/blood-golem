@@ -1,4 +1,4 @@
-/// The files of an agent must behave like files on Linux. tests/live runs the
+/// The files of an actor must behave like files on Linux. tests/live runs the
 /// same operations on both and compares the lines.
 namespace checks;
 

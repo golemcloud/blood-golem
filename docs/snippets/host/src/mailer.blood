@@ -1,4 +1,4 @@
-/// Retry policies: trying again in the agent, and the rules that Golem follows.
+/// Retry policies: trying again in the actor, and the rules that Golem follows.
 namespace docs_host;
 
 /// The mail server did not take the letter. `code` is like an HTTP status.
@@ -6,7 +6,7 @@ namespace docs_host;
 pub struct Bounce { pub code: u16 }
 
 /// A mail server that is busy for the first `busy` letters it gets.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service MailServer {
     fn new(name: str, busy: u32) -> MailLog
 
@@ -39,14 +39,14 @@ pub layer MailServer.Live: MailServer needs { golem.Api } {
 pub struct Sent { pub attempts: u32, pub outcome: str }
 
 /// Sends welcome letters through a mail server.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Mailer {
     fn new(server: str) -> str
 
     /// Sends one letter, and tries again while the server is busy.
     fn welcome(mut cx: golem.Cx<str>, to: str) -> Sent fails { golem.Cancelled }
 
-    /// Adds a rule for the whole agent and returns the names of all rules.
+    /// Adds a rule for the whole actor and returns the names of all rules.
     fn add_rule(state: str) -> Vec<str>
 
     /// The number of nodes of the policy that Golem picks for a verb and a URI,
@@ -98,7 +98,7 @@ fn send_with_retry(mut io: golem.Io, server: str, to: str) -> Sent
 // end: retry
 
 // snippet: rule
-/// A rule for this agent. Golem uses it for its own retries of failed host
+/// A rule for this actor. Golem uses it for its own retries of failed host
 /// calls that match `when`.
 fn add_mail_rule() needs { golem.Api } {
     golem.set_retry(golem.RetryRule {

@@ -1,6 +1,6 @@
 /// Requests and responses of an HTTP router, just as they travel.
 ///
-/// The methods of an agent get parameters that Golem took out of a request. A
+/// The methods of an actor get parameters that Golem took out of a request. A
 /// router gets the request itself, and answers with a response of its own:
 ///
 /// ```
@@ -18,7 +18,7 @@
 /// ```
 ///
 /// Every request gets a fresh router, which has no parameters. It can call
-/// ordinary agents, but nobody can call it other than by HTTP.
+/// ordinary actors, but nobody can call it other than by HTTP.
 namespace golem;
 
 /// One header. A name can occur several times, and a value is not always UTF-8.
@@ -129,7 +129,7 @@ pub fn WebHeader.new(name: str, value: str) -> WebHeader {
 }
 
 /// A response whose body is a stream that exists already, such as the body of the
-/// request or a result of another agent. `Answer.respond` is for a new stream.
+/// request or a result of another actor. `Answer.respond` is for a new stream.
 pub fn WebResponse.streaming(
     status: u16,
     headers: Vec<WebHeader>,

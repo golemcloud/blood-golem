@@ -25,7 +25,7 @@ fn shop_database() -> str needs { std.sys.Env } {
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
         provide { golem.Machine } {
-            // The connection opens with the first statement, so the agents
+            // The connection opens with the first statement, so the actors
             // that do not need it lose nothing.
             provide {
                 golem.sql.PostgresDb(shop_database()),

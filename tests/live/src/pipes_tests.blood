@@ -4,7 +4,7 @@ namespace live;
 /// The path of a new pipe.
 fn pipe() -> str needs { Machine } fails { Wrong } { "/pipes/${new_name()?}" }
 
-/// The same place as an agent needs it.
+/// The same place as an actor needs it.
 fn full(path: str) -> str needs { Machine } fails { Wrong } { text("http://${host("features")?}${path}") }
 
 fn put(path: str) -> Answer needs { Machine } fails { Wrong } { web("PUT", path, [], [])? }
@@ -157,10 +157,10 @@ fn as_argument(place: str) -> str needs { std.sys.Stdio } fails { Wrong } {
 
 /// `receive` reads to the end, by polls or by events, and `kept` has what both have heard.
 /// `after` finds nothing more where `some` stopped at the end.
-test "pipes/agent reads" {
-    provide { std.sys.Host, Watched("pipes/agent reads") } {
+test "pipes/actor reads" {
+    provide { std.sys.Host, Watched("pipes/actor reads") } {
         let p = pipe()?
-        let a = agent("Plumber")?
+        let a = actor("Plumber")?
         let _ = put("${p}/count/50/invocations/a?pause=20")?
         let url = full("${p}/count/50/invocations/a/streams/$$result")?
         a.expect("receive", [url.clone(), "false"], up_to(50))?
@@ -172,9 +172,9 @@ test "pipes/agent reads" {
 }
 
 /// `after` returns what `some` has not read.
-test "pipes/agent reads from a place" {
-    provide { std.sys.Host, Watched("pipes/agent reads from a place") } {
-        let a = agent("Plumber")?
+test "pipes/actor reads from a place" {
+    provide { std.sys.Host, Watched("pipes/actor reads from a place") } {
+        let a = actor("Plumber")?
         let call = "${pipe()?}/halves/invocations/h"
         let _ = put(call)?
         let _ = append("${call}/streams/numbers", "[2,4]", false)?
@@ -186,20 +186,20 @@ test "pipes/agent reads from a place" {
 }
 
 /// `send` appends each number and ends the stream. The server confirms them in order.
-test "pipes/agent writes" {
-    provide { std.sys.Host, Watched("pipes/agent writes") } {
+test "pipes/actor writes" {
+    provide { std.sys.Host, Watched("pipes/actor writes") } {
         let call = "${pipe()?}/total/invocations/b"
         let _ = web("PUT", call, [("Content-Type", "application/json")], r#"{"start":"0"}"#)?
-        agent("Plumber")?.expect("send", [full("${call}/streams/numbers")?, "[1, 2, 3]", "0", "true"], "[0, 1, 2, 3]")?
+        actor("Plumber")?.expect("send", [full("${call}/streams/numbers")?, "[1, 2, 3]", "0", "true"], "[0, 1, 2, 3]")?
         same("the sum", read_all("${call}/streams/$$result")?, r#"["6"]"#)?
     }
 }
 
 /// What `bytes` writes to one URL comes back from the other.
-test "pipes/agent sends bytes" {
-    provide { std.sys.Host, Watched("pipes/agent sends bytes") } {
+test "pipes/actor sends bytes" {
+    provide { std.sys.Host, Watched("pipes/actor sends bytes") } {
         let p = pipe()?
-        let a = agent("Plumber")?
+        let a = actor("Plumber")?
         for size in [0u64, 1000, 100000] {
             let call = "${p}/picture/invocations/b${size}"
             let _ = put(call)?
@@ -208,13 +208,13 @@ test "pipes/agent sends bytes" {
     }
 }
 
-/// `relayed` hears a durable stream through another agent.
-test "pipes/durable stream to another agent" {
-    provide { std.sys.Host, Watched("pipes/durable stream to another agent") } {
+/// `relayed` hears a durable stream through another actor.
+test "pipes/durable stream to another actor" {
+    provide { std.sys.Host, Watched("pipes/durable stream to another actor") } {
         let p = pipe()?
         let _ = put("${p}/count/30/invocations/a?pause=5")?
         let url = full("${p}/count/30/invocations/a/streams/$$result")?
-        agent("Plumber")?.expect("relayed", [text(new_name()?), url], up_to(30))?
+        actor("Plumber")?.expect("relayed", [text(new_name()?), url], up_to(30))?
     }
 }
 
@@ -222,7 +222,7 @@ test "pipes/durable stream to another agent" {
 test "pipes/problems of streams" {
     provide { std.sys.Host, Watched("pipes/problems of streams") } {
         let p = pipe()?
-        let a = agent("Plumber")?
+        let a = actor("Plumber")?
         let call = "${p}/total/invocations/b"
         let _ = web("PUT", call, [("Content-Type", "application/json")], r#"{"start":"0"}"#)?
         let _ = append("${call}/streams/numbers", "[1]", true)?

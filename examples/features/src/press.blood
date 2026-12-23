@@ -6,8 +6,8 @@ namespace features;
 pub struct WordCount { pub words: u32, pub language: Option<str> }
 
 /// Prints texts and pictures.
-@derive(golem.Agent)
-@golem.Agent(mount: "/press/{name}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/press/{name}")
 pub service Press {
     fn new(name: str) -> str
 

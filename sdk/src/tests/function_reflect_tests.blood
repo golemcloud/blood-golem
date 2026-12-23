@@ -1,0 +1,111 @@
+/// Calls with JSON: what may be left out, and what a model gets to see.
+namespace golem.tests;
+
+fn command_named(d: golem.FunctionInfo, path: str) -> golem.CommandType {
+    match d.command_type(path) { .Some(c) => c, .None => { assert false; command_named(d, "") } }
+}
+
+/// The arguments with their defaults, or what is wrong with them.
+fn filled(c: golem.CommandType, text: str) -> str {
+    let params = std.json.Value.parse(text) catch { _ => return "no JSON" }
+    let out = c.with_defaults(params) catch { golem.BadValue { reason } => return reason.clone() }
+    out.encode()
+}
+
+test "arguments that are left out get their defaults" {
+    let run = command_named(grep_function(), "")
+    assert filled(run, "{\"pattern\":\"a\"}")
+        == "{\"pattern\":\"a\",\"color\":\"Auto\",\"ignore-case\":false,\"files\":[],\"max-count\":null,\"json\":false}"
+    // What is there stays, and what is needed is not made up.
+    assert filled(run, "{\"max-count\":3,\"json\":true,\"color\":\"Never\",\"ignore-case\":true,\"files\":[\"x\"]}")
+        == "{\"max-count\":3,\"json\":true,\"color\":\"Never\",\"ignore-case\":true,\"files\":[\"x\"]}"
+    assert filled(run, "[1]") == "expected an object with the arguments"
+
+    let add = command_named(grep_function(), "ix add")
+    assert add.path == "index add"
+    assert filled(add, "{\"path\":\"p\",\"store\":\"s\"}")
+        == "{\"path\":\"p\",\"store\":\"s\",\"color\":\"Auto\",\"ignore-case\":false,\"weight\":[],\"tag\":[\"new\"]}"
+}
+
+test "a JSON Schema only requires what has no default" {
+    let s = command_named(FindText.describe(), "").json_schema()
+    let .Some(required) = s.get_view("required") else { assert false; return }
+    assert required.encode() == "[\"pattern\"]"
+
+    let .Some(all) = s.get_view("properties") else { assert false; return }
+    let .Some(pattern) = all.get_view("pattern") else { assert false; return }
+    let .Some(most) = all.get_view("max-count") else { assert false; return }
+    assert pattern.encode().contains("What to look for.") && !pattern.encode().contains("default")
+    assert most.encode().contains("\"default\":10")
+}
+
+test "commands show how they are written" {
+    let c = command_named(FindText.describe(), "")
+    assert [e.title.clone() for e in c.examples] == ["Finds apples", "In color"]
+    assert c.examples[1].body == "find-text a: --color Always"
+    assert c.rules == [
+        "exclusive: ignore-case, exact",
+        "implies: exact -> color=\"Never\"",
+        "implies: since -> exact | max-count=3",
+    ]
+    assert c.failures.len() == 2
+    assert c.failures[0].usage && c.failures[0].exit_code == 2 && c.failures[0].payload.is_some()
+    assert !c.failures[1].usage && c.failures[1].exit_code == 3 && c.failures[1].payload.is_none()
+    assert FindText.describe().command_type("index").is_none()
+}
+
+test "arguments with their defaults always fit" {
+    verify.property(seed: 411, trials: 200) { mut t =>
+        let d = golem.FunctionInfo.new("t", "1", "", false)
+        d.command("", "", "")
+        let given = std.json.object()
+
+        for i in 0..t.pick(10) {
+            let name = "p${i}"
+            let needed = t.pick(2) == 0
+            let set = t.pick(2) == 0
+            let kinds: Vec<golem.ArgKind> = [.Positional, .Single, .Repeated, .Flag, .Count]
+            let kind = kinds[t.pick(kinds.len())].clone()
+
+            let must = needed && (kind is .Positional || kind is .Single)
+            if kind is .Flag { d.arg<bool>(name, kind, false, "", no_limits(), golem.ArgOptions.new()) }
+            else { d.arg<u32>(name, kind, must, "", no_limits(), golem.ArgOptions.new()) }
+            if !must && !set { continue }
+
+            let number = std.json.Value.from_u64(t.pick(100))
+            let value: std.json.Value = match kind {
+                .Flag => golem.json_true(),
+                .Repeated => golem.json_list([number]),
+                _ => number,
+            }
+            golem.json_put(mut given, name, move value)
+        }
+
+        let c = command_named(d, "")
+        let json = c.with_defaults(given.finish()) catch { _ => return false }
+        let tree = golem.json_to_tree(c.params, json) catch { _ => return false }
+        let back = golem.tree_to_json(c.params, tree) catch { _ => std.json.Value.Null }
+        golem.forget_tree(move tree)
+        // The same members, in the order of Golem.
+        let .Object { keys, .. } = json else { return false }
+        let .Object { keys: sorted, .. } = back else { return false }
+        keys.len() == sorted.len() && [sorted[i].clone() for i in 0..sorted.len()] == [a.name.clone() for a in c.args]
+    }
+}
+
+/// MCP servers describe an argument that can be left out as an option themselves.
+test "an argument that is an option already stays one" {
+    let g = golem.TypeGraph.new()
+    let maybe = golem.Schema.describe<Option<u32>>(mut g)
+    let plain = golem.Schema.describe<u32>(mut g)
+    for kind in [golem.ArgKind.Single, golem.ArgKind.Positional] {
+        assert golem.whole_type(mut g, kind, true, maybe) == maybe
+        assert golem.whole_type(mut g, kind, false, maybe) == maybe
+        assert golem.whole_type(mut g, kind, false, plain) == plain
+
+        let made = golem.whole_type(mut g, kind, true, plain)
+        let whole = golem.TypeGraph.finish(g.clone(), made)
+        let .OptionType(of) = golem.body_at(whole, made) else { assert false; return }
+        assert of == plain
+    }
+}

@@ -22,7 +22,7 @@ fn card_problem(e: golem.permissions.types.PermissionError) -> CardProblem {
 // end: problem
 
 /// Fetches pages, if it may.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Fetcher {
     fn new(name: str) -> str
 
@@ -34,7 +34,7 @@ pub service Fetcher {
 }
 
 /// Hands out access to servers.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Gatekeeper {
     fn new(name: str) -> str
 
@@ -136,7 +136,7 @@ fn give_and_take_back(mut io: golem.Io, fetcher: str, server: str, path: str) ->
     needs { golem.Api }
     fails { golem.Cancelled, CardProblem }
 {
-    let id = match golem.agent_id("docs:host", "Fetcher(${std.json.encode(fetcher)})") {
+    let id = match golem.actor_id("docs:host", "Fetcher(${std.json.encode(fetcher)})") {
         .Some(id) => id,
         .None => fail CardProblem { why: "no such component" },
     }

@@ -1,0 +1,42 @@
+namespace docs_functions.tests;
+
+// snippet: describe-tests
+test "Golem takes the function and the middleware" {
+    assert docs_functions.Words.describe().problems() == []
+    assert docs_functions.Budget.describe().problems() == []
+    assert docs_functions.Journal.describe().problems() == []
+    assert docs_functions.KiloShipping.describe().problems() == []
+}
+// end: describe-tests
+
+test "the most frequent words come first, ties in their order" {
+    let found = docs_functions.frequencies(docs_functions.words_of("b a b\tc\n\na"), false)
+    assert [f.word.clone() for f in found] == ["b", "a", "c"]
+    assert [f.times for f in found] == [2u32, 2, 1]
+}
+
+test "case can count as the same" {
+    let found = docs_functions.frequencies(["The", "the", "THE"].to_vec(), true)
+    assert found.len() == 1 && found[0].times == 3
+}
+
+test "the last line needs no line end" {
+    assert docs_functions.lines_of("") == 0
+    assert docs_functions.lines_of("a") == 1
+    assert docs_functions.lines_of("a\nb\n") == 2
+}
+
+test "however a text is split into words, the counts add up" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let words: Vec<str> = []
+        let text = ""
+        for i in 0..t.pick(30) {
+            let w = ["a", "b", "c"][t.pick(3)]
+            words.push(w.clone())
+            text = "${text}${[" ", "\n", "\t", "  "][t.pick(4)]}${w}"
+        }
+        let total = 0u64
+        for f in docs_functions.frequencies(docs_functions.words_of(text), false) { total = total + f.times.to_u64() }
+        docs_functions.words_of(text) == words && total == words.len()
+    }
+}

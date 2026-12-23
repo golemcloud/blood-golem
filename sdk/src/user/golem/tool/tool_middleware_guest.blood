@@ -60,13 +60,13 @@ pub fn invoke_tool_middleware(
     fails { golem.Cancelled }
 {
     let golem.core.types.TypedSchemaValue { graph, value } = move input
-    let part = golem.ToolPart.new(command_path, golem.field_names(graph), move stdin, move stdout, move stderr)
+    let part = golem.FunctionPart.new(command_path, golem.field_names(graph), move stdin, move stdout, move stderr)
     let wrap = golem.WrapPart.new(tool_name, move tool_metadata, graph, move parameters)
-    let call = golem.Call.of_tool(
+    let call = golem.Call.of_function(
         middleware_name,
         move value,
         principal,
-        golem.ToolPart.with_wrap(move part, move wrap, move wrapped),
+        golem.FunctionPart.with_wrap(move part, move wrap, move wrapped),
     )
-    golem.answer_tool(move call, mut cx.io)?
+    golem.answer_function(move call, mut cx.io)?
 }

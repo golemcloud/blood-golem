@@ -36,8 +36,8 @@ pub struct Broken { pub why: str }
 
 // snippet: agent
 /// A shelf, named by the caller. Golem keeps what is on it.
-@derive(golem.Agent)
-@golem.Agent(mount: "/shelves/{name}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/shelves/{name}")
 pub service Shelf {
     /// Starts empty.
     fn new(name: str) -> Stock

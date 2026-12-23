@@ -1,19 +1,19 @@
 ---
 name: golem-add-component
-description: "Adds a second Blood component to a Golem application with ./golem-blood component, or another agent to an existing component. Use when the user wants a new component, service, module or agent next to the existing ones, or wants to split an application into several components."
+description: "Adds a second Blood component to a Golem application with ./golem-blood component, or another actor (agent) to an existing component. Use when the user wants a new component, service, module or actor next to the existing ones, or wants to split an application into several components."
 ---
 
-# Adding a component or an agent
+# Adding a component or an actor
 
 `golem new --template ...` has no Blood template; use the script that every Blood application has.
 
-## Another agent in the same component
+## Another actor in the same component
 
-Usually no new component is needed: one component can hold many agents. Write the new service and its layer (load `golem-add-agent-blood`), then register it in `src/main.blood` in three places:
+Usually no new component is needed: one component can hold many actors. Write the new service and its layer (load `golem-add-agent-blood`), then register it in `src/main.blood` in three places:
 
 <!-- snippet: docs/snippets/cli/src/main.blood#main -->
 ```blood
-/// The entry point of the component. For another agent, add it to `needs` and `serve` of
+/// The entry point of the component. For another actor, add it to `needs` and `serve` of
 /// `App`, and its layer to the last `provide`.
 namespace docs_cli.main;
 
@@ -35,7 +35,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 }
 ```
 
-A missing `needs` entry or layer fails `blood check`. A missing `serve` line compiles, but Golem never learns about the agent: `golem agent-type list` lacks it. Add the layer to the `provide` in `src/main_tests.blood` too.
+A missing `needs` entry or layer fails `blood check`. A missing `serve` line compiles, but Golem never learns about the actor: `golem actor-type list` lacks it. Add the layer to the `provide` in `src/main_tests.blood` too.
 
 ## A new component
 
@@ -45,7 +45,7 @@ Components are separate WebAssembly files with their own package. Use one when p
 ./golem-blood component billing billing
 ```
 
-The first argument is the package and namespace name (small letters, digits and `_`), the second the folder. The script refuses other names and a folder that is not empty. It creates `billing/package.blood` with the same SDK release that `package.lock` of the first package names, and the template sources with an agent called `BillingCounter` on `/billing-counters/{name}`. The name differs from `Counter` on purpose: agent type names are unique in an environment, across components.
+The first argument is the package and namespace name (small letters, digits and `_`), the second the folder. The script refuses other names and a folder that is not empty. It creates `billing/package.blood` with the same SDK release that `package.lock` of the first package names, and the template sources with an actor called `BillingCounter` on `/billing-counters/{name}`. The name differs from `Counter` on purpose: actor type names are unique in an environment, across components.
 
 The script prints what to add to `golem.yaml`; it does not change the file:
 
@@ -59,7 +59,7 @@ agents:
   BillingCounter: {}
 ```
 
-Merge it into the existing `components:` and `agents:` sections. Add the agent to `httpApi` too if its routes should be served.
+Merge it into the existing `components:` and `agents:` sections. Add the actor to `httpApi` too if its routes should be served.
 
 The first component can keep `dir: .`. Its Blood package does not include `billing/`, because that folder has its own `package.blood`. Run `blood test` in each package folder.
 
@@ -68,7 +68,7 @@ The first component can keep `dir: .`. Its Blood package does not include `billi
 ```shell
 blood test && (cd billing && blood test)
 golem deploy --yes
-golem agent invoke 'BillingCounter("march")' add 5
+golem actor invoke 'BillingCounter("march")' add 5
 ```
 
-Do not pass `--reset` here unless every agent of the application is disposable: it deletes the agents of all deployed components.
+Do not pass `--reset` here unless every actor of the application is disposable: it deletes the actors of all deployed components.

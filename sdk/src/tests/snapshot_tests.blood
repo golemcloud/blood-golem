@@ -76,7 +76,7 @@ test "a snapshot keeps its principal and its state" {
     }
 }
 
-/// Damage must never trap, because a trap would leave the agent unusable. When
+/// Damage must never trap, because a trap would leave the actor unusable. When
 /// it hits the principal's length or text, the snapshot is refused.
 test "a damaged snapshot is refused, or changes only the state" {
     verify.property(seed: 42, trials: 1500) { mut t =>

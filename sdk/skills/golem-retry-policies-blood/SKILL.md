@@ -1,24 +1,24 @@
 ---
 name: golem-retry-policies-blood
-description: "Configures retry policies for a Blood Golem agent: golem.Retry and golem.When builders, golem.retry and golem.retry_about for work of the agent, rules with golem.set_retry, golem.with_retry and golem.find_retry, retryPolicyDefaults in golem.yaml, and golem retry-policy on the command line. Use when the user asks about retries, backoff, exponential delays, jitter, transient errors, trying again after a 503, or how Golem repeats failed calls, in a Blood Golem project."
+description: "Configures retry policies for a Blood Golem actor (agent): golem.Retry and golem.When builders, golem.retry and golem.retry_about for work of the actor, rules with golem.set_retry, golem.with_retry and golem.find_retry, retryPolicyDefaults in golem.yaml, and golem retry-policy on the command line. Use when the user asks about retries, backoff, exponential delays, jitter, transient errors, trying again after a 503, or how Golem repeats failed calls, in a Blood Golem project."
 ---
 
 # Retry policies in Blood
 
 There are two uses of a policy:
 
-- Rules: named policies with a condition and a priority. Golem follows the matching rule with the highest priority for its own retries of failed host calls. They come from `golem.yaml`, from `golem retry-policy`, or from `golem.set_retry` in the agent.
-- `golem.retry(mut io, policy) { mut io => .. }`: the agent's own loop. Use it when a call answers with an error that Golem does not see as a failure, such as a `Bounce { code: 503 }` from another agent.
+- Rules: named policies with a condition and a priority. Golem follows the matching rule with the highest priority for its own retries of failed host calls. They come from `golem.yaml`, from `golem retry-policy`, or from `golem.set_retry` in the actor.
+- `golem.retry(mut io, policy) { mut io => .. }`: the actor's own loop. Use it when a call answers with an error that Golem does not see as a failure, such as a `Bounce { code: 503 }` from another actor.
 
 ## What models get wrong
 
 - `golem.retry` tries again only after an answered `.Err`. A failure that leaves the block with `?` goes on at once. Make the block return `Result<T, X>`, and `fail golem.Cancelled {}` on.
 - A condition on a property that the block does not report ends the loop with `.Err(.BadPolicy { .. })`, here `Property not found: status-code`. Report it with `golem.retry_about`, whose `about` turns a failure into properties. `attempt` is always there.
-- Golem picks and records each delay, so do not sleep yourself. Golem 1.6 runs one invocation of an agent at a time, so other calls to the agent wait during the delays.
-- `golem.set_retry` changes the rules of this agent until `golem.remove_retry`. `golem.with_retry(rule) { .. }` restores the earlier rule afterwards; give it a name of its own.
+- Golem picks and records each delay, so do not sleep yourself. Golem 1.6 runs one invocation of an actor at a time, so other calls to the actor wait during the delays.
+- `golem.set_retry` changes the rules of this actor until `golem.remove_retry`. `golem.with_retry(rule) { .. }` restores the earlier rule afterwards; give it a name of its own.
 - Durations come from `std.time.millis(n)` and `std.time.seconds(n)`.
 
-## The agent's own loop
+## The actor's own loop
 
 <!-- snippet: docs/snippets/host/src/mailer.blood#policy -->
 ```blood
@@ -73,7 +73,7 @@ Builders: `Retry.never()`, `.immediate()`, `.every(d)`, `.exponential(base, fact
 
 <!-- snippet: docs/snippets/host/src/mailer.blood#rule -->
 ```blood
-/// A rule for this agent. Golem uses it for its own retries of failed host
+/// A rule for this actor. Golem uses it for its own retries of failed host
 /// calls that match `when`.
 fn add_mail_rule() needs { golem.Api } {
     golem.set_retry(golem.RetryRule {
@@ -85,7 +85,7 @@ fn add_mail_rule() needs { golem.Api } {
 }
 ```
 
-`golem.retry_rules()` lists the agent's rules, the environment's rules and `default`, the rule that applies when nothing else matches (three attempts in all). `golem.retry_rule(name)` reads one. `golem.find_retry(verb, uri, about)` answers the `golem.Retry` that Golem would follow, or `.None`.
+`golem.retry_rules()` lists the actor's rules, the environment's rules and `default`, the rule that applies when nothing else matches (three attempts in all). `golem.retry_rule(name)` reads one. `golem.find_retry(verb, uri, about)` answers the `golem.Retry` that Golem would follow, or `.None`.
 
 In `golem.yaml`, per environment:
 

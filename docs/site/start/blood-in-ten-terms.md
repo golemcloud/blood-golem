@@ -1,10 +1,10 @@
 # Blood in ten terms
 
-Agents for Golem are written in Blood, a young language. If you know Rust, Go or TypeScript, these ten terms are what you need to read the code in this documentation; each one builds on the terms before it.
+Actors for Golem are written in Blood, a young language. If you know Rust, Go or TypeScript, these ten terms are what you need to read the code in this documentation; each one builds on the terms before it.
 
 ## 1. derive and attributes
 
-An attribute starts with `@` and stands before an item or a field. `@derive(..)` is the attribute that writes code for you, as `#[derive]` does in Rust: here comparison (`Eq`), printing (`Show`), JSON (`std.Json`) and the schema that Golem shows for the type (`golem.Schema`). Other attributes configure an item, such as `@golem.Schema(unit: "g")` on a field, or `@golem.read_only` on a method of an agent.
+An attribute starts with `@` and stands before an item or a field. `@derive(..)` is the attribute that writes code for you, as `#[derive]` does in Rust: here comparison (`Eq`), printing (`Show`), JSON (`std.Json`) and the schema that Golem shows for the type (`golem.Schema`). Other attributes configure an item, such as `@golem.Schema(unit: "g")` on a field, or `@golem.read_only` on a method of an actor.
 
 <!-- snippet: docs/snippets/cli/src/terms.blood#derive -->
 ```blood
@@ -19,7 +19,7 @@ pub struct Weight {
 
 ## 2. service
 
-A service declares a set of functions, without their bodies, like an interface in Go or TypeScript. Code calls it by its name, as in `Scale.weigh("tea")`, and does not know which implementation answers. In this SDK, an agent is a service with `@derive(golem.Agent)`, as on [Your first application](./first-app.md).
+A service declares a set of functions, without their bodies, like an interface in Go or TypeScript. Code calls it by its name, as in `Scale.weigh("tea")`, and does not know which implementation answers. In this SDK, an actor is a service with `@derive(golem.Actor)`, as on [Your first application](./first-app.md).
 
 <!-- snippet: docs/snippets/cli/src/terms.blood#service -->
 ```blood
@@ -31,7 +31,7 @@ pub service Scale {
 
 ## 3. layer
 
-A layer implements a service. `Scale.Fixed` is one implementation of `Scale`; a real application could have another one that reads a device. The layer of an agent is usually called `Live`, as in `Shelf.Live`.
+A layer implements a service. `Scale.Fixed` is one implementation of `Scale`; a real application could have another one that reads a device. The layer of an actor is usually called `Live`, as in `Shelf.Live`.
 
 <!-- snippet: docs/snippets/cli/src/terms.blood#layer -->
 ```blood
@@ -62,7 +62,7 @@ test "a label uses the scale that the test provides" {
 }
 ```
 
-A test provides test layers, and the component's `src/main.blood` provides `golem.Machine` and the agents' layers, which connect them to Golem.
+A test provides test layers, and the component's `src/main.blood` provides `golem.Machine` and the actors' layers, which connect them to Golem.
 
 ## 5. fails and ?
 
@@ -86,7 +86,7 @@ pub fn portion_label(item: str, ways: u32) -> str needs { Scale } fails { NoPort
 }
 ```
 
-An error type is an ordinary struct or enum. When an agent method has `fails { .. }`, its callers see the error as a result: `{ error: .. }` on the command line, and status 500 over HTTP.
+An error type is an ordinary struct or enum. When an actor method has `fails { .. }`, its callers see the error as a result: `{ error: .. }` on the command line, and status 500 over HTTP.
 
 ## 6. catch
 
@@ -119,7 +119,7 @@ pub fn unchecked_portion(item: str, ways: u32) -> u32 needs { Scale } {
 }
 ```
 
-`blood test` reports it as `blood trap: division_by_zero in ..unchecked_portion`. In Golem, a method that traps fails with `INTERNAL_AGENT_EXECUTION_FAILED`, and the agent stays `Failed`: every later call answers `INTERNAL_PREVIOUS_INVOCATION_FAILED` until you take the call back with `golem agent revert '<agent>' --number-of-invocations 1`. Check what can go wrong, and `fail` with an error instead.
+`blood test` reports it as `blood trap: division_by_zero in ..unchecked_portion`. In Golem, a method that traps fails with `INTERNAL_AGENT_EXECUTION_FAILED`, and the actor stays `Failed`: every later call answers `INTERNAL_PREVIOUS_INVOCATION_FAILED` until you take the call back with `golem actor revert '<actor>' --number-of-invocations 1`. Check what can go wrong, and `fail` with an error instead.
 
 ## 8. linear
 
@@ -172,7 +172,7 @@ pub fn shown(item: str) -> Option<Grams> needs { Scale } {
 }
 ```
 
-Golem sees simple rules too: when a parameter of an agent method has a type such as `Grams`, Golem refuses a value above 5000 before the method runs. A rule that Golem cannot express, such as `self % 2 == 0`, stops the agent instead; [Values](../agents/values.md) explains which rules to use.
+Golem sees simple rules too: when a parameter of an actor method has a type such as `Grams`, Golem refuses a value above 5000 before the method runs. A rule that Golem cannot express, such as `self % 2 == 0`, stops the actor instead; [Values](../actors/values.md) explains which rules to use.
 
 ## Learn more
 

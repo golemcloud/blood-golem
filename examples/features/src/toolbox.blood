@@ -1,29 +1,29 @@
-/// Calls tools that it knows nothing about, with JSON that comes from outside. A
+/// Calls functions that it knows nothing about, with JSON that comes from outside. A
 /// language model would use them like this.
 namespace features;
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Toolbox {
     fn new(name: str) -> str
 
-    /// The tools that it may use, with their commands.
+    /// The functions that it may use, with their commands.
     fn list(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled }
 
     /// What a command takes, as a JSON Schema in a text.
-    fn schema(mut cx: golem.Cx<str>, tool: str, command: str) -> str fails { golem.Cancelled, Broken }
+    fn schema(mut cx: golem.Cx<str>, function: str, command: str) -> str fails { golem.Cancelled, Broken }
 
     /// Everything else that is known about a command.
-    fn about(mut cx: golem.Cx<str>, tool: str, command: str) -> Vec<str> fails { golem.Cancelled, Broken }
+    fn about(mut cx: golem.Cx<str>, function: str, command: str) -> Vec<str> fails { golem.Cancelled, Broken }
 
     /// Calls a command. `params` is a JSON object.
-    fn call(mut cx: golem.Cx<str>, tool: str, command: str, params: str) -> str
+    fn call(mut cx: golem.Cx<str>, function: str, command: str, params: str) -> str
         fails { golem.Cancelled, Broken }
 
     /// The same with a standard input: the result, and what the command prints.
-    fn run(mut cx: golem.Cx<str>, tool: str, command: str, params: str, stdin: str) -> (str, str, str)
+    fn run(mut cx: golem.Cx<str>, function: str, command: str, params: str, stdin: str) -> (str, str, str)
         fails { golem.Cancelled, Broken }
 
-    /// Sends this many bytes through the tool `say` and what is around it. Returns how
+    /// Sends this many bytes through the function `say` and what is around it. Returns how
     /// many it counted, and how many came back.
     fn flood(mut cx: golem.Cx<str>, bytes: u32) -> (str, u64) fails { golem.Cancelled, Broken }
 
@@ -34,15 +34,18 @@ pub service Toolbox {
     fn differences(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled, Broken }
 }
 
-fn tool_of(name: str) -> golem.ToolType needs { golem.Api } fails { Broken } {
-    match golem.tool_type(name) { .Some(t) => t, .None => fail broken("no tool is called `${name}`") }
+fn function_of(name: str) -> golem.FunctionType needs { golem.Api } fails { Broken } {
+    match golem.function_type(name) { .Some(t) => t, .None => fail broken("no function is called `${name}`") }
 }
 
-fn command_of(t: golem.ToolType, path: str) -> golem.CommandType fails { Broken } {
+fn command_of(t: golem.FunctionType, path: str) -> golem.CommandType fails { Broken } {
     match t.command(path) { .Some(c) => c, .None => fail broken("`${t.name()}` has no command `${path}`") }
 }
 
-fn open_tool(t: golem.ToolType) -> golem.ToolRemote needs { golem.Api } fails { Broken } {
+fn open_function(t: golem.FunctionType) -> golem.FunctionRemote
+    needs { golem.Api }
+    fails { Broken }
+{
     t.open() catch { e => fail broken(std.text.show(e)) }
 }
 
@@ -72,29 +75,29 @@ layer Toolbox.Live: Toolbox needs { golem.Api } {
 
     fn list(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled } {
         let out: Vec<str> = []
-        for t in golem.tool_types() {
+        for t in golem.function_types() {
             out.push("${t.name()} ${t.version()}: ${t.doc()}")
             for c in t.commands() { out.push("${if c.runs { "command" } else { "group" }} `${c.path}` ${c.aliases}") }
         }
         out
     }
 
-    fn schema(mut cx: golem.Cx<str>, tool: str, command: str) -> str fails { golem.Cancelled, Broken } {
-        command_of(tool_of(tool)?, command)?.json_schema().encode()
+    fn schema(mut cx: golem.Cx<str>, function: str, command: str) -> str fails { golem.Cancelled, Broken } {
+        command_of(function_of(function)?, command)?.json_schema().encode()
     }
 
-    fn about(mut cx: golem.Cx<str>, tool: str, command: str) -> Vec<str> fails { golem.Cancelled, Broken } {
-        facts(command_of(tool_of(tool)?, command)?)
+    fn about(mut cx: golem.Cx<str>, function: str, command: str) -> Vec<str> fails { golem.Cancelled, Broken } {
+        facts(command_of(function_of(function)?, command)?)
     }
 
-    fn call(mut cx: golem.Cx<str>, tool: str, command: str, params: str) -> str
+    fn call(mut cx: golem.Cx<str>, function: str, command: str, params: str) -> str
         fails { golem.Cancelled, Broken }
     {
-        let kind = tool_of(tool)?
+        let kind = function_of(function)?
         let c = command_of(kind, command)?
         let args = json(params)?
-        let remote = open_tool(kind)?
-        defer golem.ToolRemote.close(move remote)
+        let remote = open_function(kind)?
+        defer golem.FunctionRemote.close(move remote)
 
         let out = c.fetch(remote, mut cx.io, args) catch {
             golem.Cancelled {} => fail golem.Cancelled {},
@@ -106,14 +109,14 @@ layer Toolbox.Live: Toolbox needs { golem.Api } {
         out.encode()
     }
 
-    fn run(mut cx: golem.Cx<str>, tool: str, command: str, params: str, stdin: str) -> (str, str, str)
+    fn run(mut cx: golem.Cx<str>, function: str, command: str, params: str, stdin: str) -> (str, str, str)
         fails { golem.Cancelled, Broken }
     {
-        let kind = tool_of(tool)?
+        let kind = function_of(function)?
         let c = command_of(kind, command)?
         let args = json(params)?
-        let remote = open_tool(kind)?
-        defer golem.ToolRemote.close(move remote)
+        let remote = open_function(kind)?
+        defer golem.FunctionRemote.close(move remote)
 
         let out = c.run(remote, mut cx.io, args, .Some(std.bytes.of_str(stdin))) catch {
             golem.Cancelled {} => fail golem.Cancelled {},
@@ -125,10 +128,10 @@ layer Toolbox.Live: Toolbox needs { golem.Api } {
     }
 
     fn flood(mut cx: golem.Cx<str>, bytes: u32) -> (str, u64) fails { golem.Cancelled, Broken } {
-        let kind = tool_of("say")?
+        let kind = function_of("say")?
         let c = command_of(kind, "relay")?
-        let remote = open_tool(kind)?
-        defer golem.ToolRemote.close(move remote)
+        let remote = open_function(kind)?
+        defer golem.FunctionRemote.close(move remote)
 
         let args = json("{}")?
         let sent = [(i % 251).to_u8() for i in 0u32..bytes]
@@ -154,7 +157,7 @@ layer Toolbox.Live: Toolbox needs { golem.Api } {
     }
 
     fn differences(mut cx: golem.Cx<str>) -> Vec<str> fails { golem.Cancelled, Broken } {
-        let there = tool_of("grep")?
+        let there = function_of("grep")?
         let here = Grep.describe()
         let out: Vec<str> = []
         for line in there.commands() {

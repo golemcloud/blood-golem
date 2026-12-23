@@ -1,20 +1,20 @@
-/// Log processors: plugins that Golem feeds with the logs of other agents, for
+/// Log processors: plugins that Golem feeds with the logs of other actors, for
 /// example to send them to a monitoring system. `@derive(golem.LogProcessor)`
 /// writes one.
 namespace golem;
 
-/// A part of the log of one agent. A processor that starts to watch an old agent gets
-/// everything that the agent ever wrote in one batch.
+/// A part of the log of one actor. A processor that starts to watch an old actor gets
+/// everything that the actor ever wrote in one batch.
 pub linear struct LogBatch {
-    /// The account that the agent belongs to.
+    /// The account that the actor belongs to.
     pub account: golem.core.types.AccountId,
     /// The parameters of the plugin from `golem.yaml`. Golem 1.6 remembers them for each
-    /// version of the plugin: agents with other parameters for the same version may get
-    /// the ones of the first agent, and changed ones may only count after a restart.
+    /// version of the plugin: actors with other parameters for the same version may get
+    /// the ones of the first actor, and changed ones may only count after a restart.
     pub settings: Vec<(str, str)>,
-    /// The agent, and what Golem knew about it when it sent the entries.
+    /// The actor, and what Golem knew about it when it sent the entries.
     pub metadata: golem.api.host.AgentMetadata,
-    /// The number of the first entry in the agent's log.
+    /// The number of the first entry in the actor's log.
     pub first: u64,
 
     priv entries: Vec<golem.api.oplog.OplogEntry>,
@@ -40,8 +40,8 @@ pub fn LogBatch.new(
     }
 }
 
-/// The agent that wrote the entries.
-pub fn LogBatch.agent(b: LogBatch) -> golem.core.types.AgentId { b.metadata.agent_id.clone() }
+/// The actor that wrote the entries.
+pub fn LogBatch.actor(b: LogBatch) -> golem.core.types.AgentId { b.metadata.agent_id.clone() }
 
 /// The parameter `name` of the plugin.
 pub fn LogBatch.setting(b: LogBatch, name: str) -> Option<str> {
@@ -56,9 +56,9 @@ pub fn LogBatch.len(b: LogBatch) -> u64 { b.entries.len() }
 /// has as well. This empties the batch, so it works only once, also when it fails:
 /// there is no point in repeating it with `golem.retry`.
 ///
-/// Golem reads all entries with the revision that the agent has now. Where a batch
-/// contains an update of the agent, arguments and results before it can be missing.
-/// `golem.read_log` with the same agent and `b.first` uses the right one for each.
+/// Golem reads all entries with the revision that the actor has now. Where a batch
+/// contains an update of the actor, arguments and results before it can be missing.
+/// `golem.read_log` with the same actor and `b.first` uses the right one for each.
 pub fn LogBatch.read(
     mut b: LogBatch,
     f: (u64, golem.api.oplog.PublicOplogEntry) -> () from {} fails E,
@@ -76,7 +76,7 @@ pub fn LogBatch.read(
 
 /// The entries as Golem stores them, for a processor that only passes them on. The
 /// first one has the number `b.first`. This asks Golem nothing, so it also works for an
-/// agent that is gone. It empties the batch like `read`, and each entry has to be
+/// actor that is gone. It empties the batch like `read`, and each entry has to be
 /// closed with `golem.api.oplog.OplogEntry.close`.
 pub fn LogBatch.take_raw(mut b: LogBatch) -> Vec<golem.api.oplog.OplogEntry> fails { LogError } {
     if b.taken { fail LogError.Failed("the entries of this batch have been taken already") }
@@ -106,20 +106,20 @@ pub struct NotProcessed { pub reason: str }
 pub fn Call.of_log(state: u64, move b: LogBatch) -> Call {
     Call {
         request: .ProcessLog,
-        agent: "",
+        actor: "",
         input: new_tree(),
         principal: .Anonymous,
         state,
         snapshot: [],
         types: [],
         reply: .Nothing,
-        tool: ToolPart.none(),
+        function: FunctionPart.none(),
         log: .Some(move b),
     }
 }
 
 /// What the processor `name` has to do: 1 start, 2 process, 3 save, 4 load, 5 nothing.
-/// Golem does not name it, and no agent has an empty name.
+/// Golem does not name it, and no actor has an empty name.
 pub fn Call.log_step(mut c: Call, name: str) -> u32 needs { golem.Api } fails { Cancelled } {
     if c.request is .DescribeLogProcessors {
         let names = if c.reply is .LogProcessors(before) { before.clone() } else { [] }
@@ -127,7 +127,7 @@ pub fn Call.log_step(mut c: Call, name: str) -> u32 needs { golem.Api } fails { 
         c.answer(.LogProcessors(names))
         return 5
     }
-    if !c.agent.is_empty() { return 5 }
+    if !c.actor.is_empty() { return 5 }
     let step = match c.request {
         .Start => 1u32,
         .ProcessLog => 2,

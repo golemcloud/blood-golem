@@ -13,7 +13,7 @@ namespace golem.sql;
 ///   they stand in. This layer does not notice that.
 /// - `exec_script` does not undo the first statements when a later one fails.
 /// - When a crash of Golem interrupts a commit before MySQL has seen it, Golem asks
-///   for its outcome again and again, and the agent does not go on.
+///   for its outcome again and again, and the actor does not go on.
 pub layer MysqlDb(address: str): sql.Db, Mysql needs { golem.Api } {
     let c: Keeper = new_connection()
     defer mysql_close(c)

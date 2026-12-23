@@ -1,22 +1,22 @@
 ---
 name: golem-trigger-agent-blood
-description: Triggers a method of an agent of a Blood Golem application from the command line without waiting for the result, with `golem agent invoke --trigger`, and makes calls happen once with an idempotency key. Use when asked to trigger, enqueue or fire and forget an agent invocation from the shell, or to repeat a CLI call safely.
+description: Triggers a method of an actor (agent) of a Blood Golem application from the command line without waiting for the result, with `golem actor invoke --trigger`, and makes calls happen once with an idempotency key. Use when asked to trigger, enqueue or fire and forget an actor invocation from the shell, or to repeat a CLI call safely.
 ---
 
-# Triggering a call with `golem agent invoke --trigger`
+# Triggering a call with `golem actor invoke --trigger`
 
 ```shell
-golem agent invoke --trigger 'Stock("oil")' refill 5
+golem actor invoke --trigger 'Stock("oil")' refill 5
 ```
 
-`--trigger` (`-t`) puts the call into the agent's queue and returns at once with `Triggered invocation`. The agent runs it in its turn; its result is not shown. Without `--trigger`, `golem agent invoke` waits and prints the result, such as `{ ok: 7 }`.
+`--trigger` (`-t`) puts the call into the actor's queue and returns at once with `Triggered invocation`. The actor runs it in its turn; its result is not shown. Without `--trigger`, `golem actor invoke` waits and prints the result, such as `{ ok: 7 }`.
 
 ## Arguments
 
-- The agent id is `Type(parameters of new)`, quoted for the shell. Leave out parameters that Golem fills in, such as `golem.Settings<T>`.
+- The actor id is `Type(parameters of new)`, quoted for the shell. Leave out parameters that Golem fills in, such as `golem.Settings<T>`.
 - Then the method's name as written in Blood, and one shell argument for each parameter in order. A method without parameters takes none.
 - Values are in the CLI's fallback TypeScript syntax: `'"tea"'` for a text, `5`, `'["tea", "jam"]'`, `'{ note: "tea", by: 2, tags: ["a"] }'`. See `golem-create-agent-instance-blood` for more, and for the values it cannot read.
-- Put `--` before a negative number: `golem agent invoke -t 'Ledger("shop")' book -- -120`.
+- Put `--` before a negative number: `golem actor invoke -t 'Ledger("shop")' book -- -120`.
 - If the component is not deployed yet, `golem deploy --yes` first.
 
 ## Doing it once
@@ -24,8 +24,8 @@ golem agent invoke --trigger 'Stock("oil")' refill 5
 Every call has an idempotency key. With `-i KEY` you choose it, and Golem runs a call with the same key only once. Repeating the command, for example after a lost connection, does not refill twice:
 
 ```shell
-golem agent invoke -i refill-oil-1 'Stock("oil")' refill 100
-golem agent invoke -i refill-oil-1 'Stock("oil")' refill 100
+golem actor invoke -i refill-oil-1 'Stock("oil")' refill 100
+golem actor invoke -i refill-oil-1 'Stock("oil")' refill 100
 ```
 
 Both print `116` here: the second returns the first result. `-i -` asks for a new key, which the CLI prints.
@@ -36,4 +36,4 @@ Both print `116` here: the second returns the first result. `-i -` asks for a ne
 
 ## From code
 
-An agent triggers with `client.m_call(..).trigger()`: see `golem-fire-and-forget-blood`.
+An actor triggers with `client.m_call(..).trigger()`: see `golem-fire-and-forget-blood`.

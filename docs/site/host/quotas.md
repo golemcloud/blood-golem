@@ -1,6 +1,6 @@
 # Quotas
 
-A quota limits a resource that all agents of an environment share, such as calls to a paid API or tokens of a language model. Each piece of work reserves what it may need, reports what it used, and Golem rejects or holds back work when the resource is used up.
+A quota limits a resource that all actors of an environment share, such as calls to a paid API or tokens of a language model. Each piece of work reserves what it may need, reports what it used, and Golem rejects or holds back work when the resource is used up.
 
 ## A budget of model tokens
 
@@ -51,7 +51,7 @@ fn summarize(mut cx: golem.Cx<str>, text: str, most: u64) -> str fails { golem.C
 Each call below uses 10 tokens, so three of them fit into the budget of 30 a minute:
 
 ```shell
-golem agent invoke 'Summarizer("news")' summarize '"the kettle boils water quickly and then it switches off"' 10
+golem actor invoke 'Summarizer("news")' summarize '"the kettle boils water quickly and then it switches off"' 10
 ```
 
 The first three answer `{ ok: "the kettle boils water quickly" }`. The fourth answers `{ error: { retryInSeconds: 60 } }`.
@@ -67,8 +67,8 @@ The first three answer `{ ok: "the kettle boils water quickly" }`. The fourth an
 `enforcementAction` says what happens when there is not enough:
 
 - `reject`: `reserve` fails with `golem.QuotaExceeded`, whose `wait` tells when to try again, if Golem knows.
-- `throttle`: `reserve` waits until there is enough. It takes no `golem.Io`, so this wait holds up the whole agent: it cannot be raced against a timer or anything else, and a cancellation does not end it. Use `reject` when the agent must stay able to give up.
-- `terminate`: Golem stops the agent.
+- `throttle`: `reserve` waits until there is enough. It takes no `golem.Io`, so this wait holds up the whole actor: it cannot be raced against a timer or anything else, and a cancellation does not end it. Use `reject` when the actor must stay able to give up.
+- `terminate`: Golem stops the actor.
 
 The examples on this page use `Rate` with `reject`. `golem resource list` and `golem resource get model-tokens` show the definitions, and `golem resource update` changes one.
 
@@ -95,9 +95,9 @@ fn summarize_by_hand(mut io: golem.Io, tokens: golem.Quota, text: str, most: u64
 
 `Reservation.close` gives a reservation up without a report: all of it counts as used. A quota cannot be closed, merged or sent while a reservation of it is open; the borrow checker refuses that.
 
-## Handing a budget to another agent
+## Handing a budget to another actor
 
-`golem.Quota` is a value that can travel to another agent as an argument or a result. `split(expected)` makes a new quota for the same resource and moves part of the expected use to it. The receiver takes it as `move tokens: golem.Quota` and closes it when done:
+`golem.Quota` is a value that can travel to another actor as an argument or a result. `split(expected)` makes a new quota for the same resource and moves part of the expected use to it. The receiver takes it as `move tokens: golem.Quota` and closes it when done:
 
 <!-- snippet: docs/snippets/host/src/summarizer.blood#split -->
 ```blood
@@ -117,12 +117,12 @@ fn summarize_for_me(mut cx: golem.Cx<str>, summarizer: str, text: str) -> str fa
 }
 ```
 
-`golem agent invoke 'Editor("desk")' summarize_for_me '"news"' '"the kettle boils water quickly and then it switches off"'` answers `{ ok: "the kettle boils water quickly" }`, with tokens from the editor's part of the budget. `merge` takes back a part that `split` made, when it comes back.
+`golem actor invoke 'Editor("desk")' summarize_for_me '"news"' '"the kettle boils water quickly and then it switches off"'` answers `{ ok: "the kettle boils water quickly" }`, with tokens from the editor's part of the budget. `merge` takes back a part that `split` made, when it comes back.
 
 ## Expected use
 
-`Quota.new(name, expected)` takes the amount that a reservation usually needs. Golem uses it to share the resource fairly among the agents. `split` cannot move more than the quota expects.
+`Quota.new(name, expected)` takes the amount that a reservation usually needs. Golem uses it to share the resource fairly among the actors. `split` cannot move more than the quota expects.
 
 ::: tip Seen in Golem 1.6.5
-After several `kill -9` of the agent's executor in a row, with a used-up `Rate` quota, `reserve` waited 49 seconds for the refill instead of rejecting. Without the crashes it rejects within a tenth of a second. Golem 1.6.6 changed how waiting reservations wake up; we have not tried this case again.
+After several `kill -9` of the actor's executor in a row, with a used-up `Rate` quota, `reserve` waited 49 seconds for the refill instead of rejecting. Without the crashes it rejects within a tenth of a second. Golem 1.6.6 changed how waiting reservations wake up; we have not tried this case again.
 :::

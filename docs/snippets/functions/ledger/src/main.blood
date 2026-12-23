@@ -1,0 +1,27 @@
+// snippet: main
+/// The entry point of the component.
+namespace docs_ledger.main;
+
+/// Everything this component offers.
+layer App: golem.Component needs { golem.Api, docs_ledger.Ledger } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_ledger.Ledger.serve(mut call)? }
+}
+
+/// The address of the database, from a variable that `golem.yaml` sets for the actor.
+fn address() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LEDGER_DATABASE") { .Some(url) => url, .None => "" }
+}
+
+/// Golem enters the component here. `MysqlDb` is the `sql.Db` of the layers inside it.
+/// Its connection opens with the first statement.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine } {
+            provide { golem.sql.MysqlDb(address()), docs_ledger.Ledger.Live, App } {
+                golem.entry.dispatch(export, state, args)
+            }
+        }
+    }
+}
+// end: main

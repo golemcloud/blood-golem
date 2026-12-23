@@ -12,7 +12,7 @@ namespace golem;
 /// What Golem would refuse in the type `T` and in the types it is made of.
 pub fn check_schema<T: Schema + ?Discard>() -> Vec<str> { check_graph(graph_of<T>()) }
 
-/// The same for every type of a graph, such as `AgentType.schema`.
+/// The same for every type of a graph, such as `ActorType.schema`.
 pub fn check_graph(g: golem.core.types.SchemaGraph) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..g.defs.len() {

@@ -1,10 +1,10 @@
 /// Logging and tracing with Blood's own `std.Log`. `golem.Log`, part of
-/// `golem.Machine`, writes the events to the agent's log and turns spans into
+/// `golem.Machine`, writes the events to the actor's log and turns spans into
 /// Golem's spans.
 namespace docs_host;
 
 /// Keeps a room warm.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Thermostat {
     fn new(room: str) -> str
 

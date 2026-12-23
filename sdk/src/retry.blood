@@ -220,7 +220,7 @@ pub struct RetryRule {
     pub priority: u32 = 0,
 }
 
-/// Adds the rule to this agent, or replaces the one with its name.
+/// Adds the rule to this actor, or replaces the one with its name.
 pub fn set_retry(rule: RetryRule) needs { golem.Api } {
     golem.api.retry.set_retry_policy(
         golem.api.retry.NamedRetryPolicy {
@@ -235,10 +235,10 @@ pub fn set_retry(rule: RetryRule) needs { golem.Api } {
 pub fn remove_retry(name: str) needs { golem.Api } { golem.api.retry.remove_retry_policy(name) }
 
 /// Uses the rule while `f` runs, and then the earlier one with its name.
-/// It applies to the whole agent, so other invocations see it as well.
+/// It applies to the whole actor, so other invocations see it as well.
 ///
 /// Pick a name of your own. An earlier rule that came from the environment is
-/// kept by this agent afterwards, so it no longer follows changes that somebody
+/// kept by this actor afterwards, so it no longer follows changes that somebody
 /// makes to it there.
 pub fn with_retry<R: ?Discard>(rule: RetryRule, f: () -> R from {} fails E) -> R needs { golem.Api } fails E {
     let before = golem.api.retry.get_retry_policy_by_name(rule.name)
@@ -269,7 +269,7 @@ fn rule_of(p: golem.api.retry.NamedRetryPolicy) -> RetryRule {
     }
 }
 
-/// Every rule that applies to this agent: its own ones, and those of the
+/// Every rule that applies to this actor: its own ones, and those of the
 /// environment it is deployed to.
 pub fn retry_rules() -> Vec<RetryRule> needs { golem.Api } {
     [rule_of(p) for p in golem.api.retry.get_retry_policies()]
@@ -308,7 +308,7 @@ pub fn find_retry(
 }
 
 // ---------------------------------------------------------------------------
-// Trying again in the agent
+// Trying again in the actor
 // ---------------------------------------------------------------------------
 
 /// Why `retry` ended without a result. Both hold the failure of the last attempt.
@@ -328,8 +328,8 @@ pub enum RetryError<X> {
 /// let sent = golem.retry<Receipt, Refused>(mut io, policy) { mut io => try send(mut io, letter) }?
 /// ```
 ///
-/// Golem picks and records each delay, so an agent that recovers goes on with
-/// the attempt it was at. Other invocations of the agent wait until the last attempt.
+/// Golem picks and records each delay, so an actor that recovers goes on with
+/// the attempt it was at. Other invocations of the actor wait until the last attempt.
 ///
 /// Only an answered `.Err` is tried again. A failure that leaves `work` with `?`
 /// goes on to the caller at once.

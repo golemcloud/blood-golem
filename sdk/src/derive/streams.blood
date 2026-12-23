@@ -7,11 +7,11 @@ namespace golem;
 ///
 /// - `PUT <path>`: starts a call and tells its URL, `<path>/invocations/<call>`.
 ///   `PUT` to such a URL starts the call with that name.
-///   All methods of an agent share these names.
+///   All methods of an actor share these names.
 /// - `<path>/invocations/<call>/streams/<stream>`: `GET` reads and `POST` writes.
 ///
 /// A call goes on until its streams have ended, and until then Golem does not start
-/// another call of the same agent. Use an agent, or a phantom, for each client.
+/// another call of the same actor. Use an actor, or a phantom, for each client.
 ///
 /// The first URL is for `PUT` with any other verb, too. This attribute changes what is
 /// not right yet:
@@ -61,7 +61,7 @@ fn check_slot_type(of: str, value: str) fails { std.meta.Refused } {
 }
 
 /// `item` for a stream at `ty`.
-fn AgentPlan.slot(p: AgentPlan, of: str, input: bool, name: str, item: std.meta.Ty) -> StreamSlot fails { std.meta.Refused } {
+fn ActorPlan.slot(p: ActorPlan, of: str, input: bool, name: str, item: std.meta.Ty) -> StreamSlot fails { std.meta.Refused } {
     if argument_of(p.s, item, "golem.Stream").is_some() {
         fail golem.derive.refuse(of, "the items of `${name}` are streams, which an endpoint cannot serve")
     }
@@ -76,7 +76,7 @@ fn AgentPlan.slot(p: AgentPlan, of: str, input: bool, name: str, item: std.meta.
 
 /// Whether a value of this type can hold a stream. This looks into structs, but not
 /// deeper than `depth`, because types can hold themselves.
-fn AgentPlan.holds_stream(p: AgentPlan, ty: std.meta.Ty, depth: u32) -> bool {
+fn ActorPlan.holds_stream(p: ActorPlan, ty: std.meta.Ty, depth: u32) -> bool {
     if mentions(p.s, ty, "golem.Stream") { return true }
     if depth == 0 { return false }
 
@@ -96,7 +96,7 @@ fn AgentPlan.holds_stream(p: AgentPlan, ty: std.meta.Ty, depth: u32) -> bool {
 }
 
 /// The streams of a method, for its endpoints. Without any, this is empty.
-fn AgentPlan.stream_slots(p: AgentPlan, m: AgentMethod) -> Vec<StreamSlot> fails { std.meta.Refused } {
+fn ActorPlan.stream_slots(p: ActorPlan, m: ActorMethod) -> Vec<StreamSlot> fails { std.meta.Refused } {
     let out: Vec<StreamSlot> = []
     for q in m.params {
         if argument_of(p.s, q.ty, "golem.Stream") is .Some(item) && !q.injected() {
@@ -156,7 +156,7 @@ fn AgentPlan.stream_slots(p: AgentPlan, m: AgentMethod) -> Vec<StreamSlot> fails
 }
 
 /// Refuses a path that gets in the way of what Golem adds to it.
-fn AgentPlan.check_stream_path(p: AgentPlan, m: AgentMethod, path: str) fails { std.meta.Refused } {
+fn ActorPlan.check_stream_path(p: ActorPlan, m: ActorMethod, path: str) fails { std.meta.Refused } {
     let mount = read_route(std.meta.attr_str(p.options, "mount", "")?, "mount")?
     let route = read_route(path, m.name)?
     if !route.rest.is_empty() {
@@ -203,9 +203,9 @@ fn maybe_flag(args: Vec<std.meta.AttrArg>, key: str) -> u32 fails { std.meta.Ref
 }
 
 /// Checks the streams of the last method, and adds what `@golem.streams` says.
-fn AgentPlan.about_streams(
-    mut p: AgentPlan,
-    m: AgentMethod,
+fn ActorPlan.about_streams(
+    mut p: ActorPlan,
+    m: ActorMethod,
     served: bool,
     mut steps: Vec<std.meta.Expr>,
 ) fails { std.meta.Refused } {
@@ -250,7 +250,7 @@ fn AgentPlan.about_streams(
         let name = p.str(slot.name)
         let alias = p.str(match names[i] { .Some(name) => name.clone(), .None => "" })
         let kind = p.str(match types[i] { .Some(ty) => ty.clone(), .None => "" })
-        steps.push(p.call("AgentInfo.stream_slot", [], [info, input, name, alias, kind])?)
+        steps.push(p.call("ActorInfo.stream_slot", [], [info, input, name, alias, kind])?)
     }
 
     let write = maybe_flag(args, "write")?
@@ -268,5 +268,5 @@ fn AgentPlan.about_streams(
     let numbers = [write, maybe_flag(args, "delete")?, maybe_flag(args, "delete_call")?, readers.to_u32(), writes.to_u32()]
     let given: Vec<std.meta.CallArg> = [info]
     for n in numbers { given.push(golem.derive.read(golem.derive.num32(mut p.b, n))) }
-    steps.push(p.call("AgentInfo.stream_rules", [], move given)?)
+    steps.push(p.call("ActorInfo.stream_rules", [], move given)?)
 }

@@ -1,6 +1,6 @@
 /// Permission cards. A card is the right to do some things, for example to
 /// read a secret or to reach a server. Golem keeps the cards and checks them;
-/// an agent holds handles to them in its wallet.
+/// an actor holds handles to them in its wallet.
 ///
 /// A card can only be made from another one, and never allows more than that:
 ///
@@ -46,7 +46,7 @@ pub fn Grant.of(g: Grant, owner: str) -> Grant {
     out
 }
 
-/// The same grant for the agents that match `recipient`.
+/// The same grant for the actors that match `recipient`.
 pub fn Grant.to(g: Grant, recipient: str) -> Grant {
     let out = g.clone()
     out.recipient = recipient.clone()
@@ -113,7 +113,7 @@ pub fn grant_classes() -> Vec<(str, Vec<str>)> needs { golem.Api } {
 pub struct Concrete {}
 
 /// A `Template` has places such as `?agent` that every holder fills in. The
-/// card that `golem.yaml` gives to an agent is one.
+/// card that `golem.yaml` gives to an actor is one.
 pub struct Template {}
 
 /// A `Scope` card can be lent to a call. It ends with the invocation that made
@@ -132,7 +132,7 @@ pub linear struct Card<K> { priv raw: golem.core.types.PermissionCard }
 pub enum NewCard { Concrete(Card<Concrete>), Template(Card<Template>) }
 
 /// A card in the wallet. `Scope` is the one that the caller of the current
-/// invocation lent, which shows up when the agent may inspect cards.
+/// invocation lent, which shows up when the actor may inspect cards.
 pub enum WalletCard { Concrete(Card<Concrete>), Template(Card<Template>), Scope(Card<Scope>) }
 
 pub fn Card.close<K>(move c: Card<K>) needs { golem.Api } {
@@ -163,7 +163,7 @@ fn new_card_of(move c: golem.permissions.types.PersistentCard) -> NewCard {
     }
 }
 
-/// The cards of this agent.
+/// The cards of this actor.
 pub fn wallet() -> Vec<WalletCard> needs { golem.Api } {
     let out = Vec.new_linear<WalletCard>()
     Vec.drain_with(golem.permissions.wallet.self_wallet()) { move c =>
@@ -304,13 +304,13 @@ fn scope_of(
 // Giving cards away and taking them back
 // ---------------------------------------------------------------------------
 
-/// Puts the card into the wallet of `agent`. The handle is gone afterwards,
+/// Puts the card into the wallet of `actor`. The handle is gone afterwards,
 /// also when Golem refuses.
 pub fn Card.install<K: Lasting>(
     move c: Card<K>,
-    agent: golem.core.types.AgentId,
+    actor: golem.core.types.AgentId,
 ) needs { golem.Api } fails { golem.permissions.types.PermissionError } {
-    golem.permissions.wallet.install_card(Card.into_raw<K>(move c), .Agent(agent.clone()))?
+    golem.permissions.wallet.install_card(Card.into_raw<K>(move c), .Agent(actor.clone()))?
 }
 
 /// Ends the card and every card made from it, wherever they are. Returns how

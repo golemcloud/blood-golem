@@ -1,13 +1,13 @@
 # Log processors
 
-A log processor is a plugin that Golem feeds with the log of other agents: every invocation, every result, every line they log. Use one to send what agents do to a monitoring system, or to audit them. In Blood it is a `service` with `@derive(golem.LogProcessor)`, in a component of its own.
+A log processor is a plugin that Golem feeds with the log of other actors: every invocation, every result, every line they log. Use one to send what actors do to a monitoring system, or to audit them. In Blood it is a `service` with `@derive(golem.LogProcessor)`, in a component of its own.
 
 ## A processor that reports methods
 
-<!-- snippet: docs/snippets/tools/processor/src/activity.blood#processor -->
+<!-- snippet: docs/snippets/functions/processor/src/activity.blood#processor -->
 ```blood
-/// A plugin that tells a web server which methods the agents have started.
-namespace docs_tools_processor;
+/// A plugin that tells a web server which methods the actors have started.
+namespace docs_functions_processor;
 
 /// What the processor remembers between two batches. Golem saves it now and then.
 @derive(std.Json)
@@ -16,8 +16,8 @@ pub struct Seen { pub batches: u64 }
 /// One report to the server.
 @derive(std.Json)
 pub struct Report {
-    pub agent: str,
-    /// The number of the first entry: with `agent` it tells a repeated report apart.
+    pub actor: str,
+    /// The number of the first entry: with `actor` it tells a repeated report apart.
     pub first: u64,
     pub started: Vec<str>,
 }
@@ -56,7 +56,7 @@ pub layer Activity.Live: Activity needs { golem.Api } {
         cx.with_state { mut seen => seen.batches = seen.batches + 1 }
         if methods.is_empty() { return }
 
-        let report = Report { agent: batch.agent().agent_id, first: batch.first, started: methods }
+        let report = Report { actor: batch.actor().agent_id, first: batch.first, started: methods }
         let answer = golem.HttpRequest.post(url).json(report).send(mut cx.io) catch {
             golem.Cancelled {} => fail golem.Cancelled {},
             _ => fail refused("the server does not answer"),
@@ -71,19 +71,19 @@ pub layer Activity.Live: Activity needs { golem.Api } {
 
 The component has the processor and nothing else:
 
-<!-- snippet: docs/snippets/tools/processor/src/main.blood#processor-main -->
+<!-- snippet: docs/snippets/functions/processor/src/main.blood#processor-main -->
 ```blood
 /// The entry point of the plugin. A component with a log processor has nothing else.
-namespace docs_tools_processor.main;
+namespace docs_functions_processor.main;
 
-layer App: golem.Component needs { golem.Api, docs_tools_processor.Activity } {
-    fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_tools_processor.Activity.serve(mut call)? }
+layer App: golem.Component needs { golem.Api, docs_functions_processor.Activity } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_functions_processor.Activity.serve(mut call)? }
 }
 
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
-        provide { golem.Machine, docs_tools_processor.Activity.Live, App } { golem.entry.dispatch(export, state, args) }
+        provide { golem.Machine, docs_functions_processor.Activity.Live, App } { golem.entry.dispatch(export, state, args) }
     }
 }
 ```
@@ -91,21 +91,21 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 The receiver gets one report for each batch with a new invocation:
 
 ```json
-{"agent":"Editor(\"watched\")","first":4,"started":["new"]}
-{"agent":"Editor(\"watched\")","first":23,"started":["longest"]}
-{"agent":"Editor(\"watched\")","first":88,"started":["count"]}
+{"actor":"Editor(\"watched\")","first":4,"started":["new"]}
+{"actor":"Editor(\"watched\")","first":23,"started":["longest"]}
+{"actor":"Editor(\"watched\")","first":88,"started":["count"]}
 ```
 
 ## The service has two operations
 
-`new` returns the state, which derives `std.Json`: Golem saves it after every ten batches, so that the processor recovers faster. `process` gets a `golem.LogBatch`, a part of the log of one agent:
+`new` returns the state, which derives `std.Json`: Golem saves it after every ten batches, so that the processor recovers faster. `process` gets a `golem.LogBatch`, a part of the log of one actor:
 
 - `batch.read() { number, entry => .. }` calls the block for each entry, in the same form that `golem.read_log` has. It empties the batch, so it works once.
 - `batch.setting("url")` reads a parameter of the plugin from `golem.yaml`.
-- `batch.agent()` is the agent, `batch.metadata` what Golem knew about it, and `batch.first` the number of the first entry.
+- `batch.actor()` is the actor, `batch.metadata` what Golem knew about it, and `batch.first` the number of the first entry.
 - `batch.take_raw()` gives the entries as Golem stores them, for a processor that only passes them on.
 
-Golem may run several instances of the processor at the same time, also for the same agent, so the state is only good for what may be incomplete, such as a count.
+Golem may run several instances of the processor at the same time, also for the same actor, so the state is only good for what may be incomplete, such as a count.
 
 ## A component of its own
 
@@ -115,7 +115,7 @@ In an application, `./golem-blood component` adds a package for it:
 ./golem-blood component activity activity
 ```
 
-It copies the agent template. Replace the files in `activity/src` with the processor, and add the component with the template `blood-log-processor` instead of `blood`. Leave out the agent that the command suggests:
+It copies the actor template. Replace the files in `activity/src` with the processor, and add the component with the template `blood-log-processor` instead of `blood`. Leave out the actor that the command suggests:
 
 ```yaml
 components:
@@ -124,7 +124,7 @@ components:
     templates: blood-log-processor
 ```
 
-The other template does not build it: `this package has a golem.LogProcessor, but it is built as 'agents'`.
+The other template does not build it: `this package has a golem.LogProcessor, but it is built as 'actors'`.
 
 ## Register, grant and install the plugin
 
@@ -140,7 +140,7 @@ Then describe the plugin in a file, and register it:
 ```yaml
 name: activity
 version: "1.0.0"
-description: Tells a web server which methods the agents have started
+description: Tells a web server which methods the actors have started
 icon: icon.svg
 homepage: https://example.com/activity
 specs:
@@ -165,7 +165,7 @@ curl -X POST "http://localhost:9881/v1/envs/$ENVIRONMENT_ID/plugins" \
   -d "{\"pluginRegistrationId\": \"$PLUGIN_ID\"}"
 ```
 
-Now `golem.yaml` installs it for the agents to watch, with its parameters:
+Now `golem.yaml` installs it for the actors to watch, with its parameters:
 
 ```yaml
 agents:
@@ -177,28 +177,28 @@ agents:
           url: http://127.0.0.1:18397/activity
 ```
 
-After `golem deploy --yes`, agents of that type that are created afterwards send their logs. Agents that existed before stay on their old revision of the component, which has no plugin.
+After `golem deploy --yes`, actors of that type that are created afterwards send their logs. Actors that existed before stay on their old revision of the component, which has no plugin.
 
-## Switching it off for one agent
+## Switching it off for one actor
 
 ```shell
-golem agent deactivate-plugin --plugin-name activity 'Editor("watched")'
-golem agent activate-plugin --plugin-name activity 'Editor("watched")'
+golem actor deactivate-plugin --plugin-name activity 'Editor("watched")'
+golem actor activate-plugin --plugin-name activity 'Editor("watched")'
 ```
 
-What the agent does while the plugin is off is never sent: after `activate-plugin` the processor gets only new entries.
+What the actor does while the plugin is off is never sent: after `activate-plugin` the processor gets only new entries.
 
 ## A failed batch is lost
 
 Golem does not hand a batch over again when `process` fails with it.
 
 - A processor that fails with `golem.NotProcessed { reason }` loses that batch. Golem writes the reason into the log of the processor and goes on with the next one. What `process` changed in the state stays. The example fails when the server answers with a status outside 200 to 299, so that the reason is in the log, but the report of that batch is not sent again.
-- A crash of Golem in the middle of `process` goes on where it was, but a report can arrive twice. The second one is about the same entries, so `agent` and `first` tell the receiver that it knows it already. Do not use the header `idempotency-key` for this, which Golem adds to HTTP requests: when the processor and the agents belong to different applications, Golem 1.6 can process a batch twice after a crash, and the two requests have different keys.
-- The numbers of two batches of an agent can have a gap, where Golem has written entries only for itself.
-- A processor that starts to watch an old agent gets everything that the agent ever wrote, in one batch.
+- A crash of Golem in the middle of `process` goes on where it was, but a report can arrive twice. The second one is about the same entries, so `actor` and `first` tell the receiver that it knows it already. Do not use the header `idempotency-key` for this, which Golem adds to HTTP requests: when the processor and the actors belong to different applications, Golem 1.6 can process a batch twice after a crash, and the two requests have different keys.
+- The numbers of two batches of an actor can have a gap, where Golem has written entries only for itself.
+- A processor that starts to watch an old actor gets everything that the actor ever wrote, in one batch.
 
 ::: danger Golem 1.6: a trap stops the processor for good
 - After a trap, such as a failed `assert` or an index out of range, Golem does not use the processor again, and later logs are lost. Check what you read, and fail with `golem.NotProcessed` instead.
-- Golem remembers the parameters of a plugin for each version: agents with other parameters for the same version may get the ones of the first agent. Register a new version to change them.
-- Golem decodes all entries of a batch with the revision that the agent has now. Where a batch contains an update of the agent, arguments and results before it can be missing. `golem.read_log` with the same agent and `batch.first` uses the right revision for each entry.
+- Golem remembers the parameters of a plugin for each version: actors with other parameters for the same version may get the ones of the first actor. Register a new version to change them.
+- Golem decodes all entries of a batch with the revision that the actor has now. Where a batch contains an update of the actor, arguments and results before it can be missing. `golem.read_log` with the same actor and `batch.first` uses the right revision for each entry.
 :::

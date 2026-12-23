@@ -1,8 +1,8 @@
-/// Phantoms: agents with the same parameters, which only their ids tell apart.
+/// Phantoms: actors with the same parameters, which only their ids tell apart.
 namespace features;
 
 /// Counts, and knows which one it is.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Twin {
     fn new(name: str) -> u32
 
@@ -15,8 +15,8 @@ pub service Twin {
 }
 
 /// The same for one call only. Every call gets a new one.
-@derive(golem.Agent)
-@golem.Agent(ephemeral: true)
+@derive(golem.Actor)
+@golem.Actor(ephemeral: true)
 pub service Moment {
     fn new(name: str) -> u32
     fn count(mut state: u32) -> (u32, Option<std.Uuid>) fails { Broken }
@@ -40,11 +40,11 @@ layer Twin.Live: Twin needs { golem.Api } {
         let (a, b) = (golem.new_uuid(), golem.new_uuid())
         expect(mut wrong, "first", ask_twin(mut cx.io, name, .Some(a))? == (1, .Some(a)))
         expect(mut wrong, "other", ask_twin(mut cx.io, name, .Some(b))? == (1, .Some(b)))
-        // The id leads back to the same agent, through a new client.
+        // The id leads back to the same actor, through a new client.
         expect(mut wrong, "again", ask_twin(mut cx.io, name, .Some(a))? == (2, .Some(a)))
         expect(mut wrong, "plain", ask_twin(mut cx.io, name, .None)? == (1, .None))
 
-        // One client, but another agent for each call.
+        // One client, but another actor for each call.
         let moment = Moment.Client.new(name)?
         defer Moment.Client.close(move moment)
         let one = moment.count(mut cx.io)?

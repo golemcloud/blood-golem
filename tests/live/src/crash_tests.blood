@@ -4,7 +4,7 @@ namespace live;
 
 /// Kills the server while the call runs.
 fn crash_during(c: Call) needs { Machine } fails { Wrong } {
-    ok("${c.agent.id} ended before the crash", c.is_running())?
+    ok("${c.actor.id} ended before the crash", c.is_running())?
     crash()?
 }
 
@@ -26,7 +26,7 @@ test "crash/durable step" {
     }
 }
 
-/// An agent goes on after failures that it has recorded. One that a failure has stopped
+/// An actor goes on after failures that it has recorded. One that a failure has stopped
 /// needs a revert, as without a crash.
 test "crash/failed steps" {
     provide { std.sys.Host, Watched("crash/failed steps") } {
@@ -59,7 +59,7 @@ test "crash/webhook" {
         let path = address[address.find("/webhooks/")?..].clone()
         let ring = web("POST", path, [("Content-Type", "text/plain")], "late")?
         ok("the webhook answers ${ring.pair()}", ring.status < 300)?
-        same("what the agent got", next.value()?, text("late"))?
+        same("what the actor got", next.value()?, text("late"))?
     }
 }
 
@@ -67,7 +67,7 @@ test "crash/webhook" {
 test "crash/attempts" {
     provide { std.sys.Host, Watched("crash/attempts") } {
         let s = stubborn()?
-        // Golem writes its log when the agent sleeps, which it does for more than 10 seconds.
+        // Golem writes its log when the actor sleeps, which it does for more than 10 seconds.
         let insisting = s.start("insist", ["3", "12000"])?
         s.logs("attempt 2", 1)?
         crash_during(insisting)?
@@ -77,10 +77,10 @@ test "crash/attempts" {
     }
 }
 
-/// Each number of a stream between two agents arrives once. The sender can even have lost
+/// Each number of a stream between two actors arrives once. The sender can even have lost
 /// another reader before: GOL-2372.
-test "crash/stream between agents" {
-    provide { std.sys.Host, Watched("crash/stream between agents") } {
+test "crash/stream between actors" {
+    provide { std.sys.Host, Watched("crash/stream between actors") } {
         let name = new_name()?
         let l = named("features", "Listener", name)?
         let s = named("features", "Streamer", name)?
@@ -98,13 +98,13 @@ test "crash/stream between agents" {
     }
 }
 
-/// Agents that have waited for a stream next to other things recover, also when a number
+/// Actors that have waited for a stream next to other things recover, also when a number
 /// arrived that they did not read: GOL-2373.
 test "crash/waiting next to a stream" {
     provide { std.sys.Host, Watched("crash/waiting next to a stream") } {
-        let all: Vec<Agent> = []
+        let all: Vec<Actor> = []
         for (method, args) in [("juggle", ["60", "10", "10"].to_vec()), ("leave_early", ["50"].to_vec()), ("leave_early", ["2000"].to_vec())] {
-            let r = agent("Relay")?
+            let r = actor("Relay")?
             let _ = r.call(method, args)?
             all.push(r)
         }
@@ -120,7 +120,7 @@ test "crash/durable streams" {
         let (from, to) = ("${p}/count/60/invocations/a", "${p}/total/invocations/b")
         let _ = put("${from}?pause=250")?
         let _ = web("PUT", to, [("Content-Type", "application/json")], r#"{"start":"0"}"#)?
-        let (reader, writer) = (agent("Plumber")?, agent("Plumber")?)
+        let (reader, writer) = (actor("Plumber")?, actor("Plumber")?)
         let reading = reader.start("receive", [full("${from}/streams/$$result")?, "false"])?
         let writing = writer.start("send", [full("${to}/streams/numbers")?, up_to(40), "400", "true"])?
         reader.reaches(20)?
@@ -135,10 +135,10 @@ test "crash/durable streams" {
     }
 }
 
-/// Input and output of a tool survive.
-test "crash/tool" {
-    provide { std.sys.Host, Watched("crash/tool") } {
-        let s = agent("Shell")?
+/// Input and output of a function survive.
+test "crash/function" {
+    provide { std.sys.Host, Watched("crash/function") } {
+        let s = actor("Shell")?
         let lines = 20000u64
         let flood = s.start("flood", ["${lines}"])?
         s.reaches(3000)?
@@ -149,10 +149,10 @@ test "crash/tool" {
     }
 }
 
-/// The same with middleware around the tool.
-test "crash/tool with middleware" {
-    provide { std.sys.Host, Watched("crash/tool with middleware") } {
-        let t = agent("Toolbox")?
+/// The same with middleware around the function.
+test "crash/function with middleware" {
+    provide { std.sys.Host, Watched("crash/function with middleware") } {
+        let t = actor("Toolbox")?
         let flood = t.start("flood", ["60000000"])?
         t.reaches(1500)?
         crash_during(flood)?
@@ -161,11 +161,11 @@ test "crash/tool with middleware" {
         if recovered is .Err(e) { has(e.why, ["no answer in time"])? }
         known_bug("GOL-2374", "a call that streams through middleware does not end after a crash", recovered)
         // It would try again at each start of the server.
-        let _ = golem("features", 60, ["agent", "delete", "--", t.id.clone()])?
+        let _ = golem("features", 60, ["actor", "delete", "--", t.id.clone()])?
     }
 }
 
-/// An agent that has uploaded goes the same way again after a crash in a later call. When the
+/// An actor that has uploaded goes the same way again after a crash in a later call. When the
 /// server took the parts, and when it answered, has to be in Golem's log for that.
 test "crash/after uploads" {
     provide { std.sys.Host, Watched("crash/after uploads") } {
@@ -177,7 +177,7 @@ test "crash/after uploads" {
         let visit = c.start("visit", [address("/slow")?])?
         c.logs("\"AgentInvocationStarted\"", 4)?
         ok("the visit is over too soon", visit.is_running())?
-        let _ = golem_ok(c.app, 60, ["agent", "simulate-crash", "--", c.id.clone()])?
+        let _ = golem_ok(c.app, 60, ["actor", "simulate-crash", "--", c.id.clone()])?
         has(visit.value()?, ["200"])?
         c.expect("upload", [address("/note")?, "3", "70000"], r#""complete, 210000 bytes""#)?
     }

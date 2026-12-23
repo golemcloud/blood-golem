@@ -159,7 +159,7 @@ test "a datetime names the same instant as its timestamp" {
 // ---- hostile input
 
 /// A node that refers to earlier nodes, or to missing ones. Golem builds the
-/// trees that an agent receives from nested values, so they have no cycles.
+/// trees that an actor receives from nested values, so they have no cycles.
 fn any_node(mut t: std.Tape, at: i32) -> golem.core.types.SchemaValueNode {
     let child = t.int_span(-1, at.to_i64() - 1).to_i32()
     let other = if t.pick(12) == 0 { 99 } else { child }

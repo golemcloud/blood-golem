@@ -1,11 +1,11 @@
 ---
 name: golem-integration-test-setup
-description: "Sets up tests of Blood agents against a real, isolated Golem server: a test environment, a server on free ports with its own data folder, and calls through the CLI and HTTP. Use when writing integration or end-to-end tests, CI jobs, or anything that must deploy and call agents without touching the developer's local server."
+description: "Sets up tests of Blood actors (agents) against a real, isolated Golem server: a test environment, a server on free ports with its own data folder, and calls through the CLI and HTTP. Use when writing integration or end-to-end tests, CI jobs, or anything that must deploy and call actors without touching the developer's local server."
 ---
 
 # Integration tests against an isolated Golem
 
-`blood test` checks the logic of agents without Golem. Crash recovery, updates, HTTP routes and calls between agents need a server (see also `golem-test-crash-recovery`). For those, run a server of the test's own, so that tests neither see nor change the developer's agents.
+`blood test` checks the logic of actors without Golem. Crash recovery, updates, HTTP routes and calls between actors need a server (see also `golem-test-crash-recovery`). For those, run a server of the test's own, so that tests neither see nor change the developer's actors.
 
 ## 1. A test environment
 
@@ -17,7 +17,7 @@ environments:
     server: local
     cli:
       autoConfirm: true    # no prompts
-      reset: true          # every deploy starts without agents
+      reset: true          # every deploy starts without actors
 
 httpApi:
   deployments:
@@ -65,7 +65,7 @@ The template's `golem.yaml` includes `golem.d/*.yaml` already. Without the fragm
 
 ```sh
 golem -E test deploy
-golem -E test agent invoke -n 'Counter("t")' add 3          # { ok: 3 }
+golem -E test actor invoke -n 'Counter("t")' add 3          # { ok: 3 }
 curl -s -X POST "http://my-shop-test.localhost:$(port customRequestPort)/counters/t/add" \
   -H 'content-type: application/json' -d '{"by": "4"}'      # "7"
 ```
@@ -76,5 +76,5 @@ Use `golem --format json ...` and read `resultJson` to check results (load `gole
 
 - Never run `golem server clean` or `--clean` without `--data-dir` in a test: that wipes the developer's own server.
 - Wait for the ports file, not a fixed time.
-- `cli.reset: true` deletes the agents at each deploy, but a deploy with no changes still prints `Deployment: no changes required` and then `deleted all agents`.
+- `cli.reset: true` deletes the actors at each deploy, but a deploy with no changes still prints `Deployment: no changes required` and then `deleted all agents`.
 - Stop the server with SIGINT and wait for it before deleting its folder.

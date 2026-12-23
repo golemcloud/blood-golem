@@ -1,0 +1,139 @@
+/// An actor that calls the function `words`. `golem.yaml` has to allow it.
+namespace docs_functions;
+
+@derive(golem.Schema, Eq, Show)
+pub struct Summary { pub words: u32, pub printed: str }
+
+/// A call by name went wrong.
+@derive(golem.Schema, Eq, Show)
+pub struct FunctionTrouble { pub why: str }
+
+/// What the command `run` of `bash` takes.
+@derive(golem.Schema)
+struct BashArgs { script: str }
+
+// snippet: editor
+/// Looks at texts with the function `words`. The state counts the texts.
+@derive(golem.Actor)
+pub service Editor {
+    fn new(name: str) -> u32
+
+    /// Only the result.
+    fn longest(mut cx: golem.Cx<u32>, words: Vec<str>) -> str fails { golem.Cancelled, golem.RemoteError }
+
+    /// A command with a standard input. Its declared failures come through, too.
+    fn count(mut cx: golem.Cx<u32>, text: str) -> Counts
+        fails { golem.Cancelled, golem.RemoteError, golem.InputFailed }
+
+    /// The result and what the command prints.
+    fn top(mut cx: golem.Cx<u32>, text: str, limit: u32) -> Summary fails { golem.Cancelled, golem.RemoteError }
+
+    /// Sends the text piece by piece, and reads the output meanwhile.
+    fn top_of_pieces(mut cx: golem.Cx<u32>, pieces: Vec<str>) -> str
+        fails { golem.Cancelled, golem.RemoteError, golem.InputFailed }
+
+    /// Starts a call and does not wait for it.
+    fn later(state: u32, words: Vec<str>) fails { golem.RemoteError }
+
+    /// Runs a script with Golem's built-in function `bash`, and returns its result.
+    fn shell(mut cx: golem.Cx<u32>, script: str) -> str fails { golem.Cancelled, FunctionTrouble }
+}
+// end: editor
+
+/// The text of what a function printed.
+fn printed(bytes: Vec<u8>) -> str { std.text.from_utf8_slice(bytes) catch { _ => "(not UTF-8)" } }
+
+layer Editor.Live: Editor needs { golem.Api } {
+    fn new(name: str) -> u32 { 0 }
+
+    // snippet: call-simple
+    fn longest(mut cx: golem.Cx<u32>, words: Vec<str>) -> str fails { golem.Cancelled, golem.RemoteError } {
+        let function = Words.Client.new()?
+        defer Words.Client.close(move function)
+        function.longest(mut cx.io, words)?
+    }
+    // end: call-simple
+
+    // snippet: call-stdin
+    fn count(mut cx: golem.Cx<u32>, text: str) -> Counts
+        fails { golem.Cancelled, golem.RemoteError, golem.InputFailed }
+    {
+        let function = Words.Client.new()?
+        defer Words.Client.close(move function)
+        // The standard input is required, so it comes first.
+        let counts = function.count(mut cx.io, std.bytes.of_str(text))?
+        cx.with_state { mut n => n = n + 1 }
+        counts
+    }
+    // end: call-stdin
+
+    // snippet: call-printed
+    fn top(mut cx: golem.Cx<u32>, text: str, limit: u32) -> Summary fails { golem.Cancelled, golem.RemoteError } {
+        let function = Words.Client.new()?
+        defer Words.Client.close(move function)
+
+        // `.Some(limit)` sets the option; `.None` would take its default.
+        let found = function.top_call(.Some(limit), false, true).run_with(mut cx.io, std.bytes.of_str(text))?
+        let words = match found.result {
+            .Ok(shown) => shown.len().to_u32(),
+            // A declared failure of the command, here `NoWords`.
+            .Err(_) => 0,
+        }
+        Summary { words, printed: printed(found.stdout) }
+    }
+    // end: call-printed
+
+    // snippet: call-streams
+    fn top_of_pieces(mut cx: golem.Cx<u32>, pieces: Vec<str>) -> str
+        fails { golem.Cancelled, golem.RemoteError, golem.InputFailed }
+    {
+        let function = Words.Client.new()?
+        defer Words.Client.close(move function)
+        let run = function.top_call(.Some(3), false, false).start_open()?
+        defer golem.FunctionRun.close(move run)
+
+        for piece in pieces { if !run.write(mut cx.io, std.bytes.of_str(piece))? { break } }
+        // Without this the function learns that its input is not complete.
+        run.end_stdin(mut cx.io)?
+
+        // Read the output to its end before `wait`: a function waits while nobody reads.
+        let out: Vec<u8> = []
+        while run.next_stdout(mut cx.io)? is .Some(bytes) { for b in bytes { out.push(b) } }
+        let _ = run.wait(mut cx.io)?
+        printed(out)
+    }
+    // end: call-streams
+
+    // snippet: call-trigger
+    fn later(state: u32, words: Vec<str>) fails { golem.RemoteError } {
+        let function = Words.Client.new()?
+        defer Words.Client.close(move function)
+        function.longest_call(words).trigger()?
+    }
+    // end: call-trigger
+
+    // snippet: call-builtin
+    fn shell(mut cx: golem.Cx<u32>, script: str) -> str fails { golem.Cancelled, FunctionTrouble } {
+        // A built-in or MCP tool has no typed client. Find it by its name.
+        let .Some(bash) = golem.function_type("bash") else { fail FunctionTrouble { why: "this actor may not use bash" } }
+        let .Some(run) = bash.command("run") else { fail FunctionTrouble { why: "bash has no command run" } }
+        let remote = bash.open() catch { e => fail FunctionTrouble { why: std.text.show(e) } }
+        defer golem.FunctionRemote.close(move remote)
+
+        // The arguments are a JSON object, as `run.json_schema()` describes them.
+        let params = golem.to_json(BashArgs { script: script.clone() }) catch {
+            golem.BadValue { reason } => fail FunctionTrouble { why: reason.clone() }
+        }
+        let result = run.fetch(remote, mut cx.io, params) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            // The arguments do not fit the command.
+            golem.BadValue { reason } => fail FunctionTrouble { why: reason.clone() },
+            // A failure that the command declares, with its exit code.
+            golem.CommandFailed { name, exit_code, payload } =>
+                fail FunctionTrouble { why: "${name} (${exit_code}): ${payload.encode()}" },
+            e => fail FunctionTrouble { why: std.text.show(e) },
+        }
+        result.encode()
+    }
+    // end: call-builtin
+}

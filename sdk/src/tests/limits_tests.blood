@@ -88,7 +88,7 @@ test "numbers in rules can have types, separators and other bases" {
 /// A percentage.
 pub type Percent = u8 where self <= 100;
 
-/// An even number. Golem cannot check this rule, but the agent does.
+/// An even number. Golem cannot check this rule, but the actor does.
 pub type Even = i32 where self % 2 == 0;
 
 @derive(Copy, std.BitFlags, golem.Schema, std.Draw, Eq, Show)
@@ -137,7 +137,7 @@ test "fields with limits survive and match their description" {
     verify.property(seed: 61, trials: 500) { mut t => survives(any_parcel(mut t)) }
 }
 
-/// A value that Golem let through, or that another agent sent.
+/// A value that Golem let through, or that another actor sent.
 fn refusal<From: golem.Schema, To: golem.Schema>(v: From) -> str {
     let tree = golem.to_tree(v)
     defer forget(move tree)

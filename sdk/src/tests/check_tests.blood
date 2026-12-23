@@ -69,7 +69,7 @@ fn any_rule(mut t: std.Tape) -> golem.core.types.DiscriminatorRule {
 }
 
 /// Its parameters have the names that a client needs for itself.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Clashing {
     fn new(options: str) -> str
     fn talk(state: str, client: str, io: u8, options: bool) -> str

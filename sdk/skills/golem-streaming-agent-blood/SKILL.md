@@ -1,16 +1,16 @@
 ---
 name: golem-streaming-agent-blood
-description: Declares, implements and calls Blood Golem agent methods that take or return `golem.Stream<T>`, including methods that answer first and then write (`golem.Answer`), transforms, nested and sibling streams, failures as items, passing a stream on, and streams on the command line. Use when the user wants streaming input or output, incremental results, progress updates, tokens as they arrive, large or endless sequences, or back-pressure between agents.
+description: Declares, implements and calls Blood Golem actor (agent) methods that take or return `golem.Stream<T>`, including methods that answer first and then write (`golem.Answer`), transforms, nested and sibling streams, failures as items, passing a stream on, and streams on the command line. Use when the user wants streaming input or output, incremental results, progress updates, tokens as they arrive, large or endless sequences, or back-pressure between actors.
 ---
 
-# Streams between agents
+# Streams between actors
 
 A `golem.Stream<T>` is a value that arrives item by item. It can be a parameter, a result, a field of a result, or an item of another stream. Golem records what a stream carried, so it survives a crash like any other value.
 
 <!-- snippet: docs/snippets/web/src/words.blood#words -->
 ```blood
 /// Works on texts that arrive word by word. The state counts the words it has seen.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Words {
     fn new(name: str) -> u64
 
@@ -41,7 +41,7 @@ pub service Words {
         mut answer: golem.Answer<golem.Stream<str>>,
     ) fails { golem.Cancelled }
 
-    /// Hands a stream on without reading it. Its items never pass through this agent.
+    /// Hands a stream on without reading it. Its items never pass through this actor.
     fn pass(seen: u64, move words: golem.Stream<str>) -> golem.Stream<str>
 }
 ```
@@ -87,8 +87,8 @@ fn countdown(mut cx: golem.Cx<u64>, from_: u32, mut answer: golem.Answer<golem.S
 ```
 
 - `write` waits until the item is accepted and returns `false` when the reader is gone: stop then. About 32 writes succeed before the first one waits for a reader.
-- End with `golem.StreamWriter.finish`. Put `golem.StreamWriter.abort` in an `errdefer`: a stream has no way to say "broken", so `abort` stops the agent rather than letting a part look complete.
-- Until `answer.open` the method can still fail as its `fails` says; a failure after it reaches nobody and stops the agent.
+- End with `golem.StreamWriter.finish`. Put `golem.StreamWriter.abort` in an `errdefer`: a stream has no way to say "broken", so `abort` stops the actor rather than letting a part look complete.
+- Until `answer.open` the method can still fail as its `fails` says; a failure after it reaches nobody and stops the actor.
 - Golem gives the method 30 seconds after the answer, or after its last stream has ended, and then interrupts and restarts it. For longer work, `trigger` another method.
 - Failures that the reader should see go into the items: `golem.Answer<golem.Stream<Result<str, str>>>`.
 
@@ -147,7 +147,7 @@ fn spell(
 
 ## Pass a stream on
 
-Return or pass an unread stream as it is (`pass` above): its items never go through this agent. After you have started to read one, only `Reader.forward(mut cx.io, mut writer)` moves the rest. Golem 1.6.5 cannot pass on a stream that was read from; the instance restarts and the receiver sees an empty stream, so the SDK offers no way to do it.
+Return or pass an unread stream as it is (`pass` above): its items never go through this actor. After you have started to read one, only `Reader.forward(mut cx.io, mut writer)` moves the rest. Golem 1.6.5 cannot pass on a stream that was read from; the instance restarts and the receiver sees an empty stream, so the SDK offers no way to do it.
 
 ## Call a streaming method
 
@@ -156,7 +156,7 @@ Clients take and return streams like other values. `golem.Stream.of(mut cx.io, i
 <!-- snippet: docs/snippets/web/src/words.blood#caller -->
 ```blood
 /// Calls `Words` with a stream, and reads the stream that comes back.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Editor {
     fn new(name: str) -> str
 
@@ -187,8 +187,8 @@ pub layer Editor.Live: Editor needs { golem.Api } {
 On the command line, `-` binds stdin to a stream parameter, one value per line, and an output stream is printed item by item:
 
 ```shell
-printf '"bread"\n"and"\n"butter"\n' | golem agent invoke 'Words("w")' shout -
-golem agent invoke 'Words("w")' countdown 3
+printf '"bread"\n"and"\n"butter"\n' | golem actor invoke 'Words("w")' shout -
+golem actor invoke 'Words("w")' countdown 3
 ```
 
 ## Rules
@@ -196,6 +196,6 @@ golem agent invoke 'Words("w")' countdown 3
 - Streams cannot be parameters of `new`, of a `trigger`ed or scheduled call, or be read or written inside `golem.durable`.
 - A `Reader` works only in the invocation that got it; never keep one in the state.
 - Waiting for a `StreamWriter.op` together with other operations needs `golem.first_of(mut cx.io, ops)`, not `cx.io.any`: Golem does not record when a stream takes an item, and `first_of` does.
-- A call goes on until its streams have ended, and the agent takes no other call meanwhile.
+- A call goes on until its streams have ended, and the actor takes no other call meanwhile.
 
 Streams of an endpoint have URLs of their own: see golem-durable-streams-blood.

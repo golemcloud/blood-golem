@@ -1,14 +1,14 @@
 ---
 name: golem-make-http-request-blood
-description: Sends HTTP requests from a Blood Golem agent to other servers, either with the SDK's `golem.HttpRequest` or with Blood's own `http.Client` through the package `golem.http` (`./golem-blood add http`), which lets third-party Blood libraries run unchanged. Covers GET and POST with JSON, headers and tokens, status codes, timeouts, several requests at once, reading large bodies in parts, streamed uploads, deadlines, repeated requests after a crash, and errors. Use when an agent calls a REST API, fetches a page, posts JSON, or uses a Blood library that needs `http.Client`.
+description: Sends HTTP requests from a Blood Golem actor (agent) to other servers, either with the SDK's `golem.HttpRequest` or with Blood's own `http.Client` through the package `golem.http` (`./golem-blood add http`), which lets third-party Blood libraries run unchanged. Covers GET and POST with JSON, headers and tokens, status codes, timeouts, several requests at once, reading large bodies in parts, streamed uploads, deadlines, repeated requests after a crash, and errors. Use when an actor calls a REST API, fetches a page, posts JSON, or uses a Blood library that needs `http.Client`.
 ---
 
-# HTTP requests from an agent
+# HTTP requests from an actor
 
 There are two clients. Pick by who writes the code that sends:
 
-- `golem.HttpRequest`, in the SDK: for code you write in the agent. It waits through `golem.Io`, so it works next to timers, streams and other requests, and `golem.Cancelled` can interrupt it.
-- `http.Client`, Blood's own interface, through `golem.http.Live`: for libraries that ask for `http.Client` and know nothing of Golem, such as Blood's `otel`. It has no `golem.Io`, so it blocks the agent while it waits: nothing else in the agent goes on, and the request cannot be cancelled or waited for together with something else.
+- `golem.HttpRequest`, in the SDK: for code you write in the actor. It waits through `golem.Io`, so it works next to timers, streams and other requests, and `golem.Cancelled` can interrupt it.
+- `http.Client`, Blood's own interface, through `golem.http.Live`: for libraries that ask for `http.Client` and know nothing of Golem, such as Blood's `otel`. It has no `golem.Io`, so it blocks the actor while it waits: nothing else in the actor goes on, and the request cannot be cancelled or waited for together with something else.
 
 ## golem.HttpRequest
 
@@ -38,11 +38,11 @@ fn item(mut cx: golem.Cx<u32>, url: str) -> Item fails { golem.Cancelled, FetchF
 ```
 
 - A status such as 404 or 500 is an answer, not a failure. Check `answer.status` or `answer.is_ok()`.
-- `golem.HttpError` is a request without an answer: `BadUrl`, `BadRequest`, `TimedOut(phase)`, `NoConnection`, `Untrusted` (TLS), `BadResponse`, `Denied` (the agent may not reach the server) and `Failed`. `read_json` also fails with `golem.BadValue`.
+- `golem.HttpError` is a request without an answer: `BadUrl`, `BadRequest`, `TimedOut(phase)`, `NoConnection`, `Untrusted` (TLS), `BadResponse`, `Denied` (the actor may not reach the server) and `Failed`. `read_json` also fails with `golem.BadValue`.
 - `.within(time)` gives up when the server shows no sign for that long; the field `limits` (`HttpLimits`) sets the connection, the head of the answer and the gap between parts one by one.
 - `.json(value)` encodes with `std.Json` and sets `Content-Type`; `.text`, `.bytes` and `.header` do the rest. `read`, `read_text` and `read_json<T>` read the whole body; `next` reads it part by part (`size` below).
 - Golem adds the headers `traceparent` and `idempotency-key` to the requests. An answered request is never sent again; one that was in flight during a crash is sent again after the restart, with the same `idempotency-key`. A server that takes payments or changes data must recognize the key (docs: reliability/durability.md).
-- Keep tokens out of the code: read them from a `golem.Secret` right before the request (golem-add-llm-blood shows how). The oplog still keeps every request with all headers, `Authorization` too, and `golem agent oplog` and oplog processors see it. Tell the user, and prefer short-lived tokens.
+- Keep tokens out of the code: read them from a `golem.Secret` right before the request (golem-add-llm-blood shows how). The oplog still keeps every request with all headers, `Authorization` too, and `golem actor oplog` and oplog processors see it. Tell the user, and prefer short-lived tokens.
 
 <!-- snippet: docs/snippets/web/src/prices.blood#post -->
 ```blood
@@ -175,7 +175,7 @@ It adds `golem.http`, Blood's `http`, and the grants that Blood asks for. Then p
 <!-- snippet: docs/snippets/web/src/main.blood#dispatch -->
 ```blood
 /// Golem enters the component here. `golem.http.Live` gives Blood's `http.Client` to
-/// the agents that need it, here to `Headlines`.
+/// the actors that need it, here to `Headlines`.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
@@ -183,7 +183,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
             golem.Machine,
             // The test server speaks plain HTTP. Without this, only https:// works.
             golem.http.Live(golem.http.Config { allow_http: true }),
-            Agents,
+            Actors,
             App,
         } {
             golem.entry.dispatch(export, state, args)
@@ -192,7 +192,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 }
 ```
 
-`golem.http.Config {}` allows only `https://`; a request to `http://` fails with "http is not allowed" until `allow_http: true`. Agents and libraries then `needs { http.Client }`:
+`golem.http.Config {}` allows only `https://`; a request to `http://` fails with "http is not allowed" until `allow_http: true`. Actors and libraries then `needs { http.Client }`:
 
 <!-- snippet: docs/snippets/web/src/headlines.blood#library -->
 ```blood
@@ -207,7 +207,7 @@ fn first_line(url: str) -> str needs { http.Client } fails { http.ClientError } 
 <!-- snippet: docs/snippets/web/src/headlines.blood#agent -->
 ```blood
 /// Reads the first lines of news pages.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Headlines {
     fn new(name: str) -> u32
 

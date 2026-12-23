@@ -5,7 +5,7 @@ namespace live;
 /// The address in examples/databases/golem.yaml.
 const POSTGRES_IN_MANIFEST: str = "postgres://blood@127.0.0.1:15432/postgres"
 
-/// The agent of docs/snippets/readme, which asks for payments at our own server.
+/// The actor of docs/snippets/readme, which asks for payments at our own server.
 const ORDER_IN_MANIFEST: str = "agents:\n  Order: {}\n"
 
 /// Where an application is in the repository. The example of the README is no example.

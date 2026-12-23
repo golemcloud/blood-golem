@@ -1,11 +1,11 @@
-/// The entry point of the component. For another agent, add it to `needs` and `serve` of
+/// The entry point of the component. For another actor, add it to `needs` and `serve` of
 /// `App`, and its layer to the last `provide`.
 namespace @NAME@.main;
 
 /// Everything this component offers.
-layer App: golem.Component needs { golem.Api, @NAME@.@AGENT@ } {
+layer App: golem.Component needs { golem.Api, @NAME@.@ACTOR@ } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } {
-        @NAME@.@AGENT@.serve(mut call)?
+        @NAME@.@ACTOR@.serve(mut call)?
     }
 }
 
@@ -13,7 +13,7 @@ layer App: golem.Component needs { golem.Api, @NAME@.@AGENT@ } {
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
-        provide { golem.Machine, @NAME@.@AGENT@.Live, App } {
+        provide { golem.Machine, @NAME@.@ACTOR@.Live, App } {
             golem.entry.dispatch(export, state, args)
         }
     }

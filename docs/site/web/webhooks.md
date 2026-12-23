@@ -1,6 +1,6 @@
 # Webhooks
 
-A webhook is a URL that an outside service calls once, for example when a payment has gone through. The agent hands the URL to the service and waits until the call arrives, for as long as it takes and across restarts.
+A webhook is a URL that an outside service calls once, for example when a payment has gone through. The actor hands the URL to the service and waits until the call arrives, for as long as it takes and across restarts.
 
 ## A checkout that waits for its payment
 
@@ -22,8 +22,8 @@ pub struct PaymentFailed { pub why: str }
 ```blood
 /// A webhook needs an HTTP mount, also when no method is an endpoint. Its URLs are
 /// `/webhooks/payments/<id>`; without `webhook` they are `/webhooks/checkout/<id>`.
-@derive(golem.Agent)
-@golem.Agent(mount: "/checkouts/{id}", webhook: "/payments")
+@derive(golem.Actor)
+@golem.Actor(mount: "/checkouts/{id}", webhook: "/payments")
 pub service Checkout {
     /// The state tells whether the order is paid.
     fn new(id: str) -> bool
@@ -58,7 +58,7 @@ pub layer Checkout.Live: Checkout needs { golem.Api } {
         if status >= 300 { fail PaymentFailed { why: "the payment service answered ${status}" } }
 
         // Waits as long as it takes, also across restarts. Until this method ends, the
-        // other calls to this agent wait in its queue.
+        // other calls to this actor wait in its queue.
         let event = hook.wait_json<PaymentEvent>(mut cx.io) catch {
             golem.Cancelled {} => fail golem.Cancelled {},
             golem.BadValue { reason } => fail PaymentFailed { why: reason.clone() },
@@ -87,11 +87,11 @@ Golem answers this with 204, and the first request answers `{"cents":"1250","sta
 
 ## The method that waits hands out the URL
 
-Golem 1.6 runs the calls of one agent one after another. While `pay` waits for its webhook, every other call to the same checkout stays in the queue until `pay` has ended, also a call that only reads. A second method therefore cannot return the URL of the webhook. The method that creates the webhook has to give it to the outside service itself: in the request that starts the job, as `pay` does, or in a message to another agent.
+Golem 1.6 runs the calls of one actor one after another. While `pay` waits for its webhook, every other call to the same checkout stays in the queue until `pay` has ended, also a call that only reads. A second method therefore cannot return the URL of the webhook. The method that creates the webhook has to give it to the outside service itself: in the request that starts the job, as `pay` does, or in a message to another actor.
 
 ## The URL has a fixed form
 
-A webhook URL is `http://<domain>/webhooks/<suffix>/<id>`. The suffix is the name of the agent type in kebab case, `checkout` here, unless `webhook: "/payments"` in `@golem.Agent(..)` sets it. The agent needs a `mount` and an entry under `httpApi` in `golem.yaml`, also when it has no endpoints.
+A webhook URL is `http://<domain>/webhooks/<suffix>/<id>`. The suffix is the name of the actor type in kebab case, `checkout` here, unless `webhook: "/payments"` in `@golem.Actor(..)` sets it. The actor needs a `mount` and an entry under `httpApi` in `golem.yaml`, also when it has no endpoints.
 
 ## The first POST counts
 
@@ -99,7 +99,7 @@ A webhook URL is `http://<domain>/webhooks/<suffix>/<id>`. The suffix is the nam
 - Later `POST`s also get 204, and change nothing.
 - A `GET` to the URL is a 404.
 - `wait` returns the body as bytes. `wait_json<T>` decodes it with `std.Json`, so a `u64` in it is a JSON number, unlike in the bodies of endpoints. A body that does not decode fails with `golem.BadValue`, and the webhook is used up all the same.
-- The agent gets only the body: no headers, so no signature header either.
+- The actor gets only the body: no headers, so no signature header either.
 
 A webhook therefore suits a service that calls back once. A service such as GitHub or Stripe delivers many events to one URL, retries a delivery that it thinks failed, and signs each one in a header; give it an endpoint of a [router](./routers.md), which sees every request with its headers and chooses the status.
 
@@ -109,6 +109,6 @@ The URL needs no session and no signature: whoever has it can complete the webho
 
 ## The wait survives a crash
 
-The webhook is a promise of Golem. When the agent crashes while it waits, Golem starts it again from its log: a request to the payment service that had finished is not sent a second time, and the agent goes on waiting for the same URL. A request that was in flight during the crash is sent again (see [HTTP requests](./http-client.md)). When the service calls it, the original caller still gets the answer.
+The webhook is a promise of Golem. When the actor crashes while it waits, Golem starts it again from its log: a request to the payment service that had finished is not sent a second time, and the actor goes on waiting for the same URL. A request that was in flight during the crash is sent again (see [HTTP requests](./http-client.md)). When the service calls it, the original caller still gets the answer.
 
-`golem.Webhook.close` lets go of the webhook; `defer` it right after `Webhook.new`. For a value that another agent or a person provides, not an HTTP request, use `golem.Promise`, on which `Webhook` is built.
+`golem.Webhook.close` lets go of the webhook; `defer` it right after `Webhook.new`. For a value that another actor or a person provides, not an HTTP request, use `golem.Promise`, on which `Webhook` is built.

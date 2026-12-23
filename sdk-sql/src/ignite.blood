@@ -15,7 +15,7 @@ namespace golem.sql;
 ///
 /// Golem remembers only in memory how a transaction of Ignite ended. When the
 /// commit itself fails or a crash of Golem interrupts it, Golem cannot find out,
-/// and the agent does not go on.
+/// and the actor does not go on.
 pub layer IgniteDb(address: str): sql.Db, Ignite needs { golem.Api } {
     let c: Keeper = new_connection()
     defer ignite_close(c)

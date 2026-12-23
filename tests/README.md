@@ -31,7 +31,7 @@ Docker and an address, the tests of a database are skipped.
 **Adding a test.** Put a `test "GROUP/NAME"` into `tests/live/src/GROUP_tests.blood`, which provides
 `std.sys.Host, Watched("GROUP/NAME")`, and a new group into `groups()` in `main.blood`. Groups run at the
 same time, so say there if yours needs quiet, and leave some seconds to whatever has to be in time. Take what you expect from the documentation of the example, not from
-its output. `agent("Laboratory")?` is a new agent of examples/features, and `expect`, `fails_with` and
+its output. `actor("Laboratory")?` is a new actor of examples/features, and `expect`, `fails_with` and
 `stops_with` call it. Wait with `until` or `settles` instead of sleeping. `known_bug` names the ticket
 of a bug in Golem.
 

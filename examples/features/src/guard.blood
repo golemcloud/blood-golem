@@ -3,7 +3,7 @@
 namespace features;
 
 /// Tries to reach a server.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Visitor {
     fn new(name: str) -> str
 
@@ -26,7 +26,7 @@ pub struct CardReport {
 }
 
 /// Hands out permissions.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Guard {
     fn new(name: str) -> str
 
@@ -174,7 +174,7 @@ pub layer Guard.Live: Guard needs { golem.Api } {
         server: str,
         path: str,
     ) -> (str, str) fails { golem.Cancelled, Broken } {
-        let id = match golem.agent_id("blood:features", "Visitor(${std.json.encode(visitor)})") {
+        let id = match golem.actor_id("blood:features", "Visitor(${std.json.encode(visitor)})") {
             .Some(id) => id.clone(),
             .None => fail Broken { why: "no visitor" },
         }

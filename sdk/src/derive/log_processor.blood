@@ -1,9 +1,9 @@
 /// `@derive(golem.LogProcessor)`: turns a service into a plugin that reads the logs of
-/// other agents.
+/// other actors.
 namespace golem;
 
 /// Turns a service into a log processor: a plugin that Golem feeds with everything
-/// that other agents write into their logs.
+/// that other actors write into their logs.
 ///
 /// ```
 /// @derive(golem.LogProcessor)
@@ -18,13 +18,13 @@ namespace golem;
 /// ```
 ///
 /// `new` returns the state, which has to be `std.Json`: Golem can save it, so that
-/// the processor recovers faster. `process` handles a part of the log of one agent.
-/// It may use several processors at the same time, also for the same agent, so the
+/// the processor recovers faster. `process` handles a part of the log of one actor.
+/// It may use several processors at the same time, also for the same actor, so the
 /// state is only good for what may be incomplete.
 ///
 /// Golem hands over each batch once, and does not come back to it:
 /// - A crash of Golem in the middle of `process` goes on where it was, but a request
-///   that was under way can arrive twice. `batch.agent()` and `batch.first` tell the
+///   that was under way can arrive twice. `batch.actor()` and `batch.first` tell the
 ///   receiver that it knows a report already, and so does the header
 ///   `idempotency-key` that Golem adds to HTTP requests.
 /// - After `golem.NotProcessed`, this batch is lost.
@@ -32,13 +32,13 @@ namespace golem;
 ///   use the processor again, but still sends it logs, which are lost. Check what you
 ///   read, and prefer `golem.NotProcessed`.
 ///
-/// The numbers of two batches of an agent can have a gap, where Golem has written
+/// The numbers of two batches of an actor can have a gap, where Golem has written
 /// entries only for itself.
 ///
 /// Golem saves the state after every ten batches. When JSON cannot hold it, because of a
 /// NaN or an infinity, Golem restarts the processor each time instead.
 ///
-/// A component has one log processor and no agents. Build it with
+/// A component has one log processor and no actors. Build it with
 /// `build-component.sh DIR OUT.wasm log-processor`, deploy it, and register it with
 /// `golem plugin register`. `golem.yaml` of an application then lists it below
 /// `plugins`.
@@ -54,7 +54,7 @@ pub trait LogProcessor {}
 const PROCESS: str = "fn process(mut cx: golem.Cx<S>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed }"
 
 /// Refuses a `process` that `serve` could not call.
-fn AgentPlan.check_process(p: AgentPlan, sig: std.meta.FnSig) fails { std.meta.Refused } {
+fn ActorPlan.check_process(p: ActorPlan, sig: std.meta.FnSig) fails { std.meta.Refused } {
     let fits = sig.params.len() == 2 && std.meta.ty_node(p.s, sig.return_type) is .Unit
     if fits {
         let state = argument_of(p.s, sig.params[0].ty, "golem.Cx")
@@ -85,8 +85,8 @@ fn AgentPlan.check_process(p: AgentPlan, sig: std.meta.FnSig) fails { std.meta.R
 ///         Watcher.process(mut cx_, mut batch_)?
 ///         call.processed()
 ///     } catch { NotProcessed { reason: why_ } => call.not_processed(why_) }
-fn AgentPlan.serve_process(
-    mut p: AgentPlan,
+fn ActorPlan.serve_process(
+    mut p: ActorPlan,
     sig: std.meta.FnSig,
 ) -> std.meta.Expr fails { std.meta.Refused } {
     let args = [
@@ -130,7 +130,7 @@ fn AgentPlan.serve_process(
     std.meta.push_expr(mut p.b, .Try { body, arms: [arm], pass_on: true })
 }
 
-/// The attributes of agents and tools would do nothing here.
+/// The attributes of actors and functions would do nothing here.
 fn no_options(s: std.meta.Schema, attrs: Vec<std.meta.Attr>, field: str) fails { std.meta.Refused } {
     for a in attrs {
         let path = path_of(s, a.by)

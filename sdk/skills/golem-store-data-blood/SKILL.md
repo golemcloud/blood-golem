@@ -1,11 +1,11 @@
 ---
 name: golem-store-data-blood
-description: "Stores data that several Blood Golem agents share: key-value buckets with golem.Bucket, large objects in containers with golem.Container, and the cache with golem.cached. Use when the user asks about a key-value store, shared storage, blobs, object storage, uploading files or documents, caching computed values, or data that more than one agent reads, in a Blood Golem project."
+description: "Stores data that several Blood Golem actors (agents) share: key-value buckets with golem.Bucket, large objects in containers with golem.Container, and the cache with golem.cached. Use when the user asks about a key-value store, shared storage, blobs, object storage, uploading files or documents, caching computed values, or data that more than one actor reads, in a Blood Golem project."
 ---
 
 # Shared storage in Blood
 
-An agent's own state and files belong to it alone. For data that several agents, of any type, use, Golem has storage that the whole environment shares:
+An actor's own state and files belong to it alone. For data that several actors, of any type, use, Golem has storage that the whole environment shares:
 
 - `golem.Bucket`: values under keys, usually JSON.
 - `golem.Container`: larger objects with names, read in byte ranges.
@@ -18,14 +18,14 @@ An agent's own state and files belong to it alone. For data that several agents,
 - `Container.put`, `Container.names` and the cache functions wait, so they need `mut io` and the method needs `mut cx: golem.Cx<S>` and `golem.Cancelled`. Bucket operations and `get_range` do not wait.
 - The end of `get_range(name, start, end)` is not included. A range past the end of the object fails.
 - Golem's local server leaves out object names with a `/` from `names`.
-- The same bucket name means the same data for every agent of the environment. Put a prefix into the name, such as `products-${shop}`.
-- Another agent may see a change a little later. In recovery an agent sees the recorded answers, not today's values.
+- The same bucket name means the same data for every actor of the environment. Put a prefix into the name, such as `products-${shop}`.
+- Another actor may see a change a little later. In recovery an actor sees the recorded answers, not today's values.
 
 ## Buckets
 
 <!-- snippet: docs/snippets/host/src/catalog.blood#bucket -->
 ```blood
-/// The bucket of a shop. Every agent that opens a bucket with this name, of
+/// The bucket of a shop. Every actor that opens a bucket with this name, of
 /// any type, sees the same keys.
 fn products(shop: str) -> golem.Bucket needs { golem.Api } fails { StoreProblem } {
     golem.Bucket.open("products-${shop}") catch { e => fail store_problem(e) }
@@ -86,7 +86,7 @@ Also: `get` (whole object or `.None`), `has`, `info` (size, creation), `delete`,
 <!-- snippet: docs/snippets/host/src/catalog.blood#cache -->
 ```blood
 /// The cost of shipping to a country. Computing it is slow, so the result
-/// stays in the cache for an hour, for every agent. The cache may forget it
+/// stays in the cache for an hour, for every actor. The cache may forget it
 /// earlier.
 fn shipping_cost(mut io: golem.Io, country: str) -> Shipping
     needs { golem.Api }
@@ -110,11 +110,11 @@ fn shipping_cost(mut io: golem.Io, country: str) -> Shipping
 }
 ```
 
-`golem.cached` runs its block only when the key is missing; other agents on the same executor who ask meanwhile wait for it. That claim lives only in memory, so agents on another executor may run the block too; keep it safe to run twice. The first call answers `computed: true`, later ones, also from other agents, `computed: false`. `cache_get`, `cache_set(mut io, key, bytes, keep)`, `cache_has` and `cache_delete` work on one key. Times above 49 days count as 49 days.
+`golem.cached` runs its block only when the key is missing; other actors on the same executor who ask meanwhile wait for it. That claim lives only in memory, so actors on another executor may run the block too; keep it safe to run twice. The first call answers `computed: true`, later ones, also from other actors, `computed: false`. `cache_get`, `cache_set(mut io, key, bytes, keep)`, `cache_has` and `cache_delete` work on one key. Times above 49 days count as 49 days.
 
 ## Trying it
 
 ```shell
-golem agent invoke 'Catalog("corner")' add '{ sku: "kettle", name: "Kettle", cents: 2900 }'
-golem agent invoke 'Storefront("corner")' product '"kettle"'
+golem actor invoke 'Catalog("corner")' add '{ sku: "kettle", name: "Kettle", cents: 2900 }'
+golem actor invoke 'Storefront("corner")' product '"kettle"'
 ```

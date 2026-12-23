@@ -1,8 +1,8 @@
 /// Waiting for people: promises, deadlines and webhooks.
 ///
-/// Golem 1.6 runs the invocations of one agent one after another. While a
-/// method waits, every other call to the same agent waits in the queue. So the
-/// promise of an expense is completed by another agent, the manager.
+/// Golem 1.6 runs the invocations of one actor one after another. While a
+/// method waits, every other call to the same actor waits in the queue. So the
+/// promise of an expense is completed by another actor, the manager.
 namespace docs_host;
 
 // snippet: decision
@@ -17,7 +17,7 @@ pub enum Verdict { Approved(str), Rejected(str), NoAnswer }
 
 // snippet: service
 /// An expense that a manager has to approve.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Expense {
     fn new(id: str) -> str
 
@@ -31,7 +31,7 @@ pub service Expense {
 }
 
 /// Decides about expenses. A person calls `decide`.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Manager {
     fn new(name: str) -> Desk
 
@@ -57,7 +57,7 @@ pub struct Desk { pub name: str, pub reviews: Vec<Review> }
 // snippet: wait
 /// Creates a promise, hands its id to the manager, and waits for the decision
 /// or the deadline, whichever comes first. A long wait costs nothing: Golem
-/// suspends the agent and wakes it up when the answer arrives.
+/// suspends the actor and wakes it up when the answer arrives.
 fn ask_for_approval(mut io: golem.Io, expense: str, manager: str, amount: u64, wait_seconds: u64) -> Verdict
     needs { golem.Api }
     fails { golem.Cancelled, golem.RemoteError }
@@ -129,9 +129,9 @@ pub layer Manager.Live: Manager needs { golem.Api } {
 
 // snippet: webhook-service
 /// Waits for a courier service to report a delivery. A webhook needs the
-/// agent to have an HTTP mount.
-@derive(golem.Agent)
-@golem.Agent(mount: "/parcels/{id}")
+/// actor to have an HTTP mount.
+@derive(golem.Actor)
+@golem.Actor(mount: "/parcels/{id}")
 pub service Parcel {
     fn new(id: str) -> str
 
@@ -155,8 +155,8 @@ fn wait_for_courier_post(mut io: golem.Io) -> Report
     }
     defer golem.Webhook.close(move hook)
 
-    // A real agent sends the address to the courier service. Here it goes to
-    // the log, which `golem agent invoke` and `golem agent stream` show.
+    // A real actor sends the address to the courier service. Here it goes to
+    // the log, which `golem actor invoke` and `golem actor stream` show.
     std.Log.info("waiting for a POST", [.Str("url", hook.url())])
 
     Report { body: std.text.from_utf8_lossy(hook.wait(mut io)?) }

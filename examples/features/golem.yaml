@@ -11,7 +11,7 @@ components:
         sources: [src, ../../sdk/src, ../../sdk/bindings]
         targets: [golem-temp/features.wasm]
     componentWasm: golem-temp/features.wasm
-    # Agents of this component may use these tools.
+    # Actors of this component may use these functions.
     tools:
       grep: {}
       # Calls go through these from top to bottom. See `src/manners.blood`.
@@ -24,7 +24,7 @@ components:
       scale:
         middleware:
           - name: new-scale
-# The tools that a component here implements.
+# The functions that a component here implements.
 tools:
   grep: {}
   say: {}
@@ -96,7 +96,7 @@ agents:
       - sourcePath: ./files/greeting.txt
         targetPath: /data/greeting.txt
         permissions: read-only
-  # Updating other agents needs a card that says so.
+  # Updating other actors needs a card that says so.
   Curator:
     initialCard:
       lowerBound:
@@ -112,7 +112,7 @@ agents:
       - sourcePath: ./files/greeting.txt
         targetPath: /data/greeting.txt
         permissions: read-only
-  # An agent may read its own log by default, but not the one of a tally.
+  # An actor may read its own log by default, but not the one of a tally.
   Historian:
     initialCard:
       lowerBound:

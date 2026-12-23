@@ -2,7 +2,7 @@
 namespace golem.user.golem.tool.guest;
 
 /// The description of a tool, unless Golem would refuse it.
-fn checked(info: golem.ToolInfo) -> Result<golem.tool.common.Tool, golem.core.types.ToolError> needs { golem.Api } {
+fn checked(info: golem.FunctionInfo) -> Result<golem.tool.common.Tool, golem.core.types.ToolError> needs { golem.Api } {
     let problems = info.problems()
     if !problems.is_empty() {
         return .Err(.InvalidResult("the tool ${info.name()} is described wrongly: ${std.text.join(problems, "; ")}"))
@@ -19,7 +19,7 @@ pub fn discover_tools(mut state: golem.user.State) -> Result<Vec<golem.tool.comm
     needs { golem.Api, golem.Component }
 {
     let tools = Vec.new_linear<golem.tool.common.Tool>()
-    for info in golem.all_tools() {
+    for info in golem.all_functions() {
         match move checked(info) {
             .Ok(tool) => tools.push_linear(move tool),
             .Err(e) => { close_all(move tools); return .Err(move e) },
@@ -32,7 +32,7 @@ pub fn get_tool(
     mut state: golem.user.State,
     name: str,
 ) -> Result<golem.tool.common.Tool, golem.core.types.ToolError> needs { golem.Api, golem.Component } {
-    for info in golem.all_tools() { if info.name() == name { return checked(info) } }
+    for info in golem.all_functions() { if info.name() == name { return checked(info) } }
     .Err(.InvalidToolName(name.clone()))
 }
 
@@ -51,12 +51,12 @@ pub fn invoke(
     fails { golem.Cancelled }
 {
     let golem.core.types.TypedSchemaValue { graph, value } = move input
-    let part = golem.ToolPart.new(
+    let part = golem.FunctionPart.new(
         command_path,
         golem.field_names(graph),
         move stdin,
         move stdout,
         move stderr,
     )
-    golem.answer_tool(golem.Call.of_tool(tool_name, move value, principal, move part), mut cx.io)?
+    golem.answer_function(golem.Call.of_function(tool_name, move value, principal, move part), mut cx.io)?
 }

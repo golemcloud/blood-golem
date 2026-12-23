@@ -1,16 +1,16 @@
 ---
 name: golem-debug-agent-history
-description: "Reads and searches the oplog of a Golem agent with golem agent oplog to find out what it did. Use when asked what happened to an agent, which calls it got with which arguments, why it failed or behaves oddly, or to find an oplog index for a revert."
+description: "Reads and searches the oplog of a Golem actor (agent) with golem actor oplog to find out what it did. Use when asked what happened to an actor, which calls it got with which arguments, why it failed or behaves oddly, or to find an oplog index for a revert."
 ---
 
-# Reading an agent's history
+# Reading an actor's history
 
-Golem records everything an agent does in its oplog: calls with their arguments and results, log lines, host calls, crashes, updates. Replay after a crash reads the same log.
+Golem records everything an actor does in its oplog: calls with their arguments and results, log lines, host calls, crashes, updates. Replay after a crash reads the same log.
 
 ```shell
-golem agent oplog 'Shelf("pantry")'                  # everything
-golem agent oplog 'Shelf("pantry")' --from 60        # from index 60 on
-golem agent oplog 'Shelf("pantry")' --query take     # search
+golem actor oplog 'Shelf("pantry")'                  # everything
+golem actor oplog 'Shelf("pantry")' --from 60        # from index 60 on
+golem actor oplog 'Shelf("pantry")' --query take     # search
 ```
 
 `--from` and `--query` exclude each other. The query is Lucene syntax, run on the server: `'error'`, `'invoke AND take'`, `'/timeout|throttle/'`.
@@ -34,9 +34,9 @@ INVOKE COMPLETED (method)
             err({ name: "tea", left: 2 })
 ```
 
-Entries that help with Blood agents:
+Entries that help with Blood actors:
 
-- `INVOKE` and `INVOKE COMPLETED`: a method call. `initialize` is `new`. A failure (`fails { .. }`) is a completed call with `err(..)`, not an error of the agent.
+- `INVOKE` and `INVOKE COMPLETED`: a method call. `initialize` is `new`. A failure (`fails { .. }`) is a completed call with `err(..)`, not an error of the actor.
 - `ENQUEUED INVOCATION` and `CANCEL INVOCATION`: queued and cancelled calls.
 - `LOG`: `std.Log` lines, also `debug` ones that the call's stream does not show.
 - `SUSPEND`, `INTERRUPTED`, `RESTART`: waits, interrupts and restarts.
@@ -44,4 +44,4 @@ Entries that help with Blood agents:
 
 Two viewers for long logs: `--serve` opens an HTML viewer in the browser that loads pages from the server, and `--html FILE` writes one file with the selected entries.
 
-`golem --format json agent oplog ...` writes one document per entry (`$type: "agent.oplog"`). For the current status alone, load `golem-get-agent-metadata`; to go back to an index, load `golem-undo-agent-state`.
+`golem --format json actor oplog ...` writes one document per entry (`$type: "agent.oplog"`). For the current status alone, load `golem-get-agent-metadata`; to go back to an index, load `golem-undo-agent-state`.

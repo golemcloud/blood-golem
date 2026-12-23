@@ -96,7 +96,7 @@ pub fn post(path: str, document: str) -> Answer needs { Machine } fails { Wrong 
 
 // --- The server of the examples ---
 
-/// An address at `examples/checks/servers`, for agents.
+/// An address at `examples/checks/servers`, for actors.
 pub fn helper_url(path: str) -> str needs { Machine } fails { Wrong } { "http://127.0.0.1:${suite()?.helper}${path}" }
 
 /// Asks the same server directly.

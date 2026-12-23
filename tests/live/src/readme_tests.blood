@@ -2,7 +2,7 @@
 namespace live;
 
 /// The routes of the example.
-fn order_web(o: Agent, path: str, document: str) -> Answer needs { Machine } fails { Wrong } {
+fn order_web(o: Actor, path: str, document: str) -> Answer needs { Machine } fails { Wrong } {
     let id = plain_text(json(o.id.replace("Order(", "").replace(")", ""))?)
     let headers: Vec<(str, str)> = [("Host", host("shop")?), ("Content-Type", "application/json")]
     ask(suite()?.custom, "POST", "/orders/${id}${path}", headers, std.bytes.of_str(document))?
@@ -29,10 +29,10 @@ fn pay(address: str) needs { Machine } fails { Wrong } {
     ok("the webhook answers ${a.pair()}", a.status < 300)?
 }
 
-fn order() -> Agent needs { Machine } fails { Wrong } { agent_in("readme", "Order")? }
+fn order() -> Actor needs { Machine } fails { Wrong } { actor_in("readme", "Order")? }
 
 /// An order with two entries.
-fn full_order() -> Agent needs { Machine } fails { Wrong } {
+fn full_order() -> Actor needs { Machine } fails { Wrong } {
     let o = order()?
     o.expect("add", [text("lamp"), "2"], "1")?
     o.expect("add", [text("chair"), "4"], "2")?
@@ -79,14 +79,14 @@ test "readme/checkout" {
     }
 }
 
-/// The agent can crash in between, and the caller still gets the receipt.
+/// The actor can crash in between, and the caller still gets the receipt.
 test "readme/checkout with a crash" {
     provide { std.sys.Host, Watched("readme/checkout with a crash") } {
         let o = full_order()?
         let before = call_backs()?.len()
         let paid = o.start("checkout", [])?
         let address = next_call_back(before)?
-        let _ = golem_ok("readme", 60, ["agent", "simulate-crash", "--", o.id.clone()])?
+        let _ = golem_ok("readme", 60, ["actor", "simulate-crash", "--", o.id.clone()])?
         pay(address)?
         same_json("the receipt", paid.value()?, r#"{"entries": 2}"#)?
         same_number("the requests for payments", call_backs()?.len(), before + 1)?

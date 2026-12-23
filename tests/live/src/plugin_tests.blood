@@ -1,5 +1,5 @@
 /// A log processor: examples/watcher as a plugin of an application with counters. It tells
-/// our web server which methods the agents ran.
+/// our web server which methods the actors ran.
 namespace live;
 
 /// The public token of every local Golem server.
@@ -68,20 +68,20 @@ fn watched() -> str needs { Machine } fails { Wrong } {
     app
 }
 
-/// What the watcher sent about one batch of an agent's log.
+/// What the watcher sent about one batch of an actor's log.
 struct Report { first: u64, entries: u64, batches: u64, finished: Vec<str> }
 
-/// All reports about an agent in the order of its log. A crash can repeat a report, but then
+/// All reports about an actor in the order of its log. A crash can repeat a report, but then
 /// it is about the same entries, and says the same.
 ///
-/// Its `idempotency-key` can be another one: when the watched agents are in another
+/// Its `idempotency-key` can be another one: when the watched actors are in another
 /// environment than the processor, a crash can leave Golem with two instances of a processor
 /// that was busy, and both process the next batch.
-fn reports_about(a: Agent) -> Vec<Report> needs { Machine } fails { Wrong } {
+fn reports_about(a: Actor) -> Vec<Report> needs { Machine } fails { Wrong } {
     let out: Vec<Report> = []
     for r in items(helper("/watched")?)? {
         // Orders ask for payments at the same address.
-        if !r.contains("\"finished\"") || !field(r, ["agent"])?.contains(a.id) { continue }
+        if !r.contains("\"finished\"") || !field(r, ["actor"])?.contains(a.id) { continue }
         let finished = [plain_text(json(m)?) for m in items(field(r, ["finished"])?)?]
         let one = Report { first: number_at(r, "first")?, entries: number_at(r, "entries")?, batches: number_at(r, "batches")?, finished }
         let repeated = false
@@ -99,7 +99,7 @@ fn reports_about(a: Agent) -> Vec<Report> needs { Machine } fails { Wrong } {
 
 /// Waits until the reports have named exactly these methods, and checks that no entry of the
 /// log was there twice.
-fn tells(a: Agent, methods: Vec<str>) needs { Machine } fails { Wrong } {
+fn tells(a: Actor, methods: Vec<str>) needs { Machine } fails { Wrong } {
     settles("the methods of ${a.id}", 120, std.text.join(methods, " ")) {
         let all: Vec<str> = []
         for r in reports_about(a)? { for m in r.finished { all.push(m.clone()) } }
@@ -113,13 +113,13 @@ fn tells(a: Agent, methods: Vec<str>) needs { Machine } fails { Wrong } {
 }
 
 /// The most batches that a processor has counted. Its state holds this number.
-fn most_batches(agents: [Agent]) -> u64 needs { Machine } fails { Wrong } {
+fn most_batches(actors: [Actor]) -> u64 needs { Machine } fails { Wrong } {
     let most = 0u64
-    for a in agents { for r in reports_about(a)? { if r.batches > most { most = r.batches } } }
+    for a in actors { for r in reports_about(a)? { if r.batches > most { most = r.batches } } }
     most
 }
 
-/// Each method of each agent is reported once, and in order.
+/// Each method of each actor is reported once, and in order.
 test "plugin/reports" {
     provide { std.sys.Host, Watched("plugin/reports") } {
         let app = watched()?

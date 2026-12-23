@@ -155,8 +155,8 @@ test "a writer does not believe every server" {
 }
 
 /// A method with two endpoints and the streams `words` and `$$result`.
-fn stream_method() -> golem.AgentInfo {
-    let d = golem.AgentInfo.new("Pipe", "", false, 0)
+fn stream_method() -> golem.ActorInfo {
+    let d = golem.ActorInfo.new("Pipe", "", false, 0)
     d.constructor("", "")
     d.mount("/pipes", false, "", false, "")
     d.method("loud", "", "")
@@ -170,7 +170,7 @@ test "every endpoint of a method gets its stream settings" {
     d.stream_slot(true, "words", "inbox", "")
     d.stream_slot(false, "$$result", "", "image/png")
     d.stream_rules(0, 1, 2, 3, 0)
-    let about = golem.AgentInfo.finish(move d)
+    let about = golem.ActorInfo.finish(move d)
 
     assert about.methods[0].http_endpoint.len() == 2
     for e in about.methods[0].http_endpoint {
@@ -193,7 +193,7 @@ test "every endpoint of a method gets its stream settings" {
 test "without limits there is no load" {
     let d = stream_method()
     d.stream_rules(2, 2, 2, 0, 0)
-    let .Some(o) = golem.AgentInfo.finish(move d).methods[0].http_endpoint[1].durable_streams else { assert false; return }
+    let .Some(o) = golem.ActorInfo.finish(move d).methods[0].http_endpoint[1].durable_streams else { assert false; return }
     assert o.load.is_none() && o.slots.is_empty() && o.allow_external_writes.is_none()
 }
 
@@ -241,8 +241,8 @@ test "an open append says how to go on" {
     assert why.contains("a new writer")
 }
 
-@derive(golem.Agent)
-@golem.Agent(mount: "/loads")
+@derive(golem.Actor)
+@golem.Actor(mount: "/loads")
 service Loading {
     fn new() -> u8
 
@@ -267,7 +267,7 @@ test "how a method without a result ended has a name, too" {
     provide { golem.Rt, golem.raw.Raw } {
         provide { Loading.Live, OnlyLoading } {
             assert golem.problems() == []
-            let .Some(o) = golem.all_agents()[0].methods[0].http_endpoint[0].durable_streams else { assert false; return }
+            let .Some(o) = golem.all_actors()[0].methods[0].http_endpoint[0].durable_streams else { assert false; return }
             assert o.slots.len() == 1 && o.slots[0].source is .Output("$$result")
             assert o.slots[0].name == Option<str>.Some("status")
         }

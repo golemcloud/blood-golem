@@ -144,7 +144,7 @@ pub fn compare_cache(
     let report = Report { wrong: [] }
 
     for i in 0..steps {
-        // Keys of one run, because every agent sees the same cache.
+        // Keys of one run, because every actor sees the same cache.
         let key = "checks-${seed}-${some_key(mut dice)}"
         let value = some_bytes(mut dice)
         match dice.roll(5) {

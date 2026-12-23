@@ -1,12 +1,12 @@
 # PostgreSQL
 
-`golem.sql.PostgresDb(address)` connects an agent to PostgreSQL through Golem. It is a `sql.Db` for Blood's `sql` package, with transactions, savepoints and migrations, and `golem.sql.Postgres` adds exact values, answers in parts and the words of the database. [Databases](databases.md) explains what the three databases have in common.
+`golem.sql.PostgresDb(address)` connects an actor to PostgreSQL through Golem. It is a `sql.Db` for Blood's `sql` package, with transactions, savepoints and migrations, and `golem.sql.Postgres` adds exact values, answers in parts and the words of the database. [Databases](databases.md) explains what the three databases have in common.
 
 ## A library in Postgres
 
 After `./golem-blood add sql`:
 
-<!-- snippet: docs/snippets/tools/library/src/library.blood#library -->
+<!-- snippet: docs/snippets/functions/library/src/library.blood#library -->
 ```blood
 /// What can go wrong in the library.
 @derive(golem.Schema, Eq, Show)
@@ -19,7 +19,7 @@ pub enum LibraryError {
     Trouble { why: str },
 }
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Library {
     fn new(name: str) -> u64
 
@@ -56,7 +56,7 @@ pub service Library {
 }
 ```
 
-<!-- snippet: docs/snippets/tools/library/src/library.blood#plain -->
+<!-- snippet: docs/snippets/functions/library/src/library.blood#plain -->
 ```blood
 fn open(state: u64) -> u64 fails { LibraryError } { sql.migrate(CHANGES) catch { e => fail trouble(e) } }
 
@@ -71,9 +71,9 @@ fn find(state: u64, title: str) -> Option<Book> fails { LibraryError } {
 }
 ```
 
-The layer goes into `dispatch`, in one `provide` with the agent:
+The layer goes into `dispatch`, in one `provide` with the actor:
 
-<!-- snippet: docs/snippets/tools/library/src/main.blood#main -->
+<!-- snippet: docs/snippets/functions/library/src/main.blood#main -->
 ```blood
 /// The entry point of the component.
 namespace docs_library.main;
@@ -83,7 +83,7 @@ layer App: golem.Component needs { golem.Api, docs_library.Library } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_library.Library.serve(mut call)? }
 }
 
-/// The address of the database, from a variable that `golem.yaml` sets for the agent.
+/// The address of the database, from a variable that `golem.yaml` sets for the actor.
 fn address() -> str needs { std.sys.Env } {
     match std.sys.Env.var("LIBRARY_DATABASE") { .Some(url) => url, .None => "" }
 }
@@ -102,9 +102,9 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 }
 ```
 
-`golem.yaml` sets the variable for the agent. Plain statements need nothing else. This agent also uses savepoints, so it needs a card: the default lines, because a card replaces the default one, and one line for what Golem cannot read in the database `docs_tools` ([Databases](databases.md#plain-statements-need-no-card) explains it). The agent goes under `agents:` in `golem.yaml`:
+`golem.yaml` sets the variable for the actor. Plain statements need nothing else. This actor also uses savepoints, so it needs a card: the default lines, because a card replaces the default one, and one line for what Golem cannot read in the database `docs_functions` ([Databases](databases.md#plain-statements-need-no-card) explains it). The actor goes under `agents:` in `golem.yaml`:
 
-<!-- snippet: docs/snippets/tools/golem.yaml#library-agent -->
+<!-- snippet: docs/snippets/functions/golem.yaml#library-agent -->
 ```yaml
 Library:
   env:
@@ -126,19 +126,19 @@ Library:
         - "blob(?env) @ ?agent : * : *.**"
         - "rdbms(?env) @ ?agent : * : *.*.*"
         - "card(?account) @ ?agent : * : *"
-        - "rdbms(?env) @ ?agent : unanalyzed : database(docs_tools)"
+        - "rdbms(?env) @ ?agent : unanalyzed : database(docs_functions)"
       negative: []
     upperBound: {positive: [], negative: []}
 ```
 
-Golem fills `{{ LIBRARY_DATABASE }}` from the shell that deploys: `LIBRARY_DATABASE=postgres://user:secret@127.0.0.1:5432/docs_tools golem deploy`. The agent still gets an ordinary environment variable.
+Golem fills `{{ LIBRARY_DATABASE }}` from the shell that deploys: `LIBRARY_DATABASE=postgres://user:secret@127.0.0.1:5432/docs_functions golem deploy`. The actor still gets an ordinary environment variable.
 
 ```shell
-$ golem agent invoke 'Library("main")' open
+$ golem actor invoke 'Library("main")' open
 { ok: 2 }
-$ golem agent invoke 'Library("main")' add '{ id: 1, title: "Dune", copies: 2 }'
+$ golem actor invoke 'Library("main")' add '{ id: 1, title: "Dune", copies: 2 }'
 { ok: undefined }
-$ golem agent invoke 'Library("main")' add '{ id: 3, title: "Dune", copies: 1 }'
+$ golem actor invoke 'Library("main")' add '{ id: 3, title: "Dune", copies: 1 }'
 { error: { tag: "Taken" } }
 ```
 
@@ -153,7 +153,7 @@ $ golem agent invoke 'Library("main")' add '{ id: 3, title: "Dune", copies: 1 }'
 
 `PgValue` has a case for each type: `Int2` to `Int8`, `Float4`, `Float8`, `Numeric(str)`, `Money`, `Text`, `Varchar`, `Json`, `Jsonb`, `Bytea`, `Uuid`, `Inet`, `Date`, `Time`, `TimeTz`, `Timestamp`, `TimestampTz { time, offset }`, `Interval`, `Array`, `Range`, `Enum`, `Composite`, `Domain`, and the `pgvector` types.
 
-<!-- snippet: docs/snippets/tools/library/src/library.blood#exact -->
+<!-- snippet: docs/snippets/functions/library/src/library.blood#exact -->
 ```blood
 fn set_price(state: u64, title: str, price: str) fails { LibraryError } {
     let changed = golem.sql.Postgres.execute(
@@ -177,11 +177,11 @@ fn price(state: u64, title: str) -> Option<str> fails { LibraryError } {
 ```
 
 ```shell
-$ golem agent invoke 'Library("main")' set_price '"Emma"' '"0.0000000001"'
-$ golem agent invoke 'Library("main")' price '"Emma"'
+$ golem actor invoke 'Library("main")' set_price '"Emma"' '"0.0000000001"'
+$ golem actor invoke 'Library("main")' price '"Emma"'
 { ok: "0.0000000001" }
-$ golem agent invoke 'Library("main")' set_price '"Dune"' '"12.50"'
-$ golem agent invoke 'Library("main")' price '"Dune"'
+$ golem actor invoke 'Library("main")' set_price '"Dune"' '"12.50"'
+$ golem actor invoke 'Library("main")' price '"Dune"'
 { ok: "12.5" }
 ```
 
@@ -195,7 +195,7 @@ A `Numeric` keeps every digit, but an answer has no zeros at the end, because Go
 
 ## Answers in parts
 
-<!-- snippet: docs/snippets/tools/library/src/library.blood#stream -->
+<!-- snippet: docs/snippets/functions/library/src/library.blood#stream -->
 ```blood
 fn titles(state: u64) -> Vec<str> fails { LibraryError } {
     let rows = golem.sql.Postgres.stream(.Auto, "select title from docs_books order by title", []) catch {
@@ -221,13 +221,13 @@ A deferred constraint that fails at the commit also gives `sql.Error.Busy`, and 
 
 ## Error kinds come from English messages
 
-Golem passes on only the message of Postgres, not its code. `sql.Error.UniqueViolation`, `NotFound`, `Constraint` and the other kinds are read from the English words of that message. A server with another `lc_messages` gives `sql.Error.Internal` for a violated constraint, so `add` above would fail with `Trouble` instead of `Taken`. Keep `lc_messages` at `en_US` or `C` for the databases of agents.
+Golem passes on only the message of Postgres, not its code. `sql.Error.UniqueViolation`, `NotFound`, `Constraint` and the other kinds are read from the English words of that message. A server with another `lc_messages` gives `sql.Error.Internal` for a violated constraint, so `add` above would fail with `Trouble` instead of `Taken`. Keep `lc_messages` at `en_US` or `C` for the databases of actors.
 
 ## Ranges
 
 A range is `PgValue.Range { kind, from, to }`. `kind` is a `PgRange`: `Int4`, `Int8`, `Num`, `Ts`, `TsTz`, `Date`, or `Custom(name)` for a range type of your own. Each end is a `PgBound`: `PgBound.including(v)`, `PgBound.excluding(v)` or `PgBound.Open`, and holds its value in a vector of one:
 
-<!-- snippet: docs/snippets/tools/library/src/library.blood#range -->
+<!-- snippet: docs/snippets/functions/library/src/library.blood#range -->
 ```blood
 fn loans_between(state: u64, from: str, to: str) -> i64 fails { LibraryError } {
     let first = golem.sql.Date.parse(from) catch { _ => fail LibraryError.Trouble { why: "`${from}` is no date" } }
@@ -256,9 +256,9 @@ fn loan_days(state: u64) -> str fails { LibraryError } {
 ```
 
 ```shell
-$ golem agent invoke 'Library("main")' loans_between '"2026-01-01"' '""'
+$ golem actor invoke 'Library("main")' loans_between '"2026-01-01"' '""'
 { ok: 1 }
-$ golem agent invoke 'Library("main")' loan_days
+$ golem actor invoke 'Library("main")' loan_days
 { ok: "from 2026-12-23 until before 2026-12-24" }
 ```
 

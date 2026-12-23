@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds a Blood package into a Golem component:
 #
-#   build-component.sh PACKAGE_DIR OUT.wasm                 agents, tools and middleware
+#   build-component.sh PACKAGE_DIR OUT.wasm                 actors, functions and middleware
 #   build-component.sh PACKAGE_DIR OUT.wasm log-processor   a `golem.LogProcessor`
 #
 # Needs blood, clang and wasm-ld. `tools.sh` gets the other tools.
@@ -21,9 +21,9 @@ trap 'exit 1' HUP INT TERM
 agent_guest='[export]golem:agent/guest@2.0.0'
 middleware_guest='[export]golem:tool/tool-middleware-guest@0.1.0'
 log_guest='[export]golem:api/oplog-processor@1.5.0'
-kind=${3:-agents}
+kind=${3:-actors}
 case $kind in
-  agents)
+  actors)
     world=agent-guest
     set -- "$sdk/without/log-processor.wat" "$log_guest" ;;
   log-processor)
@@ -62,10 +62,10 @@ blood build "$name" --target wasm32-unknown-unknown --emit cdylib ${BLOOD_FLAGS:
 
 # Golem would take a component of the wrong kind, and its logs would go nowhere. The words
 # are a message of `sdk/src/log_processor.blood`, which only a processor links.
-found=agents
+found=actors
 if grep -q 'a component can only have one golem.LogProcessor' "$work/core.wasm"; then found=log-processor; fi
 if [ "$found" != "${kind}" ]; then
-  echo "$0: this package has $([ $found = agents ] && echo no || echo a) golem.LogProcessor, but it is built as '$kind'" >&2
+  echo "$0: this package has $([ $found = actors ] && echo no || echo a) golem.LogProcessor, but it is built as '$kind'" >&2
   exit 1
 fi
 

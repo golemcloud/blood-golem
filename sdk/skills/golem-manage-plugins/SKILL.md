@@ -1,11 +1,11 @@
 ---
 name: golem-manage-plugins
-description: "Installs Golem plugins on Blood components or agents through golem.yaml, lists and registers plugins with golem plugin, including the built-in OTLP exporter and plugins written in Blood. Use when asked to add a plugin, export traces or logs with OpenTelemetry, register an oplog processor, or see which plugins exist."
+description: "Installs Golem plugins on Blood components or actors (agents) through golem.yaml, lists and registers plugins with golem plugin, including the built-in OTLP exporter and plugins written in Blood. Use when asked to add a plugin, export traces or logs with OpenTelemetry, register an oplog processor, or see which plugins exist."
 ---
 
 # Plugins
 
-A Golem plugin is an oplog processor: a component that receives the oplog entries of the agents it is installed on, in batches. In Blood such a component is a package with a `@derive(golem.LogProcessor)` service, built with the component template `blood-log-processor`. `blood show golem.LogBatch` in such a package shows its API.
+A Golem plugin is an oplog processor: a component that receives the oplog entries of the actors it is installed on, in batches. In Blood such a component is a package with a `@derive(golem.LogProcessor)` service, built with the component template `blood-log-processor`. `blood show golem.LogBatch` in such a package shows its API.
 
 ## Which plugins exist
 
@@ -18,7 +18,7 @@ Golem 1.6.5 has one built-in plugin, `golem-otlp-exporter` version `1.5.9` (sour
 
 ## Installing one
 
-Installation is declarative, in `golem.yaml`, on a component template, a component or an agent type:
+Installation is declarative, in `golem.yaml`, on a component template, a component or an actor type:
 
 ```yaml
 agents:
@@ -31,7 +31,7 @@ agents:
           signals: "traces,logs"            # traces (the default), logs, metrics
 ```
 
-`golem deploy --yes` applies it. It reaches agents created after the deployment; their oplog then starts with the plugin under `initial active plugins` (`golem agent oplog 'Counter("x")'`). Parameter values take `{{ VAR }}` from the shell, as env vars do.
+`golem deploy --yes` applies it. It reaches actors created after the deployment; their oplog then starts with the plugin under `initial active plugins` (`golem actor oplog 'Counter("x")'`). Parameter values take `{{ VAR }}` from the shell, as env vars do.
 
 ## Registering a plugin written in Blood
 

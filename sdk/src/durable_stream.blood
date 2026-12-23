@@ -1,5 +1,5 @@
 /// Durable Streams at a URL: an HTTP protocol for streams that can be read again
-/// from any place, and written without gaps or repeats. The streams of an agent's
+/// from any place, and written without gaps or repeats. The streams of an actor's
 /// endpoints are such streams, and so are those of other servers.
 ///
 /// ```
@@ -13,7 +13,7 @@
 /// let _ = output.finish(mut cx.io)?
 /// ```
 ///
-/// Golem records each request, so an agent that recovers goes on where it was and
+/// Golem records each request, so an actor that recovers goes on where it was and
 /// sends nothing twice. Do not put these calls into a `golem.durable` step.
 ///
 /// Requests that failed for a moment are repeated: see `DurableRetry`. A failure is
@@ -286,7 +286,7 @@ pub fn DurableReader.bytes(url: str, options: DurableReadOptions) -> DurableRead
     DurableReader.open(url, false, options, .None)
 }
 
-/// `json` with a token for `Authorization: Bearer ..`. The agent never sees it.
+/// `json` with a token for `Authorization: Bearer ..`. The actor never sees it.
 pub fn DurableReader.json_as(
     url: str,
     options: DurableReadOptions,
@@ -355,7 +355,7 @@ pub fn DurableReader.next(
     match r.advance(mut io)? { .Item(v) => .Some(v), _ => .None }
 }
 
-/// `next` for values in Golem's JSON form, which the streams of agents have. After a
+/// `next` for values in Golem's JSON form, which the streams of actors have. After a
 /// `golem.BadValue` the value is gone, and the ones after it can still be read.
 pub fn DurableReader.next_as<T: Schema>(
     mut r: DurableReader,
@@ -374,7 +374,7 @@ pub fn DurableReader.next_bytes(
     match r.advance(mut io)? { .Bytes(b) => .Some(b), _ => .None }
 }
 
-/// Sends the rest of the values to a stream of this agent. `false` means that the
+/// Sends the rest of the values to a stream of this actor. `false` means that the
 /// reader of `to` is gone. A method that returns a durable stream uses this with a
 /// `golem.Answer`.
 pub fn DurableReader.forward<T: Schema>(
@@ -532,7 +532,7 @@ pub fn DurableWriter.bytes(
     DurableWriter.open(url, content_type, options, .None)
 }
 
-/// `json` with a token for `Authorization: Bearer ..`. The agent never sees it.
+/// `json` with a token for `Authorization: Bearer ..`. The actor never sees it.
 pub fn DurableWriter.json_as(
     url: str,
     options: DurableWriteOptions,
@@ -606,7 +606,7 @@ pub fn DurableWriter.append(
     w.retry(mut io)?
 }
 
-/// `append` for values in Golem's JSON form, which the streams of agents have.
+/// `append` for values in Golem's JSON form, which the streams of actors have.
 pub fn DurableWriter.append_all<T: Schema>(
     mut w: DurableWriter,
     mut io: Io,

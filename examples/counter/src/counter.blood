@@ -1,4 +1,4 @@
-/// A counter that other agents can ask for its sum.
+/// A counter that other actors can ask for its sum.
 ///
 /// This file is all that a caller needs to know. `live.blood` says how the
 /// counter works, and `main.blood` puts it into a component.
@@ -30,8 +30,8 @@ pub struct Entry {
 
 // snippet: home-agent
 /// Counts, and remembers why.
-@derive(golem.Agent)
-@golem.Agent(name: "Counter", snapshot: "every 3", mount: "/counters/{name}")
+@derive(golem.Actor)
+@golem.Actor(name: "Counter", snapshot: "every 3", mount: "/counters/{name}")
 pub service Counter {
     /// Starts at zero.
     fn new(name: str) -> State

@@ -1,4 +1,4 @@
-/// Reading an agent's log: everything that Golem recorded about it.
+/// Reading an actor's log: everything that Golem recorded about it.
 ///
 /// Entries are Golem's own type, `golem.api.oplog.PublicOplogEntry`. `match`
 /// picks the ones that matter:
@@ -20,16 +20,16 @@ fn log_error(e: golem.api.oplog.OplogReadError) -> LogError {
 }
 
 /// Calls `f` for every entry from number `first` on, until it returns `false`.
-/// The first entry of an agent has number 1.
+/// The first entry of an actor has number 1.
 ///
-/// An agent that reads its own log adds entries to it, so `f` should stop at
+/// An actor that reads its own log adds entries to it, so `f` should stop at
 /// some point.
 pub fn read_log(
-    agent: golem.core.types.AgentId,
+    actor: golem.core.types.AgentId,
     first: u64,
     f: (u64, golem.api.oplog.PublicOplogEntry) -> bool from {} fails E,
 ) needs { golem.Api } fails { LogError, E } {
-    let pages = golem.api.oplog.GetOplog.new(agent, first)
+    let pages = golem.api.oplog.GetOplog.new(actor, first)
     defer golem.api.oplog.GetOplog.close(move pages)
 
     let index = first
@@ -50,14 +50,14 @@ pub fn read_log(
 
 /// Calls `f` for every entry that matches `text`, until it returns `false`.
 ///
-/// `text` is a search as in `golem agent oplog --query`: words that an entry
+/// `text` is a search as in `golem actor oplog --query`: words that an entry
 /// contains, joined with `AND`, `OR` and `NOT`, as in `log AND broken`.
 pub fn search_log(
-    agent: golem.core.types.AgentId,
+    actor: golem.core.types.AgentId,
     text: str,
     f: (u64, golem.api.oplog.PublicOplogEntry) -> bool from {} fails E,
 ) needs { golem.Api } fails { LogError, E } {
-    let pages = golem.api.oplog.SearchOplog.new(agent, text)
+    let pages = golem.api.oplog.SearchOplog.new(actor, text)
     defer golem.api.oplog.SearchOplog.close(move pages)
 
     loop {
@@ -76,10 +76,10 @@ pub fn search_log(
 
 /// Turns raw entries, as a log processor receives them, into the readable ones
 /// that `read_log` gives, and calls `f` for each. `revision` is the revision of
-/// the component that the agent ran when it wrote them.
+/// the component that the actor ran when it wrote them.
 pub fn read_raw_entries(
     environment: golem.api.host.EnvironmentId,
-    agent: golem.core.types.AgentId,
+    actor: golem.core.types.AgentId,
     revision: u64,
     move entries: Vec<(u64, golem.api.oplog.OplogEntry)>,
     f: (u64, golem.api.oplog.PublicOplogEntry) -> () from {} fails E,
@@ -88,7 +88,7 @@ pub fn read_raw_entries(
     let numbers: Vec<u64> = []
     for i in 0..entries.len() { numbers.push(entries[i].0) }
 
-    let page = golem.api.oplog.enrich_oplog_entries(environment, agent, move entries, revision) catch {
+    let page = golem.api.oplog.enrich_oplog_entries(environment, actor, move entries, revision) catch {
         // Golem has no other sign for this one.
         golem.api.oplog.Failed { message } => {
             if message == "agent operation permission denied" { fail LogError.Denied }

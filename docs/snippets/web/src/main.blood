@@ -1,7 +1,7 @@
 /// The code that the documentation about the web quotes, as one component.
 namespace docs_web.main;
 
-/// Every agent and router of the component.
+/// Every actor and router of the component.
 layer App: golem.Component needs {
     golem.Api,
     docs_web.Board,
@@ -43,7 +43,7 @@ layer App: golem.Component needs {
     }
 }
 
-bundle Agents = {
+bundle Actors = {
     docs_web.Board.Live,
     docs_web.Preview.Live,
     docs_web.Desk.Live,
@@ -65,7 +65,7 @@ bundle Agents = {
 
 // snippet: dispatch
 /// Golem enters the component here. `golem.http.Live` gives Blood's `http.Client` to
-/// the agents that need it, here to `Headlines`.
+/// the actors that need it, here to `Headlines`.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
@@ -73,7 +73,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
             golem.Machine,
             // The test server speaks plain HTTP. Without this, only https:// works.
             golem.http.Live(golem.http.Config { allow_http: true }),
-            Agents,
+            Actors,
             App,
         } {
             golem.entry.dispatch(export, state, args)
@@ -84,7 +84,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 
 test "Golem takes this component" {
     provide { golem.Rt, golem.raw.Raw } {
-        provide { golem.Machine, golem.http.Live(golem.http.Config {}), Agents, App } {
+        provide { golem.Machine, golem.http.Live(golem.http.Config {}), Actors, App } {
             assert golem.problems() == []
         }
     }

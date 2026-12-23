@@ -1,4 +1,4 @@
-/// `@derive(golem.Middleware)`: descriptions, and what does not fit the tool below.
+/// `@derive(golem.Middleware)`: descriptions, and what does not fit the function below.
 namespace golem.tests;
 
 @derive(golem.Schema)
@@ -32,9 +32,9 @@ service WrongFind {
     fn add(next: FindText.Client)
 }
 
-@golem.Middleware(version: "1.0.0", name: "any-tool")
+@golem.Middleware(version: "1.0.0", name: "any-function")
 @derive(golem.Middleware)
-service AnyTool {
+service AnyFunction {
     fn handle(mut io: golem.Io, mut call: golem.WrappedCall, installed: golem.Installed<Bounds>)
         fails { golem.Cancelled, golem.ConstraintViolation }
 }
@@ -46,11 +46,11 @@ service FindLines {
     fn lines(mut io: golem.Io, next: FindText.Client, most: u32) -> u32 fails { golem.Cancelled }
 }
 
-test "a middleware that fits its tool has no problems" {
+test "a middleware that fits its function has no problems" {
     assert SmallFind.describe().problems() == []
     assert SmallFind.describe().name() == "small-find"
-    assert AnyTool.describe().problems() == []
-    assert AnyTool.describe().name() == "any-tool"
+    assert AnyFunction.describe().problems() == []
+    assert AnyFunction.describe().name() == "any-function"
 }
 
 test "a middleware only names the commands that it handles" {
@@ -63,7 +63,7 @@ test "a middleware only names the commands that it handles" {
     assert input_fields(own, "") == ["max-count:count"]
 }
 
-test "differences from the tool are found" {
+test "differences from the function are found" {
     let found = WrongFind.describe().problems()
     let all = std.text.join(found, "\n")
     assert all.contains("`find-text list-all` has another type for `tag`")
@@ -75,7 +75,7 @@ test "differences from the tool are found" {
     assert found.len() == 6
 }
 
-test "an adapter describes its own tool" {
+test "an adapter describes its own function" {
     let found = FindLines.describe().problems()
     assert found.len() == 1 && found[0].contains("`most` has a wrong default")
     assert FindLines.describe().handled().name() == "find-lines"

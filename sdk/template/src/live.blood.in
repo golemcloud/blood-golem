@@ -4,7 +4,7 @@ namespace @NAME@;
 /// The largest step that the counter accepts.
 const MAX_STEP: u64 = 1000
 
-pub layer @AGENT@.Live: @AGENT@ needs { golem.Api } {
+pub layer @ACTOR@.Live: @ACTOR@ needs { golem.Api } {
     fn new(name: str) -> State { State { total: 0 } }
 
     fn add(mut state: State, by: u64) -> u64 fails { TooBig } {

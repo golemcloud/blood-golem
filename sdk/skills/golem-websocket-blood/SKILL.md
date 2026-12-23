@@ -1,16 +1,16 @@
 ---
 name: golem-websocket-blood
-description: Connects a Blood Golem agent to a WebSocket server with `golem.Socket`, sends text, JSON or binary messages, receives them with or without a time limit, waits for a message together with other things, and closes with a code. Use when the user wants an agent to talk to a WebSocket or wss:// API, a chat or market feed, live updates from a server, or a socket client.
+description: Connects a Blood Golem actor (agent) to a WebSocket server with `golem.Socket`, sends text, JSON or binary messages, receives them with or without a time limit, waits for a message together with other things, and closes with a code. Use when the user wants an actor to talk to a WebSocket or wss:// API, a chat or market feed, live updates from a server, or a socket client.
 ---
 
 # WebSocket clients
 
-`golem.Socket` is a connection from the agent to a server, which Golem holds for the agent.
+`golem.Socket` is a connection from the actor to a server, which Golem holds for the actor.
 
 <!-- snippet: docs/snippets/web/src/chat.blood#chat -->
 ```blood
 /// Talks to a chat server over a WebSocket.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Chat {
     fn new(room: str) -> Vec<str>
 
@@ -67,6 +67,6 @@ pub layer Chat.Live: Chat needs { golem.Api } {
 ## Gotchas
 
 - Open, use and close the socket in one method: a wait on it cannot outlive the invocation that started it.
-- When the agent recovers from a crash, Golem connects again by itself, and the server sees a new connection. When that is wrong for the protocol, pass `report_loss: true`: the agent then gets `SocketError.SessionLost` and decides itself.
+- When the actor recovers from a crash, Golem connects again by itself, and the server sees a new connection. When that is wrong for the protocol, pass `report_loss: true`: the actor then gets `SocketError.SessionLost` and decides itself.
 - To wait for a message and for something else, such as a promise or a timer, `socket.start_receive()` returns a `golem.SocketWait` with an `op` for `cx.io.any([..])`. Put its `op` first: when both are ready, a message that you `close` instead of taking with `wait` is lost.
-- The agent runs one call at a time, so a method that listens for a long time holds every other call of the agent in the queue. Return what you have, and call again.
+- The actor runs one call at a time, so a method that listens for a long time holds every other call of the actor in the queue. Return what you have, and call again.

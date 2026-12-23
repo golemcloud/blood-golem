@@ -2,7 +2,7 @@ namespace @NAME@.main;
 
 test "Golem takes this component" {
     provide { golem.Rt, golem.raw.Raw } {
-        provide { golem.Machine, @NAME@.@AGENT@.Live, App } {
+        provide { golem.Machine, @NAME@.@ACTOR@.Live, App } {
             for problem in golem.problems() { dbg(problem.clone()) }
             assert golem.problems() == []
         }

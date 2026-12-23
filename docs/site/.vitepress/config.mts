@@ -25,11 +25,11 @@ const darkTheme = JSON.parse(readFileSync(new URL('./highlight/dark.json', impor
 /** The guide, section by section. Each name is a page below `docs/site`. */
 const sections: [string, string, string[]][] = [
   ['Start', 'start', ['install', 'first-app', 'blood-in-ten-terms', 'project-layout', 'testing', 'deploy-and-update', 'troubleshooting']],
-  ['Agents', 'agents', ['define', 'values', 'state-and-updates', 'configuration', 'instances', 'calling', 'scheduling', 'reflection']],
+  ['Actors', 'actors', ['define', 'values', 'state-and-updates', 'configuration', 'instances', 'calling', 'scheduling', 'reflection']],
   ['Reliability', 'reliability', ['durability', 'sagas', 'retries', 'waiting-for-people']],
   ['Web', 'web', ['endpoints', 'parameters', 'auth-and-cors', 'routers', 'http-client', 'webhooks', 'websockets', 'llm']],
-  ['Streams', 'streams', ['agent-streams', 'durable-streams']],
-  ['Tools', 'tools', ['define', 'call', 'middleware']],
+  ['Streams', 'streams', ['actor-streams', 'durable-streams']],
+  ['Functions', 'functions', ['define', 'call', 'middleware']],
   ['Data', 'data', ['databases', 'postgres', 'mysql', 'ignite']],
   ['Host', 'host', ['files', 'storage', 'logging-and-tracing', 'quotas', 'permission-cards', 'history']],
   ['Plugins', 'plugins', ['log-processors']],
@@ -77,7 +77,7 @@ export default defineConfig({
   base,
   lang: 'en',
   title: 'Blood for Golem',
-  description: 'Write durable Golem agents in the Blood programming language.',
+  description: 'Write durable Golem actors in the Blood programming language.',
   cleanUrls: false,
   lastUpdated: false,
   ignoreDeadLinks: allowMissing ? missing.map((page) => new RegExp(`${page}(\\.md|\\.html)?(#.*)?$`)) : false,
@@ -85,7 +85,7 @@ export default defineConfig({
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}mark.svg` }],
     ['meta', { name: 'theme-color', content: '#7a1a1a' }],
     ['meta', { property: 'og:title', content: 'Blood for Golem' }],
-    ['meta', { property: 'og:description', content: 'Write durable Golem agents in the Blood programming language.' }],
+    ['meta', { property: 'og:description', content: 'Write durable Golem actors in the Blood programming language.' }],
     ['meta', { property: 'og:image', content: `${address}blood-golem.jpg` }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
   ],
@@ -97,7 +97,7 @@ export default defineConfig({
     logo: { src: '/mark.svg', alt: '' },
     siteTitle: 'Blood for Golem',
     nav: [
-      { text: 'Guide', link: '/start/install', activeMatch: '^/(start|agents|reliability|web|streams|tools|data|host|plugins)/' },
+      { text: 'Guide', link: '/start/install', activeMatch: '^/(start|actors|reliability|web|streams|functions|data|host|plugins)/' },
       { text: 'Reference', link: '/reference/how-it-works', activeMatch: '^/reference/' },
     ],
     sidebar: {

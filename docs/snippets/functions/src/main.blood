@@ -1,0 +1,46 @@
+// snippet: main
+/// The entry point of the component. Functions and middleware go into `App` like actors.
+namespace docs_functions.main;
+
+/// Everything this component offers. Each part takes the calls that are meant for it.
+layer App: golem.Component needs {
+    golem.Api,
+    docs_functions.Words,
+    docs_functions.Lines,
+    docs_functions.Editor,
+    docs_functions.Budget,
+    docs_functions.Journal,
+    docs_functions.Shipping,
+    docs_functions.KiloShipping,
+} {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        docs_functions.Words.serve(mut call)?
+        docs_functions.Lines.serve(mut call)?
+        docs_functions.Editor.serve(mut call)?
+        docs_functions.Budget.serve(mut call)?
+        docs_functions.Journal.serve(mut call)?
+        docs_functions.Shipping.serve(mut call)?
+        docs_functions.KiloShipping.serve(mut call)?
+    }
+}
+
+/// Golem enters the component here.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide {
+            golem.Machine,
+            docs_functions.Words.Live,
+            docs_functions.Lines.Live,
+            docs_functions.Editor.Live,
+            docs_functions.Budget.Live,
+            docs_functions.Journal.Live,
+            docs_functions.Shipping.Live,
+            docs_functions.KiloShipping.Live,
+            App,
+        } {
+            golem.entry.dispatch(export, state, args)
+        }
+    }
+}
+// end: main

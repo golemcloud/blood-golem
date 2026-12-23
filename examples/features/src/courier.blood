@@ -2,7 +2,7 @@
 namespace features;
 
 /// Calls other services.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Courier {
     fn new(name: str) -> str
 

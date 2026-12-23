@@ -1,13 +1,13 @@
 ---
 name: golem-fire-and-forget-blood
-description: Sends a call to another Golem agent from Blood code without waiting for its result, with `client.m_call(..).trigger()`. Use when the user asks for fire-and-forget calls, background work on another agent, notifying agents of events, enqueuing work, or breaking a cycle of agents that wait for each other in a Blood project.
+description: Sends a call to another Golem actor (agent) from Blood code without waiting for its result, with `client.m_call(..).trigger()`. Use when the user asks for fire-and-forget calls, background work on another actor, notifying actors of events, enqueuing work, or breaking a cycle of actors that wait for each other in a Blood project.
 ---
 
 # Calls that nobody waits for, in Blood
 
-For every method `m`, the generated client has `m_call(args..)`, which prepares a call, a `golem.Invocation`. `trigger()` sends it and returns at once with a `golem.CallInfo`: `agent` is the called agent's id, and `key` the idempotency key of the call. Golem queues the call and runs it later; its result and failures reach nobody.
+For every method `m`, the generated client has `m_call(args..)`, which prepares a call, a `golem.Invocation`. `trigger()` sends it and returns at once with a `golem.CallInfo`: `actor` is the called actor's id, and `key` the idempotency key of the call. Golem queues the call and runs it later; its result and failures reach nobody.
 
-<!-- snippet: docs/snippets/agents/src/stock.blood#trigger -->
+<!-- snippet: docs/snippets/actors/src/stock.blood#trigger -->
 ```blood
 // A method needs no `golem.Cx` to trigger a call, because it does not wait.
 fn restock(mut state: Vec<str>, sku: str, pieces: u32) -> str fails { golem.RemoteError } {
@@ -25,17 +25,17 @@ fn restock(mut state: Vec<str>, sku: str, pieces: u32) -> str fails { golem.Remo
 
 ## Breaking cycles
 
-Golem 1.6 runs the calls of an agent one after another. If agent A waits for B and B then waits for A, both wait forever. Let one side trigger instead: B triggers its answer to A, or hands A a `golem.Promise` id to complete (see `golem-parallel-workers-blood`).
+Golem 1.6 runs the calls of an actor one after another. If actor A waits for B and B then waits for A, both wait forever. Let one side trigger instead: B triggers its answer to A, or hands A a `golem.Promise` id to complete (see `golem-parallel-workers-blood`).
 
 ## On the command line
 
-`golem agent invoke --trigger` does the same: see `golem-trigger-agent-blood`.
+`golem actor invoke --trigger` does the same: see `golem-trigger-agent-blood`.
 
 ## Check it
 
 ```shell
-golem agent invoke 'Checkout("o1")' restock '"tea"' 5
-golem agent invoke 'Checkout("o1")' log
+golem actor invoke 'Checkout("o1")' restock '"tea"' 5
+golem actor invoke 'Checkout("o1")' log
 ```
 
 The first prints the key of the triggered call, such as `{ ok: "4e6b67b0-1040-5984-935a-e3dc34e05157" }`, and the stock grows by 5 shortly after.

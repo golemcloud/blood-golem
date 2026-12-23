@@ -1,6 +1,6 @@
 ---
 name: golem-edit-manifest
-description: "Edits golem.yaml, the application manifest of a Blood Golem application: components, agents, environments, HTTP and MCP deployments, presets, includes and the Blood component templates. Use whenever a change touches golem.yaml, when adding a component, agent, environment or deployment, or when the manifest is refused."
+description: "Edits golem.yaml, the application manifest of a Blood Golem application: components, actors (agents), environments, HTTP and MCP deployments, presets, includes and the Blood component templates. Use whenever a change touches golem.yaml, when adding a component, actor, environment or deployment, or when the manifest is refused."
 ---
 
 # Editing `golem.yaml` of a Blood application
@@ -19,7 +19,7 @@ environments:
     server: cloud
 
 componentTemplates:
-  blood: { build: [...], componentWasm: ... }               # agents, tools, middleware
+  blood: { build: [...], componentWasm: ... }               # actors, functions, middleware
   blood-log-processor: { build: [...], componentWasm: ... }  # a golem.LogProcessor
 
 components:
@@ -41,14 +41,14 @@ httpApi:
 ## Names
 
 - Components are `app:name`. Each has a `dir` with its own `package.blood`; `./golem-blood component NAME DIR` makes one (load `golem-add-component`).
-- Agents are keyed by the agent type name, which is the Blood service name (`Shelf`), or the `name:` in `@golem.Agent(..)`. A name under `agents:` without a service fails the deployment (`UnknownAgentReference`); a service that is not under `agents:` still deploys.
+- Actors are keyed by the actor type name, which is the Blood service name (`Shelf`), or the `name:` in `@golem.Actor(..)`. A name under `agents:` without a service fails the deployment (`UnknownAgentReference`); a service that is not under `agents:` still deploys.
 - Environments are keyed by any name. The first is the default; `-E NAME` selects another.
 
 ## What goes where
 
 - `env`, `files`, `plugins`, `config`, `presets`: under `componentTemplates.blood`, `components.NAME` or `agents.NAME`. The more specific level wins. Load `golem-add-env-vars`, `golem-add-initial-files`, `golem-manage-plugins`, `golem-profiles-and-environments`.
-- `config`, `secretDefaults` and `initialCard` belong to the settings, secrets and permissions of Blood agents; load the Blood skills for those features.
-- `httpApi.deployments.ENV` and `mcp.deployments.ENV`: which agents are reachable on which domain. Load `golem-configure-api-domain` and `golem-configure-mcp-server`.
+- `config`, `secretDefaults` and `initialCard` belong to the settings, secrets and permissions of Blood actors; load the Blood skills for those features.
+- `httpApi.deployments.ENV` and `mcp.deployments.ENV`: which actors are reachable on which domain. Load `golem-configure-api-domain` and `golem-configure-mcp-server`.
 - `bridge.ts.external` and `bridge.rust.external`: clients for callers outside Golem (`golem-call-from-external-blood`).
 - `version`: a label for deployments (`golem-deployment-version`).
 - `environments.NAME.cli`: `autoConfirm: true`, `reset: true` or `redeployAgents: true` as defaults for that environment.

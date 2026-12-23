@@ -85,39 +85,39 @@ pub fn crash() needs { Machine } fails { Wrong } {
     s.serve()?
 }
 
-// --- Agents ---
+// --- Actors ---
 
-/// An agent of an example.
-pub struct Agent { pub app: str, pub id: str }
+/// An actor of an example.
+pub struct Actor { pub app: str, pub id: str }
 
-/// An agent of examples/features with a new name.
-pub fn agent(kind: str) -> Agent needs { Machine } fails { Wrong } { agent_in("features", kind)? }
+/// An actor of examples/features with a new name.
+pub fn actor(kind: str) -> Actor needs { Machine } fails { Wrong } { actor_in("features", kind)? }
 
-pub fn agent_in(app: str, kind: str) -> Agent needs { Machine } fails { Wrong } { named(app, kind, new_name()?)? }
+pub fn actor_in(app: str, kind: str) -> Actor needs { Machine } fails { Wrong } { named(app, kind, new_name()?)? }
 
-/// An agent whose only parameter is this name.
-pub fn named(app: str, kind: str, name: str) -> Agent needs { Machine } fails { Wrong } { with_id(app, "${kind}(${text(name)})")? }
+/// An actor whose only parameter is this name.
+pub fn named(app: str, kind: str, name: str) -> Actor needs { Machine } fails { Wrong } { with_id(app, "${kind}(${text(name)})")? }
 
-pub fn with_id(app: str, id: str) -> Agent needs { Machine } fails { Wrong } {
+pub fn with_id(app: str, id: str) -> Actor needs { Machine } fails { Wrong } {
     if !app.starts_with("/") && !suite()?.deployed.contains(app) { fail wrong("${folder(app)} is not deployed") }
-    Agent { app: app.clone(), id: id.clone() }
+    Actor { app: app.clone(), id: id.clone() }
 }
 
 /// An invocation that was started. Asking `again` after a crash is about the same one.
-pub struct Call { pub agent: Agent, words: Vec<str>, key: str, running: Running }
+pub struct Call { pub actor: Actor, words: Vec<str>, key: str, running: Running }
 
 /// Starts a method. The arguments are written as Golem's command line wants them.
-pub fn Agent.start(a: Agent, method: str, args: [str]) -> Call needs { Machine } fails { Wrong } {
+pub fn Actor.start(a: Actor, method: str, args: [str]) -> Call needs { Machine } fails { Wrong } {
     let words: Vec<str> = [a.id.clone(), method.clone()]
     for x in args { words.push(x.clone()) }
     let key = unique()?
     let running = invoke(a, words, key, 120)?
-    Call { agent: a.clone(), words, key, running }
+    Call { actor: a.clone(), words, key, running }
 }
 
-fn invoke(a: Agent, words: Vec<str>, key: str, limit: u64) -> Running needs { Machine } fails { Wrong } {
+fn invoke(a: Actor, words: Vec<str>, key: str, limit: u64) -> Running needs { Machine } fails { Wrong } {
     // The arguments after `--` are no options, even if they begin with a minus.
-    let all: Vec<str> = ["--format", "json", "agent", "invoke", "--no-stream", "-i", key.clone(), "--"]
+    let all: Vec<str> = ["--format", "json", "actor", "invoke", "--no-stream", "-i", key.clone(), "--"]
     for w in words { all.push(w.clone()) }
     begin_golem(a.app, limit, all)?
 }
@@ -154,21 +154,21 @@ pub fn Call.failure(c: Call) -> str needs { Machine } fails { Wrong } {
 /// Asks for the result of the same invocation, after a crash. There are `limit` seconds.
 pub fn Call.again(c: Call, limit: u64) -> Call needs { Machine } fails { Wrong } {
     let _ = c.running.stop()
-    let running = invoke(c.agent, c.words, c.key, limit)?
-    Call { agent: c.agent.clone(), words: c.words.clone(), key: c.key.clone(), running }
+    let running = invoke(c.actor, c.words, c.key, limit)?
+    Call { actor: c.actor.clone(), words: c.words.clone(), key: c.key.clone(), running }
 }
 
 /// Calls a method and returns the result as JSON.
-pub fn Agent.call(a: Agent, method: str, args: [str]) -> str needs { Machine } fails { Wrong } { a.start(method, args)?.value()? }
+pub fn Actor.call(a: Actor, method: str, args: [str]) -> str needs { Machine } fails { Wrong } { a.start(method, args)?.value()? }
 
 /// Calls a method that has to fail as it declares. Returns the failure as JSON.
-pub fn Agent.fails_with(a: Agent, method: str, args: [str]) -> str needs { Machine } fails { Wrong } {
+pub fn Actor.fails_with(a: Actor, method: str, args: [str]) -> str needs { Machine } fails { Wrong } {
     a.start(method, args)?.failure()?
 }
 
-/// Calls a method that Golem has to refuse, or that has to stop the agent. Returns what
+/// Calls a method that Golem has to refuse, or that has to stop the actor. Returns what
 /// Golem says.
-pub fn Agent.stops_with(a: Agent, method: str, args: [str]) -> str needs { Machine } fails { Wrong } {
+pub fn Actor.stops_with(a: Actor, method: str, args: [str]) -> str needs { Machine } fails { Wrong } {
     match a.start(method, args)?.outcome()? {
         .Stopped(why) => why.clone(),
         .Returned(value) => fail wrong("${a.id} ${method} returned ${short(value, 2000)} instead of stopping"),
@@ -177,34 +177,34 @@ pub fn Agent.stops_with(a: Agent, method: str, args: [str]) -> str needs { Machi
 }
 
 /// Calls a method, and compares the result with this JSON.
-pub fn Agent.expect(a: Agent, method: str, args: [str], want: str) needs { Machine } fails { Wrong } {
+pub fn Actor.expect(a: Actor, method: str, args: [str], want: str) needs { Machine } fails { Wrong } {
     same_json("${a.id} ${method} ${std.text.join(args.to_vec(), " ")}", a.call(method, args)?, want)?
 }
 
-/// The entries of the log, each one as JSON. An agent that is only about to start has none.
-pub fn Agent.log(a: Agent) -> Vec<str> needs { Machine } fails { Wrong } {
-    let e = golem(a.app, 120, ["--format", "json", "agent", "oplog", "--", a.id.clone()])?
+/// The entries of the log, each one as JSON. An actor that is only about to start has none.
+pub fn Actor.log(a: Actor) -> Vec<str> needs { Machine } fails { Wrong } {
+    let e = golem(a.app, 120, ["--format", "json", "actor", "oplog", "--", a.id.clone()])?
     if e.code != 0 && !e.err.contains("does not exist") { fail wrong("no log of ${a.id}: ${e.err}") }
     [line.clone() for line in e.out.lines() if line.starts_with("{")]
 }
 
-pub fn Agent.entries_with(a: Agent, words: str) -> Vec<str> needs { Machine } fails { Wrong } {
+pub fn Actor.entries_with(a: Actor, words: str) -> Vec<str> needs { Machine } fails { Wrong } {
     let all = a.log()?
     [line.clone() for line in all if line.contains(words)]
 }
 
 /// Waits until this many entries of the log contain `words`.
-pub fn Agent.logs(a: Agent, words: str, times: u64) needs { Machine } fails { Wrong } {
+pub fn Actor.logs(a: Actor, words: str, times: u64) needs { Machine } fails { Wrong } {
     until("${times} entries with `${words}` in the log of ${a.id}", 60) {
         a.entries_with(words)?.len() >= times
     }?
 }
 
 /// Waits until the log has an entry with this number. Unlike `log`, this does not read what
-/// follows, so it is quick also when the agent writes much.
-pub fn Agent.reaches(a: Agent, number: u64) needs { Machine } fails { Wrong } {
+/// follows, so it is quick also when the actor writes much.
+pub fn Actor.reaches(a: Actor, number: u64) needs { Machine } fails { Wrong } {
     until("entry ${number} in the log of ${a.id}", 120) {
-        let look = begin_golem(a.app, 120, ["--format", "json", "agent", "oplog", "--from", "${number}", "--", a.id.clone()])?
+        let look = begin_golem(a.app, 120, ["--format", "json", "actor", "oplog", "--from", "${number}", "--", a.id.clone()])?
         until("an answer about the log", 120) { look.has_ended() || look.has_printed() }?
         let _ = look.stop()
         look.has_printed()
@@ -212,6 +212,6 @@ pub fn Agent.reaches(a: Agent, number: u64) needs { Machine } fails { Wrong } {
 }
 
 /// Takes back the last invocations.
-pub fn Agent.revert(a: Agent, invocations: u64) needs { Machine } fails { Wrong } {
-    let _ = golem_ok(a.app, 120, ["agent", "revert", "--number-of-invocations", "${invocations}", "--", a.id.clone()])?
+pub fn Actor.revert(a: Actor, invocations: u64) needs { Machine } fails { Wrong } {
+    let _ = golem_ok(a.app, 120, ["actor", "revert", "--number-of-invocations", "${invocations}", "--", a.id.clone()])?
 }

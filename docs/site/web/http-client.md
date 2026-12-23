@@ -1,6 +1,6 @@
 # Calling other servers
 
-An agent sends HTTP requests to other servers with `golem.HttpRequest`, and Golem records each answer in the agent's log. Libraries written for Blood's own `http.Client` run in an agent too, through the package `golem.http`.
+An actor sends HTTP requests to other servers with `golem.HttpRequest`, and Golem records each answer in the actor's log. Libraries written for Blood's own `http.Client` run in an actor too, through the package `golem.http`.
 
 ## Get an item as JSON
 
@@ -24,7 +24,7 @@ fn fetch_failed(e: golem.HttpError) -> FetchFailed {
             .BadUrl(url) => "not a URL: ${url}",
             .TimedOut(phase) => "no answer in time: ${phase}",
             .NoConnection(why) | .Untrusted(why) | .BadResponse(why) | .BadRequest(why) | .Failed(why) => why.clone(),
-            .Denied => "this agent may not reach the server",
+            .Denied => "this actor may not reach the server",
         },
     }
 }
@@ -33,7 +33,7 @@ fn fetch_failed(e: golem.HttpError) -> FetchFailed {
 <!-- snippet: docs/snippets/web/src/prices.blood#service -->
 ```blood
 /// Watches the prices of a shop.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service PriceCheck {
     fn new(shop: str) -> u32
 
@@ -83,11 +83,11 @@ fn item(mut cx: golem.Cx<u32>, url: str) -> Item fails { golem.Cancelled, FetchF
 With a test server on port 18080 that sends `{"name":"lamp","price":30}` at `/item`:
 
 ```shell
-$ golem agent invoke 'PriceCheck("shop")' item '"http://127.0.0.1:18080/item"'
+$ golem actor invoke 'PriceCheck("shop")' item '"http://127.0.0.1:18080/item"'
 { ok: { name: "lamp", price: 30 } }
-$ golem agent invoke 'PriceCheck("shop")' item '"http://127.0.0.1:18080/nothing"'
+$ golem actor invoke 'PriceCheck("shop")' item '"http://127.0.0.1:18080/nothing"'
 { error: { why: "the shop answered 404" } }
-$ golem agent invoke 'PriceCheck("shop")' item '"http://127.0.0.1:1/item"'
+$ golem actor invoke 'PriceCheck("shop")' item '"http://127.0.0.1:1/item"'
 { error: { why: "the server refused the connection" } }
 ```
 
@@ -96,7 +96,7 @@ $ golem agent invoke 'PriceCheck("shop")' item '"http://127.0.0.1:1/item"'
 | | `golem.HttpRequest` | `http.Client` through `golem.http` |
 |---|---|---|
 | For | code that you write for Golem | Blood libraries that know nothing of Golem |
-| Waits | through `golem.Io`, next to timers, streams and other requests | blocking the whole agent |
+| Waits | through `golem.Io`, next to timers, streams and other requests | blocking the whole actor |
 | Can be cancelled | yes, with `golem.Cancelled` | no |
 | Package | the SDK | `./golem-blood add http` |
 
@@ -131,7 +131,7 @@ fn report(mut cx: golem.Cx<u32>, url: str, token: str, item: Item) -> str fails 
 Golem adds `traceparent` and `idempotency-key` headers of its own. A request that has been answered is never sent again: after a crash, Golem takes its answer from the log. A request that was in flight during the crash has no answer in the log, so Golem sends it again, with the same `idempotency-key`. A server that changes something, such as taking a payment, should recognize the key and do it once. See [durability](../reliability/durability.md).
 
 ::: warning
-The log keeps each request with all its headers, `Authorization` too. `golem agent oplog` shows the token in plain text, and so does every oplog processor that the environment sends the log to. Prefer tokens that expire soon or that you can revoke.
+The log keeps each request with all its headers, `Authorization` too. `golem actor oplog` shows the token in plain text, and so does every oplog processor that the environment sends the log to. Prefer tokens that expire soon or that you can revoke.
 :::
 
 ## A body that is written while it goes out
@@ -223,7 +223,7 @@ With 2000 ms it counts all 1000000 bytes of a fast server. A server that sends 6
 
 ## A status is no failure
 
-A server that answers 404 or 500 has answered: `send` returns the answer, and the agent decides. `golem.HttpError` means that there is no answer:
+A server that answers 404 or 500 has answered: `send` returns the answer, and the actor decides. `golem.HttpError` means that there is no answer:
 
 | Case | Meaning |
 |---|---|
@@ -233,7 +233,7 @@ A server that answers 404 or 500 has answered: `send` returns the answer, and th
 | `NoConnection(why)` | no such server, or it refused the connection |
 | `Untrusted(why)` | TLS failed |
 | `BadResponse(why)` | the answer broke off or was not HTTP |
-| `Denied` | the agent may not talk to this server |
+| `Denied` | the actor may not talk to this server |
 | `Failed(why)` | Golem could not carry out the request |
 
 ## Several requests at once
@@ -265,9 +265,9 @@ fn statuses(mut cx: golem.Cx<u32>, urls: Vec<str>) -> Vec<u16> fails { golem.Can
 
 Three requests to a server that takes three seconds for each answer come back after about four seconds together, not nine. `HttpCall.op()` can go into `cx.io.any([..])` with other things to wait for.
 
-## Blood's http.Client in an agent
+## Blood's http.Client in an actor
 
-The package `golem.http` puts Blood's `http.Client` on top of Golem's requests, so that a Blood library that asks for `http.Client` runs in an agent without a change. Add it next to `package.blood` of the component:
+The package `golem.http` puts Blood's `http.Client` on top of Golem's requests, so that a Blood library that asks for `http.Client` runs in an actor without a change. Add it next to `package.blood` of the component:
 
 ```shell
 ./golem-blood add http
@@ -278,7 +278,7 @@ This adds the packages `golem.http` and `http`, and the grants that `http` asks 
 <!-- snippet: docs/snippets/web/src/main.blood#dispatch -->
 ```blood
 /// Golem enters the component here. `golem.http.Live` gives Blood's `http.Client` to
-/// the agents that need it, here to `Headlines`.
+/// the actors that need it, here to `Headlines`.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
@@ -286,7 +286,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
             golem.Machine,
             // The test server speaks plain HTTP. Without this, only https:// works.
             golem.http.Live(golem.http.Config { allow_http: true }),
-            Agents,
+            Actors,
             App,
         } {
             golem.entry.dispatch(export, state, args)
@@ -297,7 +297,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 
 `golem.http.Config {}` allows only `https://`. A request to `http://` then fails with "http is not allowed", until `allow_http: true`.
 
-A library function needs nothing but `http.Client`, and an agent needs it in the `needs` of its layer:
+A library function needs nothing but `http.Client`, and an actor needs it in the `needs` of its layer:
 
 <!-- snippet: docs/snippets/web/src/headlines.blood#library -->
 ```blood
@@ -312,7 +312,7 @@ fn first_line(url: str) -> str needs { http.Client } fails { http.ClientError } 
 <!-- snippet: docs/snippets/web/src/headlines.blood#agent -->
 ```blood
 /// Reads the first lines of news pages.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Headlines {
     fn new(name: str) -> u32
 
@@ -342,12 +342,12 @@ pub layer Headlines.Live: Headlines needs { http.Client } {
 ```
 
 ```shell
-$ golem agent invoke 'Headlines("news")' statuses '["http://127.0.0.1:18080/item", "http://127.0.0.1:18080/missing", "http://127.0.0.1:1/"]' 2
+$ golem actor invoke 'Headlines("news")' statuses '["http://127.0.0.1:18080/item", "http://127.0.0.1:18080/missing", "http://127.0.0.1:1/"]' 2
 ["200", "404", "GET http://127.0.0.1:1/: connect: the server refused the connection"]
 ```
 
 ::: warning
-`http.Client` has no `golem.Io`. While it waits for a server, it blocks the agent: nothing else in it goes on, and the request cannot be cancelled. Use `golem.HttpRequest` in code of your own.
+`http.Client` has no `golem.Io`. While it waits for a server, it blocks the actor: nothing else in it goes on, and the request cannot be cancelled. Use `golem.HttpRequest` in code of your own.
 :::
 
 Its failures are `http.ClientError`, and Blood's layers for retries, redirects and cookies work on top of it as anywhere else.

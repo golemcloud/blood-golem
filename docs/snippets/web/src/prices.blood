@@ -20,7 +20,7 @@ fn fetch_failed(e: golem.HttpError) -> FetchFailed {
             .BadUrl(url) => "not a URL: ${url}",
             .TimedOut(phase) => "no answer in time: ${phase}",
             .NoConnection(why) | .Untrusted(why) | .BadResponse(why) | .BadRequest(why) | .Failed(why) => why.clone(),
-            .Denied => "this agent may not reach the server",
+            .Denied => "this actor may not reach the server",
         },
     }
 }
@@ -28,7 +28,7 @@ fn fetch_failed(e: golem.HttpError) -> FetchFailed {
 
 // snippet: service
 /// Watches the prices of a shop.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service PriceCheck {
     fn new(shop: str) -> u32
 

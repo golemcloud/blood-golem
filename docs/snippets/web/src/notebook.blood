@@ -22,8 +22,8 @@ pub struct NotYours { pub who: str }
 // snippet: notebook
 /// Notes that only their owner may read and write. Pages of `https://app.example.com`
 /// may call every endpoint from a browser.
-@derive(golem.Agent)
-@golem.Agent(mount: "/notebooks/{owner}", auth: true, cors: "https://app.example.com")
+@derive(golem.Actor)
+@golem.Actor(mount: "/notebooks/{owner}", auth: true, cors: "https://app.example.com")
 pub service Notebook {
     fn new(owner: str, settings: golem.Settings<NotebookConfig>) -> Notes
 
@@ -50,7 +50,7 @@ fn check_owner(notes: Notes, who: golem.agent.common.Principal) fails { NotYours
                 fail NotYours { who: "${user.sub} at ${user.issuer}" }
             }
         },
-        .Agent(_) => fail NotYours { who: "an agent" },
+        .Agent(_) => fail NotYours { who: "an actor" },
         .GolemUser(_) => fail NotYours { who: "a developer" },
         .Anonymous => fail NotYours { who: "nobody" },
     }

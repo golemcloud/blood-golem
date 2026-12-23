@@ -1,0 +1,50 @@
+manifestVersion: 1.6.0
+app: docs-actors
+environments:
+  local:
+    server: local
+components:
+  docs:actors:
+    dir: .
+    build:
+      - command: ../../../sdk/build-component.sh . golem-temp/actors.wasm
+        sources: [src, ../../../sdk/src, ../../../sdk/bindings]
+        targets: [golem-temp/actors.wasm]
+    componentWasm: golem-temp/actors.wasm
+# snippet: agents
+# Every actor type of the component, by its name in Golem.
+agents:
+  Cart: {}
+  Stock: {}
+  Checkout: {}
+  Mailer:
+    # Settings use the names of the fields.
+    config:
+      sender: shop@example.com
+      smtp:
+        host: mail.example.com
+        port: 587
+  Prices: {}
+  Draft: {}
+  Desk: {}
+  Restocker: {}
+  Batch: {}
+  Ledger: {}
+  Inspector: {}
+  Shelf: {}
+  Shipping: {}
+# end: agents
+# snippet: secrets
+# Only for development. Secret paths are in camelCase: `api_key` is `apiKey`.
+secretDefaults:
+  local:
+    apiKey: "dev-key-123"
+    smtp:
+      password: "dev"
+# end: secrets
+httpApi:
+  deployments:
+    local:
+      - domain: docs-actors.localhost:9006
+        agents:
+          Cart: {}

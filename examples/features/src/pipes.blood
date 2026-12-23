@@ -1,4 +1,4 @@
-/// Streams that clients reach over HTTP, and an agent that uses such streams.
+/// Streams that clients reach over HTTP, and an actor that uses such streams.
 ///
 /// `PUT /pipes/p/loud/invocations/one` starts a call, and then
 /// `/pipes/p/loud/invocations/one/streams/inbox` takes words while `../outbox`
@@ -10,8 +10,8 @@ namespace features;
 pub linear struct Halves { pub even: golem.Stream<u32>, pub odd: golem.Stream<u32> }
 
 /// The state counts the items that came in.
-@derive(golem.Agent)
-@golem.Agent(mount: "/pipes/{name}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/pipes/{name}")
 pub service Pipe {
     fn new(name: str) -> u64
 
@@ -49,7 +49,7 @@ pub service Pipe {
     @golem.streams(names: "in=data, out=result", types: "image/png=data, image/png=result", delete: false, delete_call: false)
     fn picture(state: u64, move data: golem.Stream<u8>) -> golem.Stream<u8>
 
-    /// Clients see this input, but only agents can write to it.
+    /// Clients see this input, but only actors can write to it.
     @golem.put_(path: "/closed")
     @golem.streams(write: false)
     fn closed(state: u64, move words: golem.Stream<str>) -> golem.Stream<str>
@@ -152,7 +152,7 @@ pub layer Pipe.Live: Pipe needs { golem.Api } {
 /// Uses durable streams at URLs: here those of `Pipe`, but any server will do.
 /// The state is what it has read, so that a crash shows whether something is
 /// missing or there twice.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Plumber {
     fn new(name: str) -> Vec<u32>
 
@@ -186,7 +186,7 @@ pub service Plumber {
         count: u32,
     ) -> bool fails { golem.Cancelled, Broken }
 
-    /// Turns a durable stream into a stream between agents.
+    /// Turns a durable stream into a stream between actors.
     fn relay(
         mut cx: golem.Cx<Vec<u32>>,
         url: str,
@@ -324,7 +324,7 @@ pub layer Plumber.Live: Plumber needs { golem.Api } {
     }
 
     fn relayed(mut cx: golem.Cx<Vec<u32>>, by: str, url: str) -> Vec<u32> fails { golem.Cancelled, Broken } {
-        let other = Plumber.Client.new(by) catch { _ => fail Broken { why: "no such agent" } }
+        let other = Plumber.Client.new(by) catch { _ => fail Broken { why: "no such actor" } }
         defer Plumber.Client.close(move other)
         let numbers = other.relay(mut cx.io, url) catch {
             golem.Cancelled {} => fail golem.Cancelled {},

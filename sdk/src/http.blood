@@ -15,7 +15,7 @@ pub enum HttpError {
     Untrusted(str),
     /// The answer broke off or was not HTTP.
     BadResponse(str),
-    /// This agent may not talk to the server.
+    /// This actor may not talk to the server.
     Denied,
     /// Golem itself could not carry out the request.
     Failed(str),
@@ -548,8 +548,8 @@ const NONE_SENT: u64 = 3
 /// Waits until a body has taken its data, or until `other` is ready.
 ///
 /// Golem records the answer to a request, but not when it takes the body. A
-/// recovering agent gets the recorded answer before the body is read, whatever
-/// came first in reality. So this writes down what did, or else the agent would
+/// recovering actor gets the recorded answer before the body is read, whatever
+/// came first in reality. So this writes down what did, or else the actor would
 /// go another way than before.
 fn golem.U8StreamWriter.sent_before(
     mut body: golem.U8StreamWriter,

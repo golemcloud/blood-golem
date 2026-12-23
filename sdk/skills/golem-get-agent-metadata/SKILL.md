@@ -1,15 +1,15 @@
 ---
 name: golem-get-agent-metadata
-description: "Shows the status, component revision, environment variables and pending calls of one Golem agent with golem agent get. Use when asked whether an agent exists, is running, idle, suspended, failed or interrupted, which revision it runs, or how many calls wait for it."
+description: "Shows the status, component revision, environment variables and pending calls of one Golem actor (agent) with golem actor get. Use when asked whether an actor exists, is running, idle, suspended, failed or interrupted, which revision it runs, or how many calls wait for it."
 ---
 
-# Agent metadata with `golem agent get`
+# Actor metadata with `golem actor get`
 
 ```shell
-golem agent get 'Shelf("pantry")'
+golem actor get 'Shelf("pantry")'
 ```
 
-The command family is `golem agent`, not `golem actor`. The agent ID is the service name with the arguments of `new`, in the TypeScript syntax that Golem uses for Blood (load `golem-invoke-agent-blood`). Quote it in single quotes.
+The command family is `golem actor`; Golem 1.6 also accepts the older spelling `golem agent`. The actor ID is the service name with the arguments of `new`, in the TypeScript syntax that Golem uses for Blood (load `golem-invoke-agent-blood`). Quote it in single quotes.
 
 The output has:
 
@@ -19,6 +19,6 @@ The output has:
 - `Retry count`, and `Pending invocation count` when calls wait in the queue.
 - Environment variables, the last error and the history of updates, when there are any.
 
-`golem agent get` does not create an agent; `golem agent invoke` does. For many agents at once load `golem-list-and-filter-agents`, and for what an agent did load `golem-debug-agent-history`.
+`golem actor get` does not create an actor; `golem actor invoke` does. For many actors at once load `golem-list-and-filter-agents`, and for what an actor did load `golem-debug-agent-history`.
 
-`golem --format json agent get 'Shelf("pantry")'` gives the same as one JSON document (load `golem-cli-structured-output`).
+`golem --format json actor get 'Shelf("pantry")'` gives the same as one JSON document (load `golem-cli-structured-output`).

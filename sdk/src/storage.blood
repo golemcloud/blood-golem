@@ -1,4 +1,4 @@
-/// Storage that all agents of an environment share: small values in buckets,
+/// Storage that all actors of an environment share: small values in buckets,
 /// and larger objects in containers.
 namespace golem;
 
@@ -9,7 +9,7 @@ pub struct StorageError { pub reason: str }
 // Buckets of keys and values
 // ---------------------------------------------------------------------------
 
-/// A bucket of values, each under its key. Another agent may see a change a
+/// A bucket of values, each under its key. Another actor may see a change a
 /// little later.
 ///
 /// ```
@@ -326,7 +326,7 @@ pub fn Container.info(c: Container, name: str) -> ObjectInfo needs { golem.Api }
 pub fn Container.get(c: Container, name: str) -> Option<Vec<u8>> needs { golem.Api } fails { StorageError } {
     if !c.has(name)? { return .None }
     let found = try { c.get_range(name, 0, c.info(name)?.size)? } catch {
-        // Another agent can delete it right after the question.
+        // Another actor can delete it right after the question.
         StorageError { reason } => {
             if !c.has(name)? { return .None }
             fail StorageError { reason }

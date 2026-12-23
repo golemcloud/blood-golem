@@ -1,13 +1,13 @@
 # Your first application
 
-`golem-blood new` gives you an application with one working agent, a counter. This page runs it on a local Golem, calls it from the command line and over HTTP, and then replaces it with an agent of your own.
+`golem-blood new` gives you an application with one working actor, a counter. This page runs it on a local Golem, calls it from the command line and over HTTP, and then replaces it with an actor of your own.
 
 ```shell
 curl -fsSL https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/golem-blood | sh -s new my-shop
 cd my-shop
 blood test
 golem deploy --yes
-golem agent invoke 'Counter("first")' add 2
+golem actor invoke 'Counter("first")' add 2
 ```
 
 The last command prints, after some progress lines:
@@ -31,19 +31,19 @@ One test calls the counter's methods directly; the other asks the SDK whether Go
 
 `golem deploy --yes` builds the package into a WebAssembly component (the first time also downloads two tools), uploads it to the server of the environment `local`, and publishes the HTTP routes on `my-shop.localhost:9006`. Without `--yes`, it stops at a question.
 
-## Calling the agent
+## Calling the actor
 
-An agent is addressed by its type and the arguments of its constructor: `Counter("first")` is the counter called `first`. Golem creates it on the first call and keeps its state from then on.
+An actor is addressed by its type and the arguments of its constructor: `Counter("first")` is the counter called `first`. Golem creates it on the first call and keeps its state from then on.
 
 ```shell
-golem agent invoke 'Counter("first")' add 2000    # { error: { limit: 1000 } }
-golem agent invoke 'Counter("first")' total       # 2
-golem agent get 'Counter("first")'                # status, revision, ...
+golem actor invoke 'Counter("first")' add 2000    # { error: { limit: 1000 } }
+golem actor invoke 'Counter("first")' total       # 2
+golem actor get 'Counter("first")'                # status, revision, ...
 ```
 
-`add` can fail with `TooBig`, so its result is `{ ok: .. }` or `{ error: .. }`. The CLI shows values in TypeScript syntax, because Golem has no Blood syntax; arguments take the same syntax. [Deploy and update](./deploy-and-update.md#calling-agents) lists it.
+`add` can fail with `TooBig`, so its result is `{ ok: .. }` or `{ error: .. }`. The CLI shows values in TypeScript syntax, because Golem has no Blood syntax; arguments take the same syntax. [Deploy and update](./deploy-and-update.md#calling-actors) lists it.
 
-The same agent over HTTP:
+The same actor over HTTP:
 
 ```shell
 curl -X POST http://my-shop.localhost:9006/counters/first/add \
@@ -53,11 +53,11 @@ curl http://my-shop.localhost:9006/counters/first/total
 
 `u64` values are strings in JSON (`"3"`), so that large numbers survive JavaScript clients.
 
-## An agent of your own
+## An actor of your own
 
 New to Blood? [Blood in ten terms](./blood-in-ten-terms.md) explains the words this code uses, such as service, layer and `fails`.
 
-An agent is a Blood service with `@derive(golem.Agent)`, and a layer that implements it. Here is a shelf in a pantry. The types of its values derive `golem.Schema`, so Golem can check and show them:
+An actor is a Blood service with `@derive(golem.Actor)`, and a layer that implements it. Here is a shelf in a pantry. The types of its values derive `golem.Schema`, so Golem can check and show them:
 
 <!-- snippet: docs/snippets/cli/src/shelf.blood#types -->
 ```blood
@@ -80,13 +80,13 @@ pub struct Item {
 }
 ```
 
-The service says what the agent offers. `new` returns the state that Golem keeps; methods take it as `state`, with `mut` when they change it:
+The service says what the actor offers. `new` returns the state that Golem keeps; methods take it as `state`, with `mut` when they change it:
 
 <!-- snippet: docs/snippets/cli/src/shelf.blood#agent -->
 ```blood
 /// A shelf, named by the caller. Golem keeps what is on it.
-@derive(golem.Agent)
-@golem.Agent(mount: "/shelves/{name}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/shelves/{name}")
 pub service Shelf {
     /// Starts empty.
     fn new(name: str) -> Stock
@@ -144,13 +144,13 @@ pub layer Shelf.Live: Shelf needs { golem.Api, std.Log, std.sys.Env, std.sys.Fs 
     }
 ```
 
-## Registering the agent
+## Registering the actor
 
-`src/main.blood` puts the agents into the component. Each agent appears three times: in `needs` of `App`, as a `serve` call, and with its layer in the last `provide`:
+`src/main.blood` puts the actors into the component. Each actor appears three times: in `needs` of `App`, as a `serve` call, and with its layer in the last `provide`:
 
 <!-- snippet: docs/snippets/cli/src/main.blood#main -->
 ```blood
-/// The entry point of the component. For another agent, add it to `needs` and `serve` of
+/// The entry point of the component. For another actor, add it to `needs` and `serve` of
 /// `App`, and its layer to the last `provide`.
 namespace docs_cli.main;
 
@@ -173,10 +173,10 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 ```
 
 ::: warning A forgotten serve call compiles
-Without the `serve` line, the component builds and deploys, but Golem never hears of the agent: `golem agent-type list` lacks it, and calls fail with `Agent type Shelf is not found in the selected deployment`.
+Without the `serve` line, the component builds and deploys, but Golem never hears of the actor: `golem actor-type list` lacks it, and calls fail with `Agent type Shelf is not found in the selected deployment`.
 :::
 
-Then name the agent in `golem.yaml`, under `agents:` and in the HTTP deployment, in place of `Counter`:
+Then name the actor in `golem.yaml`, under `agents:` and in the HTTP deployment, in place of `Counter`:
 
 ```yaml
 agents:
@@ -194,8 +194,8 @@ Deploy and call it:
 
 ```shell
 golem deploy --yes
-golem agent invoke 'Shelf("pantry")' put '{ name: "tea", count: 3, keep: { tag: "Dry" }, note: undefined }'
-golem agent invoke 'Shelf("pantry")' take '"tea"' 1                     # { ok: 2 }
+golem actor invoke 'Shelf("pantry")' put '{ name: "tea", count: 3, keep: { tag: "Dry" }, note: undefined }'
+golem actor invoke 'Shelf("pantry")' take '"tea"' 1                     # { ok: 2 }
 curl http://my-shop.localhost:9006/shelves/pantry/items
 ```
 

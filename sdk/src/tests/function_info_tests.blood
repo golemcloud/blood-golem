@@ -1,0 +1,230 @@
+/// How functions are described: names, the input of a command, and mistakes.
+namespace golem.tests;
+
+@derive(golem.Schema, Eq, Show)
+pub enum When { Always, Never, Auto }
+
+fn no_limits() -> golem.SchemaOptions { golem.SchemaOptions.new() }
+
+/// `grep PATTERN FILES..`, and `grep index add PATH` with a global of its own group.
+fn grep_function() -> golem.FunctionInfo {
+    let d = golem.FunctionInfo.new("grep", "1.0.0", "Searches files.\nIn many ways.", false)
+    d.group("index", "ix", "Prepares searches.")
+
+    d.command("", "", "")
+    d.global<When>("", "color", .Single, false, "", no_limits(), golem.ArgOptions { default: "Auto" })
+    d.global<bool>("", "ignore-case", .Flag, false, "", no_limits(), golem.ArgOptions { short: "i" })
+    // In another order than Golem's.
+    d.arg<bool>("json", .Flag, false, "", no_limits(), golem.ArgOptions.new())
+    d.arg<u32>("max-count", .Single, false, "", no_limits(), golem.ArgOptions { short: "n", aliases: "limit" })
+    d.arg<str>("files", .Tail, false, "", no_limits(), golem.ArgOptions { separator: "--", verbatim: true })
+    d.arg<str>("pattern", .Positional, true, "", no_limits(), golem.ArgOptions.new())
+    d.returns<Vec<str>>("The lines.", "")
+
+    d.command("index add", "", "Adds a file.")
+    d.global<str>("index", "store", .Single, true, "", no_limits(), golem.ArgOptions.new())
+    d.arg<Map<str, u32>>("weight", .Pairs, false, "", no_limits(), golem.ArgOptions.new())
+    d.arg<str>("tag", .Repeated, false, "", no_limits(), golem.ArgOptions { default: "[\"new\"]" })
+    d.arg<str>("path", .Positional, true, "", no_limits(), golem.ArgOptions.new())
+    d
+}
+
+/// The fields of an input with the kinds of their types, such as `limit:option`.
+fn input_fields(d: golem.FunctionInfo, path: str) -> Vec<str> {
+    let g = d.input_type(path)
+    let .RecordType(fields) = golem.body_at(g, g.root) else { return [] }
+    [
+        "${f.name}:${match golem.body_at(g, f.body) {
+            .StringType => "text",
+            .BoolType => "bool",
+            .U32Type(_) => "count",
+            .EnumType(_) => "enum",
+            .ListType(_) => "list",
+            .MapType(_) => "map",
+            .OptionType(_) => "option",
+            _ => "other",
+        }}" for f in fields
+    ]
+}
+
+test "the input of a command has the order of Golem" {
+    let d = grep_function()
+    assert d.problems() == []
+    assert input_fields(d, "") == [
+        "color:enum", "ignore-case:bool",
+        "pattern:text", "files:list", "max-count:option", "json:bool",
+    ]
+    // It inherits from the function first, and then from its group.
+    assert input_fields(d, "index add") == [
+        "color:enum", "ignore-case:bool", "store:text",
+        "path:text", "weight:map", "tag:list",
+    ]
+}
+
+/// The place of a kind in Golem's order, written down a second time.
+fn place_of(kind: golem.ArgKind) -> u32 {
+    match kind { .Positional => 0, .Tail => 1, .Single => 2, .Repeated => 2, .Pairs => 2, .Flag => 3, .Count => 3 }
+}
+
+test "parameters of one kind keep the order in which they are written" {
+    verify.property(seed: 401, trials: 300) { mut t =>
+        let kinds: Vec<golem.ArgKind> = [.Positional, .Single, .Repeated, .Flag, .Count]
+        let d = golem.FunctionInfo.new("t", "1", "", false)
+        d.command("", "", "")
+
+        let drawn: Vec<(u32, str)> = []
+        for i in 0..t.pick(12) {
+            let kind = kinds[t.pick(kinds.len())].clone()
+            d.arg<u32>("p${i}", kind, true, "", no_limits(), golem.ArgOptions.new())
+            drawn.push((place_of(kind), "p${i}"))
+        }
+
+        let wanted: Vec<str> = []
+        for round in 0u32..4 { for x in drawn { if x.0 == round { wanted.push(x.1.clone()) } } }
+        [f.split(":")[0].clone() for f in input_fields(d, "")] == wanted
+    }
+}
+
+test "names of commands" {
+    for good in ["a", "grep", "max-count", "x9", "a-1"] { assert golem.is_function_name(good) }
+    for bad in ["", "-a", "a-", "a--b", "9a", "Grep", "max_count", "a b", "é"] { assert !golem.is_function_name(bad) }
+}
+
+test "names that are joined from good words are good" {
+    verify.property(seed: 402, trials: 300) { mut t =>
+        let words = [["a", "max", "x9", "count"][t.pick(4)].clone() for _ in 0..1 + t.pick(4)]
+        let name = std.text.join(words, "_")
+        golem.is_function_name(golem.kebab(name)) && golem.is_function_name(name) == (words.len() == 1)
+    }
+}
+
+test "rules split outside of quotes" {
+    assert golem.split_rule("a & b") == (["a", "b"].to_vec(), false)
+    assert golem.split_rule("a | b=\"x | y\"") == (["a", "b=\"x | y\""].to_vec(), true)
+    assert golem.split_outside("a & b, c", ",") == ["a & b", "c"]
+    assert golem.split_outside("a=\"1,2\", b", ",") == ["a=\"1,2\"", "b"]
+}
+
+test "rules that fit are no problem" {
+    let d = grep_function()
+    d.command("", "", "")
+    d.rule("exclusive", "json, max-count & color=Never", "")
+    d.rule("implies", "json | limit=5", "ignore_case")
+    d.rule("forbids", "pattern=\"a=b\"", "files")
+    d.rule("together", "json & max-count", "")
+    d.command("index add", "", "")
+    // One of several values, and the value of a pair.
+    d.rule("requires", "tag=new | weight=3", "")
+    assert d.problems() == []
+}
+
+/// The only problem of a function with one more parameter.
+fn problem_with(name: str, kind: golem.ArgKind, o: golem.ArgOptions) -> str {
+    let d = grep_function()
+    d.command("", "", "")
+    d.arg<u32>(name, kind, false, "", no_limits(), o)
+    let found = d.problems()
+    if found.len() == 1 { found[0].clone() } else { "${found.len()} problems" }
+}
+
+test "mistakes in parameters are found" {
+    let none = golem.ArgOptions.new()
+    assert problem_with("depth", .Single, none) == "0 problems"
+
+    assert problem_with("Depth", .Single, none).contains("cannot be the name of a parameter")
+    assert problem_with("pattern", .Single, none).contains("`pattern` is taken already")
+    // An alias, a global, and the short form of a global.
+    assert problem_with("limit", .Single, none).contains("`limit` is taken already")
+    assert problem_with("color", .Single, none).contains("`color` is taken already")
+    assert problem_with("depth", .Single, golem.ArgOptions { short: "i" }).contains("`i` is taken already")
+
+    assert problem_with("depth", .Single, golem.ArgOptions { short: "de" }).contains("not one character")
+    assert problem_with("depth", .Single, golem.ArgOptions { default: "deep" }).contains("wrong default")
+    assert problem_with("depth", .Count, golem.ArgOptions { default: "1" }).contains("cannot have a default")
+    assert problem_with("rest", .Tail, none).contains("only one parameter")
+
+    assert problem_with("depth", .Single, golem.ArgOptions { bare: true }).contains("needs a default")
+    assert problem_with("depth", .Single, golem.ArgOptions { bare: true, default: "1" }) == "0 problems"
+    assert problem_with("depth", .Repeated, golem.ArgOptions { only_delimited: true }).contains("has none")
+    assert problem_with("depth", .Repeated, golem.ArgOptions { only_delimited: true, delimiter: "," }) == "0 problems"
+}
+
+test "a flag that is on needs a way to turn it off" {
+    let d = grep_function()
+    d.command("", "", "")
+    d.arg<bool>("wide", .Flag, false, "", no_limits(), golem.ArgOptions { default: "true", negatable: true })
+    assert d.problems() == []
+    d.arg<bool>("deep", .Flag, false, "", no_limits(), golem.ArgOptions { default: "true" })
+    assert d.problems().len() == 1 && d.problems()[0].contains("negatable")
+}
+
+test "a positional that is needed cannot come after one that is not" {
+    let d = golem.FunctionInfo.new("t", "1", "", false)
+    d.command("", "", "")
+    d.arg<u32>("a", .Positional, true, "", no_limits(), golem.ArgOptions.new())
+    d.arg<u32>("b", .Positional, false, "", no_limits(), golem.ArgOptions.new())
+    // An option in between is something else.
+    d.arg<u32>("c", .Single, true, "", no_limits(), golem.ArgOptions.new())
+    d.arg<u32>("d", .Positional, false, "", no_limits(), golem.ArgOptions { default: "1" })
+    assert d.problems() == []
+    d.arg<u32>("e", .Positional, true, "", no_limits(), golem.ArgOptions.new())
+    assert d.problems().len() == 1 && d.problems()[0].contains("`e` is required, so it cannot come after `d`")
+}
+
+test "a command has to take the globals that are required" {
+    let d = grep_function()
+    // `index add` takes `store` itself.
+    d.command("index drop", "", "")
+    assert d.problems().len() == 1 && d.problems()[0].contains("drop: the global `store` is required")
+    d.global<str>("index", "store", .Single, true, "", no_limits(), golem.ArgOptions.new())
+    assert d.problems() == []
+}
+
+test "one global with different limits is a problem" {
+    let d = grep_function()
+    d.command("index drop", "", "")
+    d.global<str>("index", "store", .Single, true, "", golem.SchemaOptions { max_length: 5 }, golem.ArgOptions.new())
+    assert d.problems().len() == 1 && d.problems()[0].contains("in different ways")
+}
+
+/// The only problem of a function with one more rule.
+fn problem_with_rule(kind: str, left: str, right: str) -> str {
+    let d = grep_function()
+    d.command("", "", "")
+    d.rule(kind, left, right)
+    let found = d.problems()
+    if found.len() == 1 { found[0].clone() } else { "${found.len()} problems" }
+}
+
+test "mistakes in rules are found" {
+    assert problem_with_rule("requires", "depth", "").contains("`depth`, which is no parameter")
+    assert problem_with_rule("implies", "json", "depth").contains("`depth`, which is no parameter")
+    // It belongs to another command.
+    assert problem_with_rule("requires", "store", "").contains("`store`, which is no parameter")
+    assert problem_with_rule("requires", "color=Blue", "").contains("`color` in a rule")
+    assert problem_with_rule("requires", "limit=many", "").contains("in a rule")
+    assert problem_with_rule("requires", "json=true", "").contains("name it without a value")
+    assert problem_with_rule("exclusive", "json | limit, files", "").contains("`|` has no meaning")
+    assert problem_with_rule("together", "json | limit", "").contains("`|` has no meaning")
+    assert problem_with_rule("exclusive", "json & limit, files", "") == "0 problems"
+}
+
+test "mistakes in commands are found" {
+    let d = golem.FunctionInfo.new("Function", " ", "", false)
+    d.group("empty", "", "")
+    d.command("run", "go", "")
+    d.arg<Tree>("tree", .Positional, true, "", no_limits(), golem.ArgOptions.new())
+    d.returns<u32>("", "medium")
+    d.formatter("short", "")
+    d.formatter("long", "")
+    d.command("go", "", "")
+
+    let found = std.text.join(d.problems(), "\n")
+    assert found.contains("the function needs a version")
+    assert found.contains("`Function` cannot be the name of a command")
+    assert found.contains("empty: a group without commands")
+    assert found.contains("Function: the name `go` is taken already")
+    assert found.contains("enum with payloads")
+    assert found.contains("the default formatter `medium`")
+    assert d.problems().len() == 6
+}

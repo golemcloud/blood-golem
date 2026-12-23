@@ -1,4 +1,4 @@
-/// Webhooks: a URL that an outside service calls once, while the agent waits for it.
+/// Webhooks: a URL that an outside service calls once, while the actor waits for it.
 namespace docs_web;
 
 // snippet: types
@@ -17,8 +17,8 @@ pub struct PaymentFailed { pub why: str }
 // snippet: checkout
 /// A webhook needs an HTTP mount, also when no method is an endpoint. Its URLs are
 /// `/webhooks/payments/<id>`; without `webhook` they are `/webhooks/checkout/<id>`.
-@derive(golem.Agent)
-@golem.Agent(mount: "/checkouts/{id}", webhook: "/payments")
+@derive(golem.Actor)
+@golem.Actor(mount: "/checkouts/{id}", webhook: "/payments")
 pub service Checkout {
     /// The state tells whether the order is paid.
     fn new(id: str) -> bool
@@ -52,7 +52,7 @@ pub layer Checkout.Live: Checkout needs { golem.Api } {
         if status >= 300 { fail PaymentFailed { why: "the payment service answered ${status}" } }
 
         // Waits as long as it takes, also across restarts. Until this method ends, the
-        // other calls to this agent wait in its queue.
+        // other calls to this actor wait in its queue.
         let event = hook.wait_json<PaymentEvent>(mut cx.io) catch {
             golem.Cancelled {} => fail golem.Cancelled {},
             golem.BadValue { reason } => fail PaymentFailed { why: reason.clone() },

@@ -3,7 +3,7 @@ namespace shop;
 
 const PAYMENTS: str = "http://127.0.0.1:18080/watched"
 
-/// The address above, or the one in the variable `PAYMENTS` of the agent.
+/// The address above, or the one in the variable `PAYMENTS` of the actor.
 fn payments() -> str needs { golem.Api } {
     for (name, value) in golem.env_vars() { if name == "PAYMENTS" { return value.clone() } }
     PAYMENTS

@@ -1,13 +1,13 @@
 # WebSockets
 
-An agent connects to WebSocket servers with `golem.Socket`, sends messages and receives them. Golem holds the connection for the agent and connects again after a crash.
+An actor connects to WebSocket servers with `golem.Socket`, sends messages and receives them. Golem holds the connection for the actor and connects again after a crash.
 
 ## A chat client
 
 <!-- snippet: docs/snippets/web/src/chat.blood#chat -->
 ```blood
 /// Talks to a chat server over a WebSocket.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Chat {
     fn new(room: str) -> Vec<str>
 
@@ -56,11 +56,11 @@ pub layer Chat.Live: Chat needs { golem.Api } {
 With a test server that greets with `hello <X-Name>`, repeats each message, and closes with 4001 after `bye`:
 
 ```shell
-$ golem agent invoke 'Chat("lobby")' talk '"ws://127.0.0.1:18080/socket"' '["hi", "how are you"]'
+$ golem actor invoke 'Chat("lobby")' talk '"ws://127.0.0.1:18080/socket"' '["hi", "how are you"]'
 { ok: ["hello blood", "hi", "how are you"] }
-$ golem agent invoke 'Chat("lobby")' talk '"ws://127.0.0.1:18080/socket"' '["hi", "bye"]'
+$ golem actor invoke 'Chat("lobby")' talk '"ws://127.0.0.1:18080/socket"' '["hi", "bye"]'
 { ok: ["hello blood", "hi", "closed: 4001 see you"] }
-$ golem agent invoke 'Chat("lobby")' talk '"ws://127.0.0.1:1/socket"' '["hi"]'
+$ golem actor invoke 'Chat("lobby")' talk '"ws://127.0.0.1:1/socket"' '["hi"]'
 { error: { why: "no connection: IO error: Connection refused (os error 111)" } }
 ```
 
@@ -80,17 +80,17 @@ $ golem agent invoke 'Chat("lobby")' talk '"ws://127.0.0.1:1/socket"' '["hi"]'
 `golem.SocketError` has three cases:
 
 - `Closed { code, reason }`: the server closed the connection. The test server sends 4001 and "see you".
-- `SessionLost`: the agent recovered from a crash and asked to hear about it, see below.
+- `SessionLost`: the actor recovered from a crash and asked to hear about it, see below.
 - `Failed(why)`: anything else, such as a server that does not listen.
 
 ## After a crash, Golem connects again
 
-An agent that crashes in the middle of a conversation starts again from its log, and Golem opens a new connection for the socket. The server sees a new client. When that breaks the protocol, connect with `report_loss: true`: the next call on the socket then fails with `SocketError.SessionLost`, and the agent can start over.
+An actor that crashes in the middle of a conversation starts again from its log, and Golem opens a new connection for the socket. The server sees a new client. When that breaks the protocol, connect with `report_loss: true`: the next call on the socket then fails with `SocketError.SessionLost`, and the actor can start over.
 
 ## Wait for a message and for something else
 
 `socket.start_receive()` returns a `golem.SocketWait`, whose `op()` goes into `cx.io.any([..])` together with a timer, a promise or an HTTP call. Put the socket first in the list: when several are ready at once, the first one counts, and a message that has arrived is lost if the wait is closed instead of taken with `wait`.
 
-## A long conversation holds the agent
+## A long conversation holds the actor
 
-Golem 1.6 runs one call of an agent at a time. A method that listens to a socket for an hour keeps every other call to that agent waiting for an hour. Let such a method return what it has and be called again, or give the listening to an agent of its own.
+Golem 1.6 runs one call of an actor at a time. A method that listens to a socket for an hour keeps every other call to that actor waiting for an hour. Let such a method return what it has and be called again, or give the listening to an actor of its own.

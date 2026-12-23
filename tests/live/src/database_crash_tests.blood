@@ -3,7 +3,7 @@ namespace live;
 
 /// Starts to sell one of 5 pieces, and kills the server before the end of the transaction.
 /// Returns the call after the crash.
-fn crash_during_sale(s: Agent, cherry: Thing, method: str) -> Call needs { Machine } fails { Wrong } {
+fn crash_during_sale(s: Actor, cherry: Thing, method: str) -> Call needs { Machine } fails { Wrong } {
     let _ = s.call("add", [cherry.argument()])?
     let sale = s.start(method, [text(cherry.name), "8000"])?
     s.logs("update blood_goods", 1)?

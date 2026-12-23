@@ -1,6 +1,6 @@
 ---
 name: golem-durable-streams-blood
-description: Serves the streams of a Blood Golem endpoint over the Durable Streams HTTP protocol, with `@golem.put_` and `@golem.streams(..)`, and reads or writes durable streams at any URL from an agent with `golem.DurableReader` and `golem.DurableWriter`. Use when a browser or another service should write to or read from an agent's stream over HTTP, resume a stream from an offset, follow it with long-poll or server-sent events, or when an agent consumes or produces a stream at a URL.
+description: Serves the streams of a Blood Golem endpoint over the Durable Streams HTTP protocol, with `@golem.put_` and `@golem.streams(..)`, and reads or writes durable streams at any URL from an actor (agent) with `golem.DurableReader` and `golem.DurableWriter`. Use when a browser or another service should write to or read from an actor's stream over HTTP, resume a stream from an offset, follow it with long-poll or server-sent events, or when an actor consumes or produces a stream at a URL.
 ---
 
 # Durable Streams
@@ -10,8 +10,8 @@ Durable Streams is an HTTP protocol for streams that clients can read again from
 <!-- snippet: docs/snippets/web/src/pipes.blood#translator -->
 ```blood
 /// Its streams have URLs: clients write words to `inbox` and read them back from `outbox`.
-@derive(golem.Agent)
-@golem.Agent(mount: "/translators/{name}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/translators/{name}")
 pub service Translator {
     fn new(name: str) -> u64
 
@@ -54,16 +54,16 @@ Other settings of `@golem.streams`: `types: "image/png=data"` for streams of `u8
 
 Gotchas:
 
-- A call goes on until its streams have ended, and Golem starts no other call of the same agent meanwhile. Give each client an agent of its own, or use a phantom.
+- A call goes on until its streams have ended, and Golem starts no other call of the same actor meanwhile. Give each client an actor of its own, or use a phantom.
 - Parameters that are no streams come from the path and query: `/ticks/{count}`. Golem adds 16 routes for each such endpoint; one that clashes with another endpoint does not compile.
 - The items of a served stream cannot hold streams, secrets, quotas or cards.
 
-## Read and write durable streams from an agent
+## Read and write durable streams from an actor
 
 <!-- snippet: docs/snippets/web/src/pipes.blood#archive -->
 ```blood
 /// Reads and writes durable streams at any URL that speaks the protocol.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Archive {
     fn new(name: str) -> Vec<str>
 
@@ -74,7 +74,7 @@ pub service Archive {
     /// waits for new items with server-sent events instead of long polls.
     fn collect(mut cx: golem.Cx<Vec<str>>, url: str, events: bool) -> Vec<str> fails { golem.Cancelled, FetchFailed }
 
-    /// Turns a durable stream of bytes into a stream of this agent.
+    /// Turns a durable stream of bytes into a stream of this actor.
     fn bytes(mut cx: golem.Cx<Vec<str>>, url: str, mut answer: golem.Answer<golem.Stream<u8>>)
         fails { golem.Cancelled, FetchFailed }
 }
@@ -133,7 +133,7 @@ pub layer Archive.Live: Archive needs { golem.Api } {
         let out = answer.open(mut cx.io)?
         errdefer golem.StreamWriter.abort(move out)
 
-        // After the answer a failure reaches nobody, so it stops the agent.
+        // After the answer a failure reaches nobody, so it stops the actor.
         let _ = input.forward_bytes(mut cx.io, mut out) catch {
             golem.Cancelled {} => fail golem.Cancelled {},
             e => fail stream_failed(e),
@@ -143,13 +143,13 @@ pub layer Archive.Live: Archive needs { golem.Api } {
 }
 ```
 
-- `DurableReader.json` reads JSON values (`next`, or `next_as<T>` in Golem's JSON form, which the streams of agents have); `DurableReader.bytes` reads bytes with `next_bytes`. `next` waits until somebody writes or closes the stream.
+- `DurableReader.json` reads JSON values (`next`, or `next_as<T>` in Golem's JSON form, which the streams of actors have); `DurableReader.bytes` reads bytes with `next_bytes`. `next` waits until somebody writes or closes the stream.
 - `DurableWriter.append`, `append_all<T>` and `append_bytes` send one append each; `finish` closes the stream for everybody, `close` only lets go of the writer.
-- Golem records every request, so an agent that recovers goes on where it was. A request in flight during the crash is sent again; an append keeps its producer and number, so the server stores it once. Never put these calls into a `golem.durable` step.
+- Golem records every request, so an actor that recovers goes on where it was. A request in flight during the crash is sent again; an append keeps its producer and number, so the server stores it once. Never put these calls into a `golem.durable` step.
 - Short failures are repeated (`DurableRetry`: 8 times, from 100 ms doubling up to 30 s). Then a `golem.DurableError` with a `problem` arrives. A failed append stays open: `retry` sends it again before anything else can be appended. `is_open()` tells whether one is open.
 - A writer counts its appends from zero under its `producer` name. A new writer that reuses a name needs a higher `epoch`, or the server takes its appends for repeats and drops them without an error.
 - One append carries at most 1 MiB and 4096 values on Golem.
 - `place()` gives the place to go on from later (`DurableReadOptions { from_: place }`).
 - `DurableReadOptions { live: .Events }` reads with server-sent events instead of long polls (`.LongPoll`, the default).
-- `reader.forward(..)` passes JSON items on to a `golem.StreamWriter` of the agent; `forward_bytes(..)` does it for bytes (`Archive.bytes`).
-- `json_as` and `bytes_as` take a `golem.SecretHandle<str>` (`secret.handle()`) and send it as `Authorization: Bearer ..`; the agent never sees the token.
+- `reader.forward(..)` passes JSON items on to a `golem.StreamWriter` of the actor; `forward_bytes(..)` does it for bytes (`Archive.bytes`).
+- `json_as` and `bytes_as` take a `golem.SecretHandle<str>` (`secret.handle()`) and send it as `Authorization: Bearer ..`; the actor never sees the token.

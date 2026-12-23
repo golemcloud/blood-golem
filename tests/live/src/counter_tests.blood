@@ -1,7 +1,7 @@
-/// examples/counter: state, failures, HTTP, and calls to other agents.
+/// examples/counter: state, failures, HTTP, and calls to other actors.
 namespace live;
 
-fn counter() -> Agent needs { Machine } fails { Wrong } { agent_in("counter", "Counter")? }
+fn counter() -> Actor needs { Machine } fails { Wrong } { actor_in("counter", "Counter")? }
 
 fn entry(note: str, by: u64) -> str { "{ note: ${text(note)}, by: ${by}, tags: [] }" }
 
@@ -89,7 +89,7 @@ test "counter/snapshots every third call" {
     }
 }
 
-fn totals_in_snapshots(c: Agent) -> str needs { Machine } fails { Wrong } {
+fn totals_in_snapshots(c: Actor) -> str needs { Machine } fails { Wrong } {
     let out: Vec<str> = []
     for e in c.entries_with("\"type\":\"Snapshot\"")? { out.push(field(e, ["entry", "data", "data", "state", "total"])?) }
     std.text.join(out, " ")

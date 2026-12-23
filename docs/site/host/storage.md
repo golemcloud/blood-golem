@@ -1,6 +1,6 @@
 # Storage
 
-Golem keeps storage that all agents of an environment share: buckets of small values under keys, containers of larger objects, and a cache. The state of an agent is its own; use these when several agents, of any type, work with the same data.
+Golem keeps storage that all actors of an environment share: buckets of small values under keys, containers of larger objects, and a cache. The state of an actor is its own; use these when several actors, of any type, work with the same data.
 
 ## A catalog in a bucket
 
@@ -15,7 +15,7 @@ pub struct Product { pub sku: str, pub name: str, pub cents: u64 }
 
 <!-- snippet: docs/snippets/host/src/catalog.blood#bucket -->
 ```blood
-/// The bucket of a shop. Every agent that opens a bucket with this name, of
+/// The bucket of a shop. Every actor that opens a bucket with this name, of
 /// any type, sees the same keys.
 fn products(shop: str) -> golem.Bucket needs { golem.Api } fails { StoreProblem } {
     golem.Bucket.open("products-${shop}") catch { e => fail store_problem(e) }
@@ -37,11 +37,11 @@ fn find_product(shop: str, sku: str) -> Option<Product> needs { golem.Api } fail
 }
 ```
 
-A `Catalog` agent writes, and a `Storefront` agent of the same shop reads:
+A `Catalog` actor writes, and a `Storefront` actor of the same shop reads:
 
 ```shell
-golem agent invoke 'Catalog("corner")' add '{ sku: "kettle", name: "Kettle", cents: 2900 }'
-golem agent invoke 'Storefront("corner")' product '"kettle"'
+golem actor invoke 'Catalog("corner")' add '{ sku: "kettle", name: "Kettle", cents: 2900 }'
+golem actor invoke 'Storefront("corner")' product '"kettle"'
 ```
 
 The storefront answers `{ ok: { sku: "kettle", name: "Kettle", cents: 2900 } }`.
@@ -63,7 +63,7 @@ fn sold_out(state: str, skus: Vec<str>) -> Vec<str> fails { StoreProblem } {
 }
 ```
 
-Another agent may see a change a little later. Golem records each answer of the storage in the agent's log, so an agent that recovers sees the same values as before, not the ones that are there now.
+Another actor may see a change a little later. Golem records each answer of the storage in the actor's log, so an actor that recovers sees the same values as before, not the ones that are there now.
 
 ## Large objects in a container
 
@@ -98,8 +98,8 @@ fn read_part(shop: str, sku: str, start: u64, end: u64) -> str needs { golem.Api
 ```
 
 ```shell
-golem agent invoke 'Catalog("corner")' upload_manual '"mug"' '"Fill with tea. Do not microwave."'
-golem agent invoke 'Storefront("corner")' manual_part '"mug"' 0 13
+golem actor invoke 'Catalog("corner")' upload_manual '"mug"' '"Fill with tea. Do not microwave."'
+golem actor invoke 'Storefront("corner")' manual_part '"mug"' 0 13
 ```
 
 The upload answers the size, `{ ok: 32 }`, and the part is `{ ok: "Fill with tea" }`. A range that goes past the end fails: `Invalid input: the byte range 20-499 is not in the blob`.
@@ -112,12 +112,12 @@ A container also has `get` for a whole object, `has`, `info` with the size and t
 
 ## The cache
 
-The cache keeps values for a while, for every agent of the environment. `golem.cached` answers the value for a key, and runs its function only when the cache does not have it. Other agents on the same executor that ask for the key in the meantime wait for that function instead of doing the same work. Golem keeps this claim on the key only in memory, so agents on another executor may run the function as well; the function must be safe to run twice:
+The cache keeps values for a while, for every actor of the environment. `golem.cached` answers the value for a key, and runs its function only when the cache does not have it. Other actors on the same executor that ask for the key in the meantime wait for that function instead of doing the same work. Golem keeps this claim on the key only in memory, so actors on another executor may run the function as well; the function must be safe to run twice:
 
 <!-- snippet: docs/snippets/host/src/catalog.blood#cache -->
 ```blood
 /// The cost of shipping to a country. Computing it is slow, so the result
-/// stays in the cache for an hour, for every agent. The cache may forget it
+/// stays in the cache for an hour, for every actor. The cache may forget it
 /// earlier.
 fn shipping_cost(mut io: golem.Io, country: str) -> Shipping
     needs { golem.Api }
@@ -141,6 +141,6 @@ fn shipping_cost(mut io: golem.Io, country: str) -> Shipping
 }
 ```
 
-The first call of `golem agent invoke 'Catalog("corner")' shipping '"ES"'` answers `{ ok: { cents: 1200, computed: true } }`. The next calls answer `computed: false`, also those of another `Catalog`.
+The first call of `golem actor invoke 'Catalog("corner")' shipping '"ES"'` answers `{ ok: { cents: 1200, computed: true } }`. The next calls answer `computed: false`, also those of another `Catalog`.
 
 The cache may forget a value before its time is up, so it suits values that can be computed again. `golem.cache_get`, `cache_set`, `cache_has` and `cache_delete` work on single keys. A time longer than 49 days counts as 49 days.

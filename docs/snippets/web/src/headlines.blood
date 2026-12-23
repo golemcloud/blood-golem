@@ -1,4 +1,4 @@
-/// Blood's own `http.Client` in an agent, for libraries that were written without Golem.
+/// Blood's own `http.Client` in an actor, for libraries that were written without Golem.
 namespace docs_web;
 
 // snippet: library
@@ -12,7 +12,7 @@ fn first_line(url: str) -> str needs { http.Client } fails { http.ClientError } 
 
 // snippet: agent
 /// Reads the first lines of news pages.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Headlines {
     fn new(name: str) -> u32
 

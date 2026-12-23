@@ -1,11 +1,11 @@
-/// Storage that agents share: buckets, containers and the cache.
+/// Storage that actors share: buckets, containers and the cache.
 namespace features;
 
 @derive(golem.Schema, std.Json, Eq, Show)
 pub struct Item { pub name: str, pub price: u32 }
 
-/// Keeps items where other agents find them, too.
-@derive(golem.Agent)
+/// Keeps items where other actors find them, too.
+@derive(golem.Actor)
 pub service Depot {
     fn new(name: str) -> str
 

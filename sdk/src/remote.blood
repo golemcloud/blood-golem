@@ -1,19 +1,19 @@
-/// Calls to other agents. Derived clients are typed wrappers around `Remote`.
+/// Calls to other actors. Derived clients are typed wrappers around `Remote`.
 namespace golem;
 
-/// Why a call to another agent did not deliver a result.
+/// Why a call to another actor did not deliver a result.
 @derive(golem.Schema, Eq, Show)
 pub enum RemoteError {
     Protocol(str), Denied(str), NotFound(str), Internal(str),
-    /// The agent or tool does not know the method or command, or refused its
+    /// The actor or function does not know the method or command, or refused its
     /// arguments.
     Refused(str),
-    /// Only from tools: the arguments do not go together, or are not allowed here.
+    /// Only from functions: the arguments do not go together, or are not allowed here.
     /// See `golem.rules` and `golem.ConstraintViolation`.
     AgainstRules(str),
-    /// Only from tools: an input or output is larger than Golem allows.
+    /// Only from functions: an input or output is larger than Golem allows.
     TooLarge(str),
-    /// The agent could not start, because its `new` failed. The failure is
+    /// The actor could not start, because its `new` failed. The failure is
     /// written out, as in `Broken { why: "no paper" }`. Golem 1.6 reports most of
     /// these as `Internal`, with the failure in its text.
     NotStarted(str),
@@ -48,7 +48,7 @@ pub fn Args.push<T: Schema>(mut a: Args, v: T) { a.items.push(Schema.encode(v, m
 /// Adds a `str` with limits, or a list of a fixed length.
 pub fn Args.push_rich<T: Schema>(mut a: Args, v: T) { a.items.push(encode_rich(v, mut a.tree)) }
 
-/// Adds a value that may hold handles. They go to the other agent.
+/// Adds a value that may hold handles. They go to the other actor.
 pub fn Args.give<T: Schema + ?Discard>(mut a: Args, move v: T) {
     a.items.push(Schema.encode(v, mut a.tree))
     Schema.forget(move v)
@@ -66,10 +66,10 @@ pub fn Args.finish(move a: Args) -> golem.core.types.SchemaValueTree {
     tree
 }
 
-/// Another agent.
+/// Another actor.
 pub linear struct Remote { priv rpc: golem.agent.host.WasmRpc }
 
-/// How to open another agent:
+/// How to open another actor:
 /// `golem.NewOptions.new().phantom(id).set("db.host", "localhost")`.
 pub linear struct NewOptions {
     priv phantom_id: Option<std.Uuid>,
@@ -80,14 +80,14 @@ pub fn NewOptions.new() -> NewOptions {
     NewOptions { phantom_id: .None, config: Vec.new_linear<golem.agent.common.TypedAgentConfigValue>() }
 }
 
-/// Opens one of several agents with the same parameters. `golem.new_uuid()`
+/// Opens one of several actors with the same parameters. `golem.new_uuid()`
 /// makes a new one.
 pub fn NewOptions.phantom(move o: NewOptions, id: std.Uuid) -> NewOptions {
     let NewOptions { config, .. } = move o
     NewOptions { phantom_id: .Some(id), config: move config }
 }
 
-/// Replaces a setting for an agent that does not exist yet. Dots lead into
+/// Replaces a setting for an actor that does not exist yet. Dots lead into
 /// nested settings.
 pub fn NewOptions.set<T: Schema>(move o: NewOptions, setting: str, value: T) -> NewOptions {
     let NewOptions { phantom_id, config } = move o
@@ -114,42 +114,42 @@ pub fn NewOptions.close(move o: NewOptions) needs { golem.Api } {
     Vec.drain_with(move config) { move c => golem.agent.common.TypedAgentConfigValue.close(move c) }
 }
 
-/// Opens the agent of the type `agent` that has these parameters.
+/// Opens the actor of the type `actor` that has these parameters.
 pub fn Remote.open(
-    agent: str,
+    actor: str,
     move args: Args,
     move options: NewOptions,
 ) -> Remote needs { golem.Api } fails { RemoteError } {
-    Remote.open_tree(agent, args.finish(), move options)?
+    Remote.open_tree(actor, args.finish(), move options)?
 }
 
-/// `open` for parameters that are a tree already, such as those for an agent type
+/// `open` for parameters that are a tree already, such as those for an actor type
 /// that is only known by its description. `Invocation.of_tree` and
 /// `Pending.wait_tree` go on from here. Trees can hold streams and other handles,
 /// which JSON cannot.
 pub fn Remote.open_tree(
-    agent: str,
+    actor: str,
     move args: golem.core.types.SchemaValueTree,
     move options: NewOptions,
 ) -> Remote needs { golem.Api } fails { RemoteError } {
     let NewOptions { phantom_id, config } = move options
     let id: Option<golem.core.types.Uuid> = match phantom_id { .Some(u) => .Some(to_uuid(u)), .None => .None }
-    match golem.agent.host.WasmRpc.create(agent, move args, id, move config) {
+    match golem.agent.host.WasmRpc.create(actor, move args, id, move config) {
         .Ok(rpc) => Remote { rpc },
         .Err(e) => { let why = remote_error(move e); fail why },
     }
 }
 
-/// Opens the agent with an id such as `Counter("main")`. It has to be of the type
-/// `agent`. An empty name stands for any type.
-pub fn Remote.bind(agent: str, id: str) -> Remote needs { golem.Api } fails { RemoteError } {
-    Remote.bind_with(agent, id, NewOptions.new())?
+/// Opens the actor with an id such as `Counter("main")`. It has to be of the type
+/// `actor`. An empty name stands for any type.
+pub fn Remote.bind(actor: str, id: str) -> Remote needs { golem.Api } fails { RemoteError } {
+    Remote.bind_with(actor, id, NewOptions.new())?
 }
 
-/// The same with settings, for an agent that may not exist yet. The id says which
+/// The same with settings, for an actor that may not exist yet. The id says which
 /// phantom it is, whatever `options` say.
 pub fn Remote.bind_with(
-    agent: str,
+    actor: str,
     id: str,
     move options: NewOptions,
 ) -> Remote needs { golem.Api } fails { RemoteError } {
@@ -157,10 +157,10 @@ pub fn Remote.bind_with(
         .Ok(parts) => {
             let (found, params, phantom) = move parts
             let golem.core.types.TypedSchemaValue { value, .. } = move params
-            if !agent.is_empty() && agent != found {
+            if !actor.is_empty() && actor != found {
                 golem.core.types.SchemaValueTree.close(move value)
                 NewOptions.close(move options)
-                fail RemoteError.Refused("`${id}` is no `${agent}`")
+                fail RemoteError.Refused("`${id}` is no `${actor}`")
             }
             let NewOptions { config, .. } = move options
             let phantom_id: Option<std.Uuid> = match phantom { .Some(u) => .Some(from_uuid(u)), .None => .None }
@@ -168,7 +168,7 @@ pub fn Remote.bind_with(
         },
         .Err(e) => {
             NewOptions.close(move options)
-            let why = agent_error(move e)
+            let why = actor_error(move e)
             fail RemoteError.Refused(why)
         },
     }
@@ -197,14 +197,14 @@ fn Remote.start<T: ?Discard>(
 /// Which call this was. Golem's API and its logs know the call by these.
 @derive(golem.Schema, Eq, Show)
 pub struct CallInfo {
-    /// The agent that was called, such as `Counter("a")`.
-    pub agent: str,
+    /// The actor that was called, such as `Counter("a")`.
+    pub actor: str,
     /// A call with the same key happens only once.
     pub key: str,
 }
 
 fn about_call(m: golem.agent.host.InvocationMetadata) -> CallInfo {
-    CallInfo { agent: m.agent_id.clone(), key: m.idempotency_key.clone() }
+    CallInfo { actor: m.agent_id.clone(), key: m.idempotency_key.clone() }
 }
 
 /// Prepares a call.
@@ -236,7 +236,7 @@ pub fn Invocation.start<T: ?Discard>(move i: Invocation<T>) -> Pending<T> needs 
     remote.start<T>(method, move args, .None)
 }
 
-/// Starts the call and lends it a card: until the call ends, the other agent
+/// Starts the call and lends it a card: until the call ends, the other actor
 /// may also do what the card allows.
 pub fn Invocation.start_with<T: ?Discard>(
     move i: Invocation<T>,
@@ -302,7 +302,7 @@ pub fn Pending.info<T: ?Discard>(p: Pending<T>) -> CallInfo { p.about.clone() }
 ///
 /// `wait` fails after this in both cases, usually with
 /// `RemoteError.Protocol("Invocation cancelled")`, so it does not tell whether the
-/// call happened. If that matters, ask the other agent.
+/// call happened. If that matters, ask the other actor.
 pub fn Pending.cancel<T: ?Discard>(p: Pending<T>) needs { golem.Api } { p.future.cancel() }
 
 /// For `Io.any`.

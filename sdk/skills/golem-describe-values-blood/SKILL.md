@@ -1,20 +1,20 @@
 ---
 name: golem-describe-values-blood
-description: Chooses and describes the Blood types that agent methods of a Golem application take and return, with `@derive(golem.Schema)`, refined types as limits, the options of `@golem.Schema` and `@golem.param`, units and quantities, unions, texts with languages and binaries with media types, and explains the compile errors about them. Use when the user defines parameter, result or failure types, asks about validation, limits, units, enums, unions or JSON forms of agent values, or meets "no impl of golem.Schema" in a Blood project.
+description: Chooses and describes the Blood types that actor (agent) methods of a Golem application take and return, with `@derive(golem.Schema)`, refined types as limits, the options of `@golem.Schema` and `@golem.param`, units and quantities, unions, texts with languages and binaries with media types, and explains the compile errors about them. Use when the user defines parameter, result or failure types, asks about validation, limits, units, enums, unions or JSON forms of actor values, or meets "no impl of golem.Schema" in a Blood project.
 ---
 
-# Values that agents exchange, in Blood
+# Values that actors exchange, in Blood
 
-Every parameter, result and failure of an agent method has a `golem.Schema`, which tells Golem its shape and limits. Golem checks values against it before a method runs.
+Every parameter, result and failure of an actor method has a `golem.Schema`, which tells Golem its shape and limits. Golem checks values against it before a method runs.
 
 ## Which types can cross
 
 - Built in: `u8`..`u64`, `i8`..`i64`, `f32`, `f64`, `bool`, `str`, `()`, `Option<T>`, `Result<T, E>`, `Vec<T>`, `Map<K, V>` with a primitive `K`, tuples of 2 to 6, `std.time.Duration`, `std.time.Timestamp`, `std.Uuid`, `std.url.Url`, `std.text.Char`, `std.Flags8<E>` (and 16, 32) of an enum with `@derive(Copy, std.BitFlags, golem.Schema)`.
 - Richer ones of the SDK: `golem.Text` (a text and its language), `golem.Binary` (bytes and a media type, base64 in JSON), `golem.TextSource`, `golem.BinarySource`, `golem.Multimodal<T>`, `golem.Path`, `golem.Quantity`.
 - Your structs and enums with `@derive(golem.Schema)`. A struct becomes a record, an enum without values a plain enum, any other enum a variant. Generic and recursive types work.
-- Without the derive: `no impl of golem.Schema for docs_agents.Plain`. The state needs no `golem.Schema`, only `std.Json` for snapshots.
+- Without the derive: `no impl of golem.Schema for docs_actors.Plain`. The state needs no `golem.Schema`, only `std.Json` for snapshots.
 
-<!-- snippet: docs/snippets/agents/src/shipping.blood#variant -->
+<!-- snippet: docs/snippets/actors/src/shipping.blood#variant -->
 ```blood
 /// How long to keep a parcel. A case with one value holds it as it is, one
 /// with two values holds a tuple, and one with names holds a record.
@@ -24,7 +24,7 @@ pub enum Keep { Forever, Days(u16), Between(u64, u64), Until { day: str } }
 
 ## Refined types are limits
 
-<!-- snippet: docs/snippets/agents/src/shipping.blood#refined -->
+<!-- snippet: docs/snippets/actors/src/shipping.blood#refined -->
 ```blood
 /// A discount in percent. Golem refuses anything above 100 before the method runs.
 pub type Percent = u8 where self <= 100;
@@ -37,15 +37,15 @@ pub type Boxes = u32 where self <= 1000;
 pub struct OddBoxes { pub boxes: u32 }
 ```
 
-- Golem knows comparisons with constants joined by `&&`. A rule it has no words for, such as `self % 2 == 0`, is checked only by the agent, and a refused value then fails the call as `Invalid input`. Golem 1.6.5 takes that as a failed invocation: the agent refuses every later call until `golem agent revert '<id>' --number-of-invocations 1`. Check such rules in the method and `fail`, as `OddBoxes` does.
-- A refined type works directly as a field or parameter. As a result, or inside `Vec`/`Option`, it needs `impl golem.Schema` by hand (`no impl of golem.Schema for docs_agents.Percent`).
-- Limits hold for results too. A method that returns a value outside them fails, and the agent is stuck as above. Check and `fail` before returning.
+- Golem knows comparisons with constants joined by `&&`. A rule it has no words for, such as `self % 2 == 0`, is checked only by the actor, and a refused value then fails the call as `Invalid input`. Golem 1.6.5 takes that as a failed invocation: the actor refuses every later call until `golem actor revert '<id>' --number-of-invocations 1`. Check such rules in the method and `fail`, as `OddBoxes` does.
+- A refined type works directly as a field or parameter. As a result, or inside `Vec`/`Option`, it needs `impl golem.Schema` by hand (`no impl of golem.Schema for docs_actors.Percent`).
+- Limits hold for results too. A method that returns a value outside them fails, and the actor is stuck as above. Check and `fail` before returning.
 
 ## Options of fields and parameters
 
 `@golem.Schema(..)` on a field, case or type; `@golem.param.<option>(param: ..)` on a method, once per option, naming the parameter:
 
-<!-- snippet: docs/snippets/agents/src/shipping.blood#options -->
+<!-- snippet: docs/snippets/actors/src/shipping.blood#options -->
 ```blood
 /// What arrives at the counter.
 @derive(golem.Schema, Eq, Show)
@@ -62,10 +62,10 @@ pub struct Parcel {
 }
 ```
 
-<!-- snippet: docs/snippets/agents/src/shipping.blood#shipping -->
+<!-- snippet: docs/snippets/actors/src/shipping.blood#shipping -->
 ```blood
 /// Takes parcels at a counter: `Shipping("berlin")`.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Shipping {
     fn new(office: str) -> str
 
@@ -96,7 +96,7 @@ pub service Shipping {
 
 `@golem.Schema(union: true)` on an enum: the caller sends only the value, and Golem picks the case by a rule, one per case: `prefix`, `suffix`, `contains`, `regex`, `field`, `without`, or `field` with `equals`. Otherwise: `a case of a union needs a value and one of prefix, suffix, contains, regex, field or without`.
 
-<!-- snippet: docs/snippets/agents/src/shipping.blood#union -->
+<!-- snippet: docs/snippets/actors/src/shipping.blood#union -->
 ```blood
 /// Where a parcel goes. The caller writes only the value, and Golem finds out
 /// which case it is.

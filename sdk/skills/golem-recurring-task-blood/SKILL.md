@@ -1,15 +1,15 @@
 ---
 name: golem-recurring-task-blood
-description: Builds recurring work in a Blood Golem agent that schedules its own next call: polling, heartbeats, periodic checks, cleanups, and retries with growing pauses. Use when the user asks for a periodic job, a loop that runs every few minutes, a cron-like agent, or backoff in a Blood project.
+description: Builds recurring work in a Blood Golem actor (agent) that schedules its own next call: polling, heartbeats, periodic checks, cleanups, and retries with growing pauses. Use when the user asks for a periodic job, a loop that runs every few minutes, a cron-like actor, or backoff in a Blood project.
 ---
 
 # Recurring tasks in Blood
 
-An agent repeats work by ending each round with a scheduled call of its next round. Each round is a call of its own, so the agent is free in between, and the plan survives crashes.
+An actor repeats work by ending each round with a scheduled call of its next round. Each round is a call of its own, so the actor is free in between, and the plan survives crashes.
 
-Do not loop with `golem.sleep` inside one method instead: Golem 1.6 runs one call of an agent at a time, so such a loop keeps every other call to the agent waiting for as long as it runs.
+Do not loop with `golem.sleep` inside one method instead: Golem 1.6 runs one call of an actor at a time, so such a loop keeps every other call to the actor waiting for as long as it runs.
 
-<!-- snippet: docs/snippets/agents/src/restocker.blood#restocker -->
+<!-- snippet: docs/snippets/actors/src/restocker.blood#restocker -->
 ```blood
 /// What a restocker remembers.
 @derive(std.Json)
@@ -27,8 +27,8 @@ pub struct Watch {
 }
 
 /// Keeps the stock of one product filled: `Restocker("tea")`.
-@derive(golem.Agent)
-@golem.Agent(snapshot: "every 20")
+@derive(golem.Actor)
+@golem.Actor(snapshot: "every 20")
 pub service Restocker {
     fn new(sku: str) -> Watch
 
@@ -46,9 +46,9 @@ pub service Restocker {
 }
 ```
 
-The next round is a call of the agent to itself, by its own parameters:
+The next round is a call of the actor to itself, by its own parameters:
 
-<!-- snippet: docs/snippets/agents/src/restocker.blood#next-tick -->
+<!-- snippet: docs/snippets/actors/src/restocker.blood#next-tick -->
 ```blood
 /// Plans the `tick` of chain `round` of the restocker for `sku`, in `seconds`.
 fn plan_tick(sku: str, round: u64, seconds: u32) needs { golem.Api } fails { golem.RemoteError } {
@@ -73,7 +73,7 @@ fn pause(every: u32, failures: u32) -> u32 {
 
 `start` begins a new chain with a new round number, and changes the state only after the first tick is planned:
 
-<!-- snippet: docs/snippets/agents/src/restocker.blood#start -->
+<!-- snippet: docs/snippets/actors/src/restocker.blood#start -->
 ```blood
 fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError } {
     if state.running { return }
@@ -92,7 +92,7 @@ fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError } {
 
 Each tick carries the number of its chain, and plans the next one:
 
-<!-- snippet: docs/snippets/agents/src/restocker.blood#tick -->
+<!-- snippet: docs/snippets/actors/src/restocker.blood#tick -->
 ```blood
 fn tick(mut cx: golem.Cx<Watch>, round: u64) fails { golem.Cancelled, golem.RemoteError } {
     let (sku, current) = cx.with_state { mut w => (w.sku.clone(), w.running && w.round == round) }
@@ -129,16 +129,16 @@ fn tick(mut cx: golem.Cx<Watch>, round: u64) fails { golem.Cancelled, golem.Remo
 - Clear `running` wherever the chain ends: when a tick is cancelled, and when planning the next tick fails. Then pass the failure on; a dropped `golem.RemoteError` ends the chain without a trace.
 - Stopping: a `golem.Scheduled` handle does not belong in the state, so `stop` clears `running` and the planned tick ends without planning another. `golem.Scheduled.cancel` can take back a call only in the method that has the handle.
 - Backoff: count the failures in a row in the state, reset them after a success, and compute the pause from them with a ceiling, as `pause` does. Test that function with `blood test`.
-- The log of the agent grows with every round. `snapshot: "every 20"` lets recovery start from a recent state (`golem-custom-snapshot-blood`); the state then needs `@derive(std.Json)`.
+- The log of the actor grows with every round. `snapshot: "every 20"` lets recovery start from a recent state (`golem-custom-snapshot-blood`); the state then needs `@derive(std.Json)`.
 - The local server started a planned call up to about two seconds late, so do not plan rounds closer than a few seconds.
 
 ## Check it
 
 ```shell
-golem agent invoke 'Stock("salt")' take 8
-golem agent invoke 'Restocker("salt")' start 2
-golem agent invoke 'Restocker("salt")' status
-golem agent invoke 'Restocker("salt")' stop
+golem actor invoke 'Stock("salt")' take 8
+golem actor invoke 'Restocker("salt")' start 2
+golem actor invoke 'Restocker("salt")' status
+golem actor invoke 'Restocker("salt")' stop
 ```
 
 A few seconds after `start`, the stock is refilled from 2 to 12 and the first number of `status` counts up; after `stop` it stays, and the second is `false`.

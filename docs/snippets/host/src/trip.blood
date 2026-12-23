@@ -6,11 +6,11 @@ namespace docs_host;
 pub struct Refused { pub why: str }
 
 // ---------------------------------------------------------------------------
-// The services that a trip uses. Each is an agent of its own.
+// The services that a trip uses. Each is an actor of its own.
 // ---------------------------------------------------------------------------
 
 /// Sells seats on its flights.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Airline {
     fn new(name: str) -> Vec<str>
 
@@ -26,7 +26,7 @@ pub service Airline {
 }
 
 /// Has a few rooms.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Hotel {
     fn new(city: str) -> Vec<str>
 
@@ -78,7 +78,7 @@ pub enum Booking {
 }
 
 /// Books trips for one traveler.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service TripPlanner {
     fn new(traveler: str) -> str
 
@@ -140,7 +140,7 @@ fn trip_steps(
 ) -> Result<(str, str), str> needs { golem.Api } fails { golem.Cancelled } {
     let flights = Airline.Client.new(airline) catch { e => return .Err(std.text.show(e)) }
     defer Airline.Client.close(move flights)
-    // Golem records the key, so it stays the same when the agent recovers.
+    // Golem records the key, so it stays the same when the actor recovers.
     let seat = "seat-${traveler}-${code_of(golem.idempotency_key())}"
     steps.done(Undo.FreeSeat { airline: airline.clone(), code: seat.clone() })
     flights.book(mut io, seat) catch {

@@ -1,8 +1,8 @@
-/// Agents that the code does not know when it is compiled: which types there are,
+/// Actors that the code does not know when it is compiled: which types there are,
 /// what their methods take, and calls with JSON.
 ///
 /// ```
-/// let kind = golem.agent_type("Counter") else { .. }
+/// let kind = golem.actor_type("Counter") else { .. }
 /// let add = kind.method("add") else { .. }
 ///
 /// let counter = kind.open(std.json.Value.parse("{\"name\": \"main\"}")?, golem.NewOptions.new())?
@@ -13,15 +13,15 @@
 /// To hand methods to a language model as its tools, `MethodType.params` and
 /// `golem.json_schema_of` describe their input.
 ///
-/// When the methods are known, but the agent is in another language or another
+/// When the methods are known, but the actor is in another language or another
 /// project, there is a typed way: write a service with the same methods, derive
-/// `golem.Agent` with the name of the agent, and use only its `Client`.
+/// `golem.Actor` with the name of the actor, and use only its `Client`.
 namespace golem;
 
-/// An agent type as it is deployed now.
-pub struct AgentType { priv found: golem.agent.common.RegisteredAgentType }
+/// An actor type as it is deployed now.
+pub struct ActorType { priv found: golem.agent.common.RegisteredAgentType }
 
-/// A method of an agent type.
+/// A method of an actor type.
 pub struct MethodType {
     pub name: str,
     pub doc: str,
@@ -37,52 +37,52 @@ pub struct MethodType {
 
 // ---- finding types
 
-/// All agent types of the environment.
-pub fn agent_types() -> Vec<AgentType> needs { golem.Api } {
-    [AgentType { found: t.clone() } for t in golem.agent.host.get_all_agent_types()]
+/// All actor types of the environment.
+pub fn actor_types() -> Vec<ActorType> needs { golem.Api } {
+    [ActorType { found: t.clone() } for t in golem.agent.host.get_all_agent_types()]
 }
 
-pub fn agent_type(name: str) -> Option<AgentType> needs { golem.Api } {
-    match golem.agent.host.get_agent_type(name) { .Some(t) => .Some(AgentType { found: t.clone() }), .None => .None }
+pub fn actor_type(name: str) -> Option<ActorType> needs { golem.Api } {
+    match golem.agent.host.get_agent_type(name) { .Some(t) => .Some(ActorType { found: t.clone() }), .None => .None }
 }
 
-/// The type of an agent such as `Counter("main")`.
-pub fn agent_type_of(agent: str) -> Option<AgentType> needs { golem.Api } {
-    match golem.agent.host.get_agent_type_by_agent_id(agent) {
-        .Some(t) => .Some(AgentType { found: t.clone() }),
+/// The type of an actor such as `Counter("main")`.
+pub fn actor_type_of(actor: str) -> Option<ActorType> needs { golem.Api } {
+    match golem.agent.host.get_agent_type_by_agent_id(actor) {
+        .Some(t) => .Some(ActorType { found: t.clone() }),
         .None => .None,
     }
 }
 
 /// For descriptions from another source.
-pub fn AgentType.from_raw(found: golem.agent.common.RegisteredAgentType) -> AgentType {
-    AgentType { found: found.clone() }
+pub fn ActorType.from_raw(found: golem.agent.common.RegisteredAgentType) -> ActorType {
+    ActorType { found: found.clone() }
 }
 
 /// Everything that Golem knows about the type, such as its endpoints and settings.
-pub fn AgentType.raw(t: AgentType) -> view golem.agent.common.RegisteredAgentType { t.found }
+pub fn ActorType.raw(t: ActorType) -> view golem.agent.common.RegisteredAgentType { t.found }
 
-pub fn AgentType.name(t: AgentType) -> str { t.found.agent_type.type_name.clone() }
-pub fn AgentType.doc(t: AgentType) -> str { t.found.agent_type.description.clone() }
+pub fn ActorType.name(t: ActorType) -> str { t.found.agent_type.type_name.clone() }
+pub fn ActorType.doc(t: ActorType) -> str { t.found.agent_type.description.clone() }
 
-/// Whether every call gets a fresh agent.
-pub fn AgentType.is_ephemeral(t: AgentType) -> bool { t.found.agent_type.mode is .Ephemeral }
+/// Whether every call gets a fresh actor.
+pub fn ActorType.is_ephemeral(t: ActorType) -> bool { t.found.agent_type.mode is .Ephemeral }
 
 /// The component that implements it.
-pub fn AgentType.component(t: AgentType) -> golem.core.types.ComponentId { t.found.implemented_by.clone() }
+pub fn ActorType.component(t: ActorType) -> golem.core.types.ComponentId { t.found.implemented_by.clone() }
 
 /// The parameters of `new`, as an object.
-pub fn AgentType.new_params(t: AgentType) -> golem.core.types.SchemaGraph {
+pub fn ActorType.new_params(t: ActorType) -> golem.core.types.SchemaGraph {
     params_graph(t.found.agent_type.schema, t.found.agent_type.constructor.input_schema)
 }
 
-pub fn AgentType.method_names(t: AgentType) -> Vec<str> { [m.name.clone() for m in t.found.agent_type.methods] }
+pub fn ActorType.method_names(t: ActorType) -> Vec<str> { [m.name.clone() for m in t.found.agent_type.methods] }
 
-pub fn AgentType.methods(t: AgentType) -> Vec<MethodType> {
+pub fn ActorType.methods(t: ActorType) -> Vec<MethodType> {
     [method_type(t.found.agent_type.schema, m) for m in t.found.agent_type.methods]
 }
 
-pub fn AgentType.method(t: AgentType, name: str) -> Option<MethodType> {
+pub fn ActorType.method(t: ActorType, name: str) -> Option<MethodType> {
     for m in t.found.agent_type.methods { if m.name == name { return .Some(method_type(t.found.agent_type.schema, m)) } }
     .None
 }
@@ -122,11 +122,11 @@ fn params_graph(
     out
 }
 
-// ---- which agent
+// ---- which actor
 
-/// Opens an agent. `params` is an object with the parameters of `new`.
-pub fn AgentType.open(
-    t: AgentType,
+/// Opens an actor. `params` is an object with the parameters of `new`.
+pub fn ActorType.open(
+    t: ActorType,
     params: std.json.Value,
     move options: NewOptions,
 ) -> Remote needs { golem.Api } fails { BadValue, RemoteError } {
@@ -138,8 +138,8 @@ pub fn AgentType.open(
 }
 
 /// Adds a setting for `open`, like `NewOptions.set`, but with a value in JSON.
-pub fn AgentType.set(
-    t: AgentType,
+pub fn ActorType.set(
+    t: ActorType,
     move options: NewOptions,
     setting: str,
     value: std.json.Value,
@@ -151,8 +151,8 @@ pub fn AgentType.set(
     options.set_typed(setting, move typed)
 }
 
-fn AgentType.setting_value(
-    t: AgentType,
+fn ActorType.setting_value(
+    t: ActorType,
     setting: str,
     value: std.json.Value,
 ) -> golem.core.types.TypedSchemaValue fails { BadValue } {
@@ -167,9 +167,9 @@ fn AgentType.setting_value(
     fail BadValue { reason: "`${t.name()}` has no setting `${setting}`" }
 }
 
-/// The id of an agent, such as `Counter("main")`, whether or not it exists.
-pub fn AgentType.agent_id(
-    t: AgentType,
+/// The id of an actor, such as `Counter("main")`, whether or not it exists.
+pub fn ActorType.actor_id(
+    t: ActorType,
     params: std.json.Value,
     phantom: Option<std.Uuid>,
 ) -> str needs { golem.Api } fails { BadValue } {
@@ -177,14 +177,14 @@ pub fn AgentType.agent_id(
     let id: Option<golem.core.types.Uuid> = match phantom { .Some(u) => .Some(to_uuid(u)), .None => .None }
     match golem.agent.host.make_agent_id(t.found.agent_type.type_name, move args, id) {
         .Ok(id) => id.clone(),
-        .Err(e) => { let why = agent_error(move e); fail BadValue { reason: why } },
+        .Err(e) => { let why = actor_error(move e); fail BadValue { reason: why } },
     }
 }
 
-/// The parts of an agent's id.
-pub struct AgentIdParts {
+/// The parts of an actor's id.
+pub struct ActorIdParts {
     /// The name of its type.
-    pub agent: str,
+    pub actor: str,
     /// The parameters of `new`, as an object. This is `.Null` when they have no
     /// JSON form.
     pub params: std.json.Value,
@@ -192,30 +192,30 @@ pub struct AgentIdParts {
 }
 
 /// Takes an id such as `Counter("main")` apart.
-pub fn parse_agent_id(id: str) -> AgentIdParts needs { golem.Api } fails { BadValue } {
+pub fn parse_actor_id(id: str) -> ActorIdParts needs { golem.Api } fails { BadValue } {
     match golem.agent.host.parse_agent_id(id) {
         .Ok(parts) => {
-            let (agent, params, phantom) = move parts
+            let (actor, params, phantom) = move parts
             defer golem.core.types.TypedSchemaValue.close(move params)
-            AgentIdParts {
-                agent,
+            ActorIdParts {
+                actor,
                 params: tree_to_json(params.graph, params.value) catch { _ => .Null },
                 phantom: match phantom { .Some(u) => .Some(from_uuid(u)), .None => .None },
             }
         },
-        .Err(e) => { let why = agent_error(move e); fail BadValue { reason: why } },
+        .Err(e) => { let why = actor_error(move e); fail BadValue { reason: why } },
     }
 }
 
-fn agent_error_text(e: golem.agent.common.AgentError) -> str {
+fn actor_error_text(e: golem.agent.common.AgentError) -> str {
     match e {
         .InvalidInput(s) | .InvalidMethod(s) | .InvalidType(s) | .InvalidAgentId(s) => s.clone(),
         .CustomError(v) => show_value(v.graph, v.value),
     }
 }
 
-fn agent_error(move e: golem.agent.common.AgentError) -> str needs { golem.Api } {
-    let out = agent_error_text(e)
+fn actor_error(move e: golem.agent.common.AgentError) -> str needs { golem.Api } {
+    let out = actor_error_text(e)
     golem.agent.common.AgentError.close(move e)
     out
 }
@@ -226,10 +226,10 @@ fn agent_error(move e: golem.agent.common.AgentError) -> str needs { golem.Api }
 /// from `start` has to be waited for with `MethodType.wait`.
 pub fn MethodType.call(
     m: MethodType,
-    agent: Remote,
+    actor: Remote,
     params: std.json.Value,
 ) -> Invocation<std.json.Value> fails { BadValue } {
-    Invocation.of_tree<std.json.Value>(agent, m.name, json_to_tree(m.params, params)?)
+    Invocation.of_tree<std.json.Value>(actor, m.name, json_to_tree(m.params, params)?)
 }
 
 /// Waits for the result, which can be taken once. A method that returns nothing
@@ -298,14 +298,14 @@ fn parts_of(g: golem.core.types.SchemaGraph) -> Vec<i32> {
 /// called at all.
 pub fn MethodType.fetch(
     m: MethodType,
-    agent: Remote,
+    actor: Remote,
     mut io: golem.Io,
     params: std.json.Value,
 ) -> std.json.Value needs { golem.Api } fails { Cancelled, BadValue, RemoteError } {
     if m.result is .Some(g) && json_obstacle(g) is .Some(what) {
         fail BadValue { reason: "`${m.name}` returns ${what}, which has no JSON form" }
     }
-    let call = m.call(agent, params)?.start()
+    let call = m.call(actor, params)?.start()
     defer Pending.close<std.json.Value>(move call)
     m.wait(mut call, mut io)?
 }

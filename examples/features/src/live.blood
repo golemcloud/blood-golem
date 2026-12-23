@@ -1,4 +1,4 @@
-/// How the agents of `agents.blood` work.
+/// How the actors of `actors.blood` work.
 namespace features;
 
 // ---------------------------------------------------------------------------
@@ -40,14 +40,14 @@ fn seconds(n: i64) -> std.time.Duration { std.time.Duration { ns: n * 1000000000
 // Blood 0.0.19 refuses closures in a layer's operation whose result is a plain
 // `str`, so the bodies of `step` and `listen` are functions of their own.
 
-/// Golem records the result of a durable step. When the agent recovers, it gets
+/// Golem records the result of a durable step. When the actor recovers, it gets
 /// the recorded result and the closure does not run again.
 fn run_step(
     mut cx: golem.Cx<Lab>,
     input: str,
     pause: std.time.Duration,
 ) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
-    // With `commit`, the result is stored before the agent goes on.
+    // With `commit`, the result is stored before the actor goes on.
     let options = golem.DurableOptions { commit: true }
 
     let out = golem.durable<str, Result<str, str>>(mut cx.io, "features/step", input, options, { mut io =>
@@ -62,7 +62,7 @@ fn run_step(
         _ => ?,
     }
 
-    // Kill the agent during this pause to see that the UUID stays the same.
+    // Kill the actor during this pause to see that the UUID stays the same.
     golem.sleep(mut cx.io, pause)?
 
     match out {
@@ -71,7 +71,7 @@ fn run_step(
     }
 }
 
-/// Golem can suspend the agent while it waits for the request.
+/// Golem can suspend the actor while it waits for the request.
 fn await_hook(mut cx: golem.Cx<Lab>) -> str needs { golem.Api } fails { golem.Cancelled, Broken } {
     let hook = golem.Webhook.new() catch {
         golem.agent.host.WebhookError.PermissionDenied => fail Broken { why: "denied" },
@@ -80,7 +80,7 @@ fn await_hook(mut cx: golem.Cx<Lab>) -> str needs { golem.Api } fails { golem.Ca
     defer golem.Webhook.close(move hook)
 
     // Whoever has to know the address needs it from outside, such as from the log: Golem 1.6
-    // runs no other call of this agent while this one waits.
+    // runs no other call of this actor while this one waits.
     let url = hook.url()
     cx.with_state { mut s => s.hook = url.clone() }
 
@@ -308,7 +308,7 @@ pub layer Laboratory.Live: Laboratory needs { golem.Api } {
         golem.complete_json(promise, "from ${state.name}")
     }
 
-    // --- Calling other agents ---
+    // --- Calling other actors ---
 
     fn later(mut cx: golem.Cx<Lab>, other: str) fails { golem.Cancelled, golem.RemoteError } {
         let them = Laboratory.Client.new(other)?
@@ -324,12 +324,12 @@ pub layer Laboratory.Live: Laboratory needs { golem.Api } {
     }
 
     // Phantoms have the same constructor arguments and differ only in their id,
-    // so `a` and `b` are two agents.
+    // so `a` and `b` are two actors.
     fn phantoms(mut cx: golem.Cx<Lab>) -> (u64, u64, str) fails { golem.Cancelled, golem.RemoteError } {
         let a = Laboratory.Client.new_call(golem.NewOptions.new().phantom(golem.new_uuid()), "p")?
         defer Laboratory.Client.close(move a)
 
-        // `set` overrides one setting for the new agent.
+        // `set` overrides one setting for the new actor.
         let b = Laboratory.Client.new_call(
             golem.NewOptions.new().phantom(golem.new_uuid()).set("db.host", "elsewhere"),
             "p",
@@ -375,10 +375,10 @@ pub layer Laboratory.Live: Laboratory needs { golem.Api } {
         }
 
         let _ = nap.wait(mut cx.io)?
-        (about.agent, end)
+        (about.actor, end)
     }
 
-    // --- Managing agents ---
+    // --- Managing actors ---
 
     fn about(state: Lab) -> (str, u64, u64) fails { Broken } {
         let me = golem.self_metadata() catch {
@@ -386,9 +386,9 @@ pub layer Laboratory.Live: Laboratory needs { golem.Api } {
             golem.api.host.AgentOperationError.BackendError(s) => fail Broken { why: s.clone() },
         }
 
-        let named = golem.find_agents(
+        let named = golem.find_actors(
             me.agent_id.component_id,
-            [golem.AgentQuery.new().name(.StartsWith, "Vault(")],
+            [golem.ActorQuery.new().name(.StartsWith, "Vault(")],
             true,
         ) catch {
             golem.api.host.AgentOperationError.PermissionDenied => fail Broken { why: "denied" },
@@ -398,7 +398,7 @@ pub layer Laboratory.Live: Laboratory needs { golem.Api } {
         (me.agent_id.agent_id.clone(), me.component_revision, named.len())
     }
 
-    // Both agents continue from here, each with its own state.
+    // Both actors continue from here, each with its own state.
     fn duplicate(mut state: Lab) -> str fails { Broken } {
         let which = golem.fork() catch {
             golem.api.host.AgentOperationError.PermissionDenied => fail Broken { why: "denied" },
@@ -479,7 +479,7 @@ pub layer Vault.Live: Vault {
 pub layer Echo.Live: Echo {
     fn new() -> u32 { 0 }
 
-    // Always answers "#1", because an ephemeral agent starts anew for each call.
+    // Always answers "#1", because an ephemeral actor starts anew for each call.
     fn say(mut state: u32, text: str) -> str {
         state = state + 1
         "${text} #${state}"
@@ -487,7 +487,7 @@ pub layer Echo.Live: Echo {
 }
 
 pub layer Picky.Live: Picky {
-    // A failing constructor means that the agent never exists.
+    // A failing constructor means that the actor never exists.
     fn new(number: u32) -> u32 fails { Broken } {
         if number % 2 == 1 { fail Broken { why: "${number} is odd" } }
         number

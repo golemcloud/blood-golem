@@ -1,0 +1,115 @@
+/// A second function, with groups of commands and the rarer kinds of arguments.
+///
+/// ```
+/// cat notes.txt | lines filter keep --words cat,dog
+/// cat notes.txt | lines filter drop -- -x --draft
+/// cat notes.txt | lines filter rename --rename cat=dog --rename cat=cow
+/// lines count /data/notes.txt
+/// lines join a b c
+/// ```
+namespace docs_functions;
+
+// snippet: lines
+/// Picks lines of a text.
+@golem.Function(version: "1.0.0", needs_files: true, groups: "filter (f): Keeps, drops or changes lines of the standard input.")
+@derive(golem.Function)
+pub service Lines {
+    /// Prints the lines that contain one of the words.
+    @golem.command(path: "filter keep")
+    @golem.arg.doc(words: "The words, with commas between them.")
+    @golem.arg.delimiter(words: ",")
+    @golem.arg.only_delimited(words: true)
+    @golem.arg.required(stdin: true)
+    fn keep(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+
+    /// Prints the lines that contain none of the words. The words come after `--`, and
+    /// may start with `-`.
+    @golem.command(path: "filter drop")
+    @golem.arg.tail(words: true)
+    @golem.arg.separator(words: "--")
+    @golem.arg.verbatim(words: true)
+    @golem.arg.required(stdin: true)
+    fn drop_lines(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+
+    /// Replaces words, as in `--rename cat=dog`. When a word comes twice, the last one counts.
+    @golem.command(path: "filter rename")
+    @golem.arg.last_wins(rename: true)
+    @golem.arg.required(stdin: true)
+    fn rename(mut io: golem.Io, rename: Map<str, str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+
+    /// Counts the lines of a file of the calling actor.
+    fn count(path: str) -> u32 fails { golem.InvalidInput }
+
+    /// Joins the words with spaces. Without words, it reads them from the standard input.
+    @golem.arg.tail(words: true)
+    @golem.arg.accepts_stdio(words: true)
+    fn join(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input) -> str
+        fails { golem.Cancelled, golem.InputFailed }
+}
+// end: lines
+
+/// Writes each line that contains one of the words (or none, without `wanted`), and
+/// returns how many those were.
+fn pass_lines(
+    mut io: golem.Io,
+    mut stdin: golem.Input,
+    mut stdout: golem.Output,
+    words: Vec<str>,
+    wanted: bool,
+) -> u32 needs { golem.Api } fails { golem.Cancelled, golem.InputFailed } {
+    let n = 0u32
+    for line in stdin.read_text(mut io)?.split("\n") {
+        if line.is_empty() || has_any(line, words) != wanted { continue }
+        n = n + 1
+        if !stdout.write_text(mut io, "${line}\n")? { break }
+    }
+    n
+}
+
+fn has_any(line: str, words: Vec<str>) -> bool {
+    for w in words_of(line) { if words.contains(w) { return true } }
+    false
+}
+
+layer Lines.Live: Lines needs { golem.Api, std.sys.Fs } {
+    fn keep(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+    {
+        pass_lines(mut io, mut stdin, mut stdout, words, true)?
+    }
+
+    fn drop_lines(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+    {
+        pass_lines(mut io, mut stdin, mut stdout, words, false)?
+    }
+
+    fn rename(mut io: golem.Io, rename: Map<str, str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+    {
+        let n = 0u32
+        for line in stdin.read_text(mut io)?.split("\n") {
+            if line.is_empty() { continue }
+            let changed = [rename.get(w) catch { _ => w.clone() } for w in words_of(line)]
+            n = n + 1
+            if !stdout.write_text(mut io, "${std.text.join(changed, " ")}\n")? { break }
+        }
+        n
+    }
+
+    fn count(path: str) -> u32 fails { golem.InvalidInput } {
+        let text = std.sys.Fs.read_text(path) catch { _ => fail golem.InvalidInput { reason: "`${path}` cannot be read" } }
+        lines_of(text)
+    }
+
+    fn join(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input) -> str
+        fails { golem.Cancelled, golem.InputFailed }
+    {
+        // `accepts_stdio` only tells the caller: the command reads the input itself.
+        if !words.is_empty() { return std.text.join(words, " ") }
+        std.text.join(words_of(stdin.read_text(mut io)?), " ")
+    }
+}

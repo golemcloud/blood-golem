@@ -1,4 +1,4 @@
-/// Properties of what agents say about themselves: HTTP paths, snapshot plans
+/// Properties of what actors say about themselves: HTTP paths, snapshot plans
 /// and settings.
 namespace golem.tests;
 
@@ -41,8 +41,8 @@ test "paths and queries split into what they were joined from" {
 /// What a snapshot setting leads to: `invocations 10`, `period 5000000000`, ..
 fn plan_text(setting: str) -> str {
     let code = golem.snapshot_code(setting) catch { _ => return "refused" }
-    let d = golem.AgentInfo.new("Test", "", false, code)
-    match golem.AgentInfo.finish(move d).snapshotting {
+    let d = golem.ActorInfo.new("Test", "", false, code)
+    match golem.ActorInfo.finish(move d).snapshotting {
         .Disabled => "off",
         .Enabled(c) => match c {
             .Default => "default",
@@ -93,9 +93,9 @@ test "settings are declared once each, and load from their own values" {
         given.add("title", golem.to_tree(title))
         if !first { given.add("inner.tree", golem.to_tree(tree)) }
 
-        let d = golem.AgentInfo.new("Test", "", false, 0)
+        let d = golem.ActorInfo.new("Test", "", false, 0)
         d.settings<Outer>()
-        let about = golem.AgentInfo.finish(move d)
+        let about = golem.ActorInfo.finish(move d)
         let declared = [(std.text.join(c.path, "."), c.source is .Secret) for c in about.config]
 
         let loaded = golem.Config.load<Outer>(given, []) catch { _ => return false }
@@ -111,11 +111,11 @@ fn forget_values(move v: golem.ConfigValues) {
 @derive(golem.Config)
 struct More { extra: u8, spare: golem.Secret<str> }
 
-test "an agent can have settings of several types" {
-    let d = golem.AgentInfo.new("Test", "", false, 0)
+test "an actor can have settings of several types" {
+    let d = golem.ActorInfo.new("Test", "", false, 0)
     d.settings<Outer>()
     d.settings<More>()
-    let about = golem.AgentInfo.finish(move d)
+    let about = golem.ActorInfo.finish(move d)
 
     let paths = [std.text.join(c.path, ".") for c in about.config]
     assert paths == ["title", "limit", "inner.tree", "inner.token", "extra", "spare"]
@@ -124,12 +124,12 @@ test "an agent can have settings of several types" {
 }
 
 test "options of a parameter limit its values" {
-    let d = golem.AgentInfo.new("Test", "", false, 0)
+    let d = golem.ActorInfo.new("Test", "", false, 0)
     d.param<Option<golem.Quantity>>("weight", "", golem.SchemaOptions { unit: "kg", max: "30 kg" })
     d.param<str>("code", "", golem.SchemaOptions { regex: "^[A-Z]{3}$", aliases: "sign" })
     d.param<Vec<u8>>("size", "", golem.SchemaOptions { length: 3 })
     d.method("send", "", "")
-    let about = golem.AgentInfo.finish(move d)
+    let about = golem.ActorInfo.finish(move d)
 
     let .Parameters(params) = about.methods[0].input_schema else { assert false; return }
     let nodes = about.schema.type_nodes.clone()

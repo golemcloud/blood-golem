@@ -1,12 +1,12 @@
 /// Typed configuration and secrets.
 namespace golem;
 
-/// A struct whose fields are settings of an agent. Derive it. A field is a
+/// A struct whose fields are settings of an actor. Derive it. A field is a
 /// value, a `golem.Secret<T>`, or with `@golem.Config(nested: true)` another
 /// such struct. An `Option` is `.None` when nobody set it.
 ///
 /// `fn new(.., settings: golem.Settings<MyConfig>)` adds the settings to an
-/// agent.
+/// actor.
 @deriver(golem.derive_config, attrs: golem.ConfigOptions, uses: [
     golem.Secret, golem.describe_setting, golem.describe_secret, golem.sub_path, golem.read_setting,
     golem.Secret.at, std.Vec,
@@ -20,13 +20,13 @@ pub trait Config {
 pub struct ConfigOptions { pub nested: bool = false }
 
 pub enum ConfigError {
-    /// The agent may not read this setting.
+    /// The actor may not read this setting.
     Denied(str),
     /// The setting is missing, or has another type.
     Unusable { setting: str, reason: str },
 }
 
-/// The settings of an agent. They are read when asked for, so changes show up.
+/// The settings of an actor. They are read when asked for, so changes show up.
 pub struct Settings<T> { priv ok: bool }
 pub fn Settings.new<T>() -> Settings<T> { Settings<T> { ok: true } }
 
@@ -34,7 +34,7 @@ pub fn Settings.get<T: Config>(s: Settings<T>) -> T needs { golem.Api } fails { 
     settings<T>()?
 }
 
-/// Reads the settings from anywhere in an agent whose `new` takes them.
+/// Reads the settings from anywhere in an actor whose `new` takes them.
 pub fn settings<T: Config>() -> T needs { golem.Api } fails { ConfigError } {
     let shape = ConfigShape { g: TypeGraph.new(), entries: [] }
     Config.describe<T>(mut shape, [])
@@ -81,10 +81,10 @@ pub fn Secret.reveal<T: Schema>(s: Secret<T>) -> T needs { golem.Api } fails { S
     h.reveal_as<T>(std.text.join(s.path, "."))?
 }
 
-/// Reads a secret that came from another agent. Golem checks that this agent
+/// Reads a secret that came from another actor. Golem checks that this actor
 /// may read it.
 pub fn SecretHandle.reveal<T: Schema>(h: SecretHandle<T>) -> T needs { golem.Api } fails { SecretFailure } {
-    h.reveal_as<T>("a secret from another agent")?
+    h.reveal_as<T>("a secret from another actor")?
 }
 
 /// `name` stands for the secret in messages.
@@ -178,7 +178,7 @@ pub fn read_setting<T: Schema>(values: ConfigValues, path: Vec<str>, name: str) 
 }
 
 /// For `new(.., settings: golem.Settings<T>)`. There can be several of them.
-pub fn AgentInfo.settings<T: Config>(mut d: AgentInfo) {
+pub fn ActorInfo.settings<T: Config>(mut d: ActorInfo) {
     let shape = ConfigShape { g: std.mem.replace(mut d.g, TypeGraph.new()), entries: [] }
     Config.describe<T>(mut shape, [])
     let ConfigShape { g, entries } = move shape

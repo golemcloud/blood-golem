@@ -1,10 +1,10 @@
 # Sagas
 
-A saga runs work in steps and records how to take back each one. When a later step fails, `golem.saga` takes back the earlier ones, the newest first. That brings the work back to where it started in most cases, but not in all: taking back can fail itself, and other agents see each step while the saga runs.
+A saga runs work in steps and records how to take back each one. When a later step fails, `golem.saga` takes back the earlier ones, the newest first. That brings the work back to where it started in most cases, but not in all: taking back can fail itself, and other actors see each step while the saga runs.
 
 ## A trip is a seat and a room, or neither
 
-A trip planner books a seat with an airline and a room in a hotel. Both are agents of their own. The hotel has three rooms, so the fourth trip fails after its seat was booked, and the saga gives the seat back.
+A trip planner books a seat with an airline and a room in a hotel. Both are actors of their own. The hotel has three rooms, so the fourth trip fails after its seat was booked, and the saga gives the seat back.
 
 First, an enum says how to take back each kind of step, and a function does it:
 
@@ -56,7 +56,7 @@ fn trip_steps(
 ) -> Result<(str, str), str> needs { golem.Api } fails { golem.Cancelled } {
     let flights = Airline.Client.new(airline) catch { e => return .Err(std.text.show(e)) }
     defer Airline.Client.close(move flights)
-    // Golem records the key, so it stays the same when the agent recovers.
+    // Golem records the key, so it stays the same when the actor recovers.
     let seat = "seat-${traveler}-${code_of(golem.idempotency_key())}"
     steps.done(Undo.FreeSeat { airline: airline.clone(), code: seat.clone() })
     flights.book(mut io, seat) catch {
@@ -103,11 +103,11 @@ fn book_trip(mut io: golem.Io, traveler: str, airline: str, city: str) -> Bookin
 Four travelers book a trip with the same airline and hotel:
 
 ```shell
-golem agent invoke 'TripPlanner("ana")' book '"vueling"' '"faro"'
-golem agent invoke 'TripPlanner("ben")' book '"vueling"' '"faro"'
-golem agent invoke 'TripPlanner("cai")' book '"vueling"' '"faro"'
-golem agent invoke 'TripPlanner("dan")' book '"vueling"' '"faro"'
-golem agent invoke 'Airline("vueling")' seats
+golem actor invoke 'TripPlanner("ana")' book '"vueling"' '"faro"'
+golem actor invoke 'TripPlanner("ben")' book '"vueling"' '"faro"'
+golem actor invoke 'TripPlanner("cai")' book '"vueling"' '"faro"'
+golem actor invoke 'TripPlanner("dan")' book '"vueling"' '"faro"'
+golem actor invoke 'Airline("vueling")' seats
 ```
 
 The first three get `{ tag: "Booked", value: { seat: "seat-ana-d574c93b", room: "room-ana-bc9cc90a" } }` and so on. The fourth gets `{ tag: "Undone", value: "no room left" }`, and the airline lists only the three seats of the others.
@@ -125,11 +125,11 @@ Let `work` and `undo` answer their errors as `Result` values. A failure that lea
 
 ## Others see the steps, and a crash undoes nothing
 
-Each step is a real change at another agent or service, and others see it until it is taken back. While the fourth trip runs, its seat is booked, and another planner may find the flight full.
+Each step is a real change at another actor or service, and others see it until it is taken back. While the fourth trip runs, its seat is booked, and another planner may find the flight full.
 
-The agent is durable, so a crash in the middle of a saga is no failure. Golem brings the agent back to where it was, and the saga goes on. The calls that had ended come from the oplog and do not happen again. The call that was running happens again, so it has to be safe to repeat: `book` with a code that is booked already changes nothing. The codes come from `golem.idempotency_key()`, which Golem records, so they are the same after a crash.
+The actor is durable, so a crash in the middle of a saga is no failure. Golem brings the actor back to where it was, and the saga goes on. The calls that had ended come from the oplog and do not happen again. The call that was running happens again, so it has to be safe to repeat: `book` with a code that is booked already changes nothing. The codes come from `golem.idempotency_key()`, which Golem records, so they are the same after a crash.
 
-A saga does not rewind time either: taking back a step is a new call, such as `cancel`, that shows up in the logs of both agents. Write the undo calls so that a second call does no harm, as `Airline.cancel` does for a code that is gone.
+A saga does not rewind time either: taking back a step is a new call, such as `cancel`, that shows up in the logs of both actors. Write the undo calls so that a second call does no harm, as `Airline.cancel` does for a code that is gone.
 
 ## Starting over after a failure
 
@@ -156,4 +156,4 @@ fn book_trip_until_done(mut io: golem.Io, traveler: str, airline: str, city: str
 }
 ```
 
-Without a retry rule of your own, Golem's rule `default` applies, and it allows three attempts in all. For the full hotel, `golem agent invoke 'TripPlanner("eva")' book_until_done '"vueling"' '"faro"'` answers `{ tag: "Undone", value: "gave up: no room left" }`, and the airline's log has three more `book` and three more `cancel` invocations. Between attempts the saga waits as long as the policy says; see [Retries](./retries.md).
+Without a retry rule of your own, Golem's rule `default` applies, and it allows three attempts in all. For the full hotel, `golem actor invoke 'TripPlanner("eva")' book_until_done '"vueling"' '"faro"'` answers `{ tag: "Undone", value: "gave up: no room left" }`, and the airline's log has three more `book` and three more `cancel` invocations. Between attempts the saga waits as long as the policy says; see [Retries](./retries.md).

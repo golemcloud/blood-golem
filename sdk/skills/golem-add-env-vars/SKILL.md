@@ -1,13 +1,13 @@
 ---
 name: golem-add-env-vars
-description: "Gives Blood agents environment variables through golem.yaml or golem agent new --env, and reads them with std.sys.Env. Use when the user wants to configure an agent with env vars, pass settings or API endpoints into an agent, use {{ VAR }} substitution from the shell, or asks why an env var is missing."
+description: "Gives Blood actors (agents) environment variables through golem.yaml or golem actor new --env, and reads them with std.sys.Env. Use when the user wants to configure an actor with env vars, pass settings or API endpoints into an actor, use {{ VAR }} substitution from the shell, or asks why an env var is missing."
 ---
 
-# Environment variables for Blood agents
+# Environment variables for Blood actors
 
 ## Reading them
 
-A Blood agent reads them with `std.sys.Env.var`, which returns `Option<str>`. The layer must list `std.sys.Env` in its `needs`, and `golem.Machine` must be provided in `src/main.blood` (the template does that):
+A Blood actor reads them with `std.sys.Env.var`, which returns `Option<str>`. The layer must list `std.sys.Env` in its `needs`, and `golem.Machine` must be provided in `src/main.blood` (the template does that):
 
 <!-- snippet: docs/snippets/cli/src/live.blood#env-and-files -->
 ```blood
@@ -34,15 +34,15 @@ components:
     dir: .
     templates: blood
     env:
-      LOG_FORMAT: plain          # every agent of this component
+      LOG_FORMAT: plain          # every actor of this component
 
 agents:
   Shelf:
     env:
-      SHELF_DISTRICT: north      # only this agent type
+      SHELF_DISTRICT: north      # only this actor type
 ```
 
-Presets of components and agents can set `env` too (load `golem-profiles-and-environments`). `envMergeMode: replace` on a level drops what the levels above set, and `remove` deletes the listed names.
+Presets of components and actors can set `env` too (load `golem-profiles-and-environments`). `envMergeMode: replace` on a level drops what the levels above set, and `remove` deletes the listed names.
 
 `golem component manifest-trace my-shop:main` shows which layer set each variable.
 
@@ -61,14 +61,14 @@ PANTRY_DISTRICT=south golem deploy --yes
 
 Without the variable, the deployment fails with `undefined value` and `missing: PANTRY_DISTRICT`.
 
-## For one agent
+## For one actor
 
 ```shell
-golem agent new 'Shelf("east")' --env SHELF_DISTRICT=east
+golem actor new 'Shelf("east")' --env SHELF_DISTRICT=east
 ```
 
-This creates the agent with the variable. For an agent that exists, it fails with `Worker already exists`. `golem agent list --filter 'env.SHELF_DISTRICT = east'` finds it.
+This creates the actor with the variable. For an actor that exists, it fails with `Worker already exists`. `golem actor list --filter 'env.SHELF_DISTRICT = east'` finds it.
 
 ## Gotcha: values are fixed at creation
 
-An agent keeps the variables it was created with. After changing `golem.yaml` and deploying, `Shelf("pantry")` still read `north` while a new `Shelf("fresh-south")` read `south`. Recreate old agents (`golem deploy --yes --redeploy-agents`) when they must see the new value.
+An actor keeps the variables it was created with. After changing `golem.yaml` and deploying, `Shelf("pantry")` still read `north` while a new `Shelf("fresh-south")` read `south`. Recreate old actors (`golem deploy --yes --redeploy-actors`) when they must see the new value.

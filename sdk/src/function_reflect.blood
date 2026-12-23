@@ -1,0 +1,689 @@
+/// Functions that the code does not know when it is compiled: which ones there are,
+/// what their commands take, and calls with JSON.
+///
+/// ```
+/// let kind = golem.function_type("grep") else { .. }
+/// let count = kind.command("count") else { .. }
+///
+/// let grep = kind.open()?
+/// defer golem.FunctionRemote.close(move grep)
+/// let n = count.fetch(grep, mut cx.io, std.json.Value.parse("{\"pattern\": \"apple\", \"lines\": []}")?)?
+/// ```
+///
+/// To hand commands to a language model as its tools, `CommandType.json_schema`
+/// describes their input. An argument that is left out gets its default.
+///
+/// When the commands are known, but the function is in another language or another
+/// project, there is a typed way: write a service with the same commands, derive
+/// `golem.Function` with the name of the function, and use only its `Client`.
+namespace golem;
+
+/// A function as it was when it was looked up.
+pub struct FunctionType {
+    priv lookup_name: str,
+    priv info: FunctionInfo,
+    priv implemented_by: golem.core.types.ComponentId,
+}
+
+/// A command or a group of commands, for an overview.
+@derive(Eq, Show)
+pub struct CommandLine {
+    /// Such as `index add`. The function itself has the empty path.
+    pub path: str,
+    pub aliases: Vec<str>,
+    pub doc: str,
+    /// Whether it can be called. A group cannot.
+    pub runs: bool,
+}
+
+/// An argument of a command.
+pub struct ArgType {
+    pub name: str,
+    pub kind: ArgKind,
+    /// One character, or empty.
+    pub short: str,
+    pub aliases: Vec<str>,
+    pub doc: str,
+    /// The value when a call leaves it out. `.None` when it has to be there.
+    pub default: Option<std.json.Value>,
+}
+
+/// A way in which a command can fail.
+pub struct FailureType {
+    pub name: str,
+    pub doc: str,
+    /// The caller made a mistake.
+    pub usage: bool,
+    pub exit_code: u8,
+    pub payload: Option<golem.core.types.SchemaGraph>,
+}
+
+/// A standard stream of a command.
+@derive(Eq, Show)
+pub struct StreamType { pub doc: str, pub mime: Vec<str>, pub required: bool }
+
+/// A command that can be called.
+pub struct CommandType {
+    /// Such as `index add`, without aliases. The function itself has the empty path.
+    pub path: str,
+    pub doc: str,
+    pub examples: Vec<golem.tool.common.Example>,
+
+    /// An object with the arguments, including those that the command inherits.
+    pub params: golem.core.types.SchemaGraph,
+    pub args: Vec<ArgType>,
+    /// Which arguments go together, as in `golem.rules`: `exclusive: json, yaml`.
+    /// Golem checks them.
+    pub rules: Vec<str>,
+
+    pub stdin: Option<StreamType>,
+    pub stdout: Option<StreamType>,
+    pub stderr: Option<StreamType>,
+
+    /// `.None` for a command that returns nothing.
+    pub result: Option<golem.core.types.SchemaGraph>,
+    pub result_doc: str,
+    pub failures: Vec<FailureType>,
+    /// Hints for models about what the command does.
+    pub hints: Option<golem.tool.common.CommandAnnotations>,
+
+    priv info: FunctionInfo,
+    priv at: u64,
+}
+
+/// A failure that the command declares. The payload is `.Null` when there is none.
+@derive(Eq)
+pub struct CommandFailed { pub name: str, pub exit_code: u8, pub payload: std.json.Value }
+
+impl std.Show for CommandFailed {
+    fn show(x: Self, mut s: str) { s.push("${x.name}: ${x.payload.encode()}") }
+}
+
+// ---- finding functions
+
+/// All functions that this actor may call.
+pub fn function_types() -> Vec<FunctionType> needs { golem.Api } {
+    let out: Vec<FunctionType> = []
+    Vec.drain_with(golem.tool.host.get_all_tools()) { move t => out.push(take_registered(move t)) }
+    out
+}
+
+/// `.None` when there is no such function, or this actor may not call it.
+pub fn function_type(name: str) -> Option<FunctionType> needs { golem.Api } {
+    match golem.tool.host.get_tool(name) { .Some(t) => .Some(take_registered(move t)), .None => .None }
+}
+
+fn take_registered(move t: golem.tool.host.RegisteredTool) -> FunctionType needs { golem.Api } {
+    let out = FunctionType {
+        lookup_name: t.lookup_name.clone(),
+        info: read_function(t.definition),
+        implemented_by: t.implemented_by.clone(),
+    }
+    golem.tool.host.RegisteredTool.close(move t)
+    out
+}
+
+/// The name to call it by.
+pub fn FunctionType.name(t: FunctionType) -> str { t.lookup_name.clone() }
+
+pub fn FunctionType.version(t: FunctionType) -> str { t.info.version.clone() }
+pub fn FunctionType.doc(t: FunctionType) -> str { t.info.nodes[0].doc.clone() }
+pub fn FunctionType.needs_files(t: FunctionType) -> bool { t.info.needs_files }
+
+/// The component that implements it.
+pub fn FunctionType.component(t: FunctionType) -> golem.core.types.ComponentId {
+    t.implemented_by.clone()
+}
+
+/// All commands and groups, where each group comes before what is in it.
+pub fn FunctionType.commands(t: FunctionType) -> Vec<CommandLine> {
+    let out: Vec<CommandLine> = []
+    t.info.add_lines(0, "", mut out)
+    out
+}
+
+fn FunctionInfo.add_lines(d: FunctionInfo, at: u64, path: str, mut out: Vec<CommandLine>) {
+    let n = d.nodes[at]
+    out.push(CommandLine { path: path.clone(), aliases: words(n.aliases), doc: n.doc.clone(), runs: n.has_body })
+    for i in 0..d.nodes.len() {
+        if d.nodes[i].parent != at.to_i32() { continue }
+        let name = d.nodes[i].name
+        d.add_lines(i, if path.is_empty() { name.clone() } else { "${path} ${name}" }, mut out)
+    }
+}
+
+/// The command at `path`, such as `index add`, which can use aliases. `.None` when
+/// there is none, or only a group.
+pub fn FunctionType.command(t: FunctionType, path: str) -> Option<CommandType> {
+    let .Some(real) = t.info.real_path(path_words(path)) else { return .None }
+    .Some(make_command(t.info, real))
+}
+
+/// Opens the function for calls.
+pub fn FunctionType.open(t: FunctionType) -> FunctionRemote
+    needs { golem.Api }
+    fails { RemoteError }
+{
+    FunctionRemote.open(t.lookup_name)?
+}
+
+fn stream_type(s: Option<FunctionStream>) -> Option<StreamType> {
+    match s {
+        .Some(x) => .Some(StreamType { doc: x.doc.clone(), mime: words(x.mime), required: x.required }),
+        .None => .None,
+    }
+}
+
+/// The same for a function of this component, for example to look at its JSON Schema in
+/// a unit test: `Grep.describe().command_type("count")`.
+pub fn FunctionInfo.command_type(d: FunctionInfo, path: str) -> Option<CommandType> {
+    match d.real_path(path_words(path)) { .Some(real) => .Some(make_command(d, real)), .None => .None }
+}
+
+fn make_command(d: FunctionInfo, path: str) -> CommandType {
+    let info = d.clone()
+    let at = info.place(path)
+    let n = info.nodes[at].clone()
+    let g = info.input_type(path)
+    let inputs = info.inputs(at)
+
+    CommandType {
+        path: path.clone(),
+        doc: n.doc.clone(),
+        examples: n.examples.clone(),
+        params: with_docs(g, inputs),
+        args: [
+            ArgType {
+                name: a.name.clone(),
+                kind: a.kind.clone(),
+                short: a.options.short.clone(),
+                aliases: words(a.options.aliases),
+                doc: a.options.doc.clone(),
+                default: default_json(g, a),
+            } for a in inputs
+        ],
+        rules: [show_rule(g, inputs, r) for r in n.body.rules],
+        stdin: stream_type(n.body.stdin),
+        stdout: stream_type(n.body.stdout),
+        stderr: stream_type(n.body.stderr),
+        result: match n.body.result { .Some(r) => .Some(graph_at(g, r.ty)), .None => .None },
+        result_doc: match n.body.result { .Some(r) => r.doc.clone(), .None => "" },
+        failures: [
+            FailureType {
+                name: f.name.clone(),
+                doc: f.doc.clone(),
+                usage: f.usage,
+                exit_code: f.exit_code,
+                payload: match f.payload { .Some(ty) => .Some(graph_at(g, ty)), .None => .None },
+            } for f in n.body.failures
+        ],
+        hints: n.body.hints.clone(),
+        info,
+        at,
+    }
+}
+
+/// Puts the texts about the arguments where a JSON Schema shows them.
+fn with_docs(g: golem.core.types.SchemaGraph, inputs: Vec<FunctionArg>) -> golem.core.types.SchemaGraph {
+    let out = g.clone()
+    if out.type_nodes[g.root.to_u64()].body is .RecordType(fields) {
+        let named = [
+            golem.core.types.NamedFieldType {
+                name: fields[i].name.clone(),
+                body: fields[i].body,
+                metadata: metadata(inputs[i].options.doc),
+            } for i in 0..fields.len()
+        ]
+        out.type_nodes[g.root.to_u64()].body = .RecordType(move named)
+    }
+    out
+}
+
+/// Writes a rule with the names and values that Golem has for them.
+fn show_rule(g: golem.core.types.SchemaGraph, inputs: Vec<FunctionArg>, r: FunctionRule) -> str {
+    let groups = if r.kind == "exclusive" { split_outside(r.left, ",") } else { [r.left.clone()].to_vec() }
+    let left = std.text.join([show_refs(g, inputs, x, false) for x in groups], ", ")
+    if r.right.is_empty() { return "${r.kind}: ${left}" }
+    // Each of them is forbidden, whichever sign is between them.
+    "${r.kind}: ${left} -> ${show_refs(g, inputs, r.right, r.kind == "forbids")}"
+}
+
+fn show_refs(g: golem.core.types.SchemaGraph, inputs: Vec<FunctionArg>, text: str, always_any: bool) -> str {
+    let (refs, any) = split_rule(text)
+    let out: Vec<str> = []
+    for ref in refs {
+        let name = ref_name(ref)
+        let parts = ref.split("=")
+        if parts.len() == 1 { out.push(name); continue }
+
+        let value = std.text.join([parts[i].clone() for i in 1..parts.len()], "=").trim()
+        let json: std.json.Value = match find_arg(inputs, name) {
+            .Some(a) => literal_json(g, compared_type(g, a), value) catch { _ => json_text(value) },
+            .None => json_text(value),
+        }
+        out.push("${name}=${json.encode()}")
+    }
+    std.text.join(out, if any || always_any { " | " } else { " & " })
+}
+
+// ---- calls
+
+/// Adds the defaults of the arguments that `params` leaves out.
+pub fn CommandType.with_defaults(c: CommandType, params: std.json.Value) -> std.json.Value fails { BadValue } {
+    let .Object { keys, values } = params else { fail expected("an object with the arguments") }
+    let out = std.json.ObjectBuilder { keys: keys.clone(), values: values.clone() }
+    for a in c.args {
+        if params.get_view(a.name).is_some() { continue }
+        if a.default is .Some(value) { json_put(mut out, a.name, value.clone()) }
+    }
+    out.finish()
+}
+
+/// Describes the arguments for a model. What has a default can be left out.
+pub fn CommandType.json_schema(c: CommandType) -> std.json.Value {
+    let out = json_schema_of(c.params)
+    let needed: Vec<str> = []
+    let fields = std.json.object()
+
+    for a in c.args {
+        let field: std.json.Value = match out.get_view("properties") {
+            .Some(all) => match all.get_view(a.name) { .Some(f) => f.to_owned(), .None => continue },
+            .None => continue,
+        }
+        match a.default {
+            .Some(value) => add_missing(mut field, "default", value.clone()),
+            .None => needed.push(a.name.clone()),
+        }
+        json_put(mut fields, a.name, move field)
+    }
+    json_replace(mut out, "properties", fields.finish())
+    json_replace(mut out, "required", json_texts(needed))
+    out
+}
+
+/// Prepares a call. `params` is an object with the arguments. Use `trigger`,
+/// `start` or `start_open` of the call, and `CommandType.wait` for the result.
+pub fn CommandType.call(
+    c: CommandType,
+    function: FunctionRemote,
+    params: std.json.Value,
+) -> FunctionCall<std.json.Value> needs { golem.Api } fails { BadValue } {
+    c.check_result()?
+    let tree = json_to_tree(c.params, c.with_defaults(params)?)?
+    let input = golem.core.types.TypedSchemaValue { graph: c.info.input_type(c.path), value: move tree }
+    FunctionCall.of_input<std.json.Value>(function, c.path, move input, FunctionShape.of(c.info.nodes[c.at].body))
+}
+
+/// A command whose result has no JSON form is not called at all.
+fn CommandType.check_result(c: CommandType) fails { BadValue } {
+    if c.result is .Some(g) && json_obstacle(g) is .Some(what) {
+        fail BadValue { reason: "`${c.path}` returns ${what}, which has no JSON form" }
+    }
+}
+
+/// Waits for the result, which can be taken once. A command that returns nothing
+/// gives `null`.
+pub fn CommandType.wait(
+    c: CommandType,
+    mut run: FunctionRun<std.json.Value>,
+    mut io: golem.Io,
+) -> std.json.Value needs { golem.Api } fails { Cancelled, CommandFailed, RemoteError } {
+    match move run.wait_typed(mut io)? {
+        .Ok(got) => match move got {
+            .Some(typed) => {
+                defer golem.core.types.TypedSchemaValue.close(move typed)
+                tree_to_json(typed.graph, typed.value) catch {
+                    BadValue { reason } => fail RemoteError.Unexpected(reason.clone()),
+                }
+            },
+            .None => .Null,
+        },
+        .Err(e) => { let why = c.failure_of(move e)?; fail why },
+    }
+}
+
+/// A failure that the command declares, or the reason why it is none.
+fn CommandType.failure_of(
+    c: CommandType,
+    move e: golem.core.types.ToolRpcError,
+) -> CommandFailed needs { golem.Api } fails { RemoteError } {
+    if e is .RemoteToolError(t) && t is .CustomError(x) {
+        for f in c.failures {
+            if f.name != x.name { continue }
+            let payload: std.json.Value = if f.payload.is_some() {
+                tree_to_json(x.payload.graph, x.payload.value) catch { _ => .Null }
+            } else {
+                .Null
+            }
+            let out = CommandFailed { name: f.name.clone(), exit_code: f.exit_code, payload }
+            golem.core.types.ToolRpcError.close(move e)
+            return out
+        }
+    }
+    let why = function_rpc_error(move e)
+    fail why
+}
+
+/// A call from start to result. What it prints is lost.
+pub fn CommandType.fetch(
+    c: CommandType,
+    function: FunctionRemote,
+    mut io: golem.Io,
+    params: std.json.Value,
+) -> std.json.Value needs { golem.Api } fails { Cancelled, BadValue, CommandFailed, RemoteError } {
+    match c.run(function, mut io, params, .None)?.result { .Ok(value) => value.clone(), .Err(why) => fail why.clone() }
+}
+
+/// A call from start to result, with its standard input and everything that it
+/// prints.
+pub fn CommandType.run(
+    c: CommandType,
+    function: FunctionRemote,
+    mut io: golem.Io,
+    params: std.json.Value,
+    stdin: Option<Vec<u8>>,
+) -> FunctionOutcome<Result<std.json.Value, CommandFailed>>
+    needs { golem.Api }
+    fails { Cancelled, BadValue, RemoteError }
+{
+    let run = c.call(function, params)?.start_with(stdin)?
+    defer FunctionRun.close<std.json.Value>(move run)
+
+    let printed = run.pump(mut io)?
+    let result: Result<std.json.Value, CommandFailed> = try { .Ok(c.wait(mut run, mut io)?) } catch {
+        CommandFailed { name, exit_code, payload } => .Err(CommandFailed { name, exit_code, payload }),
+        Cancelled {} => fail Cancelled {},
+        e => fail e,
+    }
+    FunctionOutcome<Result<std.json.Value, CommandFailed>> {
+        result,
+        stdout: printed.stdout,
+        stderr: printed.stderr,
+        cut_short: printed.cut_short,
+    }
+}
+
+// ---- reading a description
+//
+// This is `FunctionInfo.finish` backwards. Types keep their places, and the types of
+// whole arguments, such as the list of an option that comes more than once, are
+// added after them.
+
+fn read_doc(d: golem.tool.common.Doc) -> str {
+    if d.description.is_empty() { d.summary.clone() } else { "${d.summary}\n${d.description}" }
+}
+
+fn read_char(c: Option<std.text.Char>) -> str {
+    let out = ""
+    if c is .Some(x) { std.text.push_char(mut out, x) }
+    out
+}
+
+fn read_names(names: Vec<str>) -> str { std.text.join(names, ",") }
+
+/// A description from another source, which `golem.tool.common.Tool.close` still
+/// has to close.
+fn read_function(t: golem.tool.common.Tool) -> FunctionInfo {
+    let d = FunctionInfo {
+        g: TypeGraph { nodes: t.schema.type_nodes.clone(), defs: t.schema.defs.clone() },
+        version: t.version.clone(),
+        needs_files: t.requires_filesystem,
+        nodes: [],
+        at: 0,
+        conflicts: [],
+    }
+
+    let nodes = t.commands.nodes
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        let parent = -1
+        for j in 0..nodes.len() { if nodes[j].subcommands.contains(i.to_i32()) { parent = j.to_i32() } }
+
+        let made = FunctionNode {
+            name: n.name.clone(),
+            parent,
+            aliases: read_names(n.aliases),
+            doc: read_doc(n.doc),
+            examples: n.doc.examples.clone(),
+            has_body: n.body.is_some(),
+        }
+        for o in n.globals.options { made.globals.push(d.read_option(t.schema, o)) }
+        for f in n.globals.flags { made.globals.push(d.read_flag(f)) }
+        d.nodes.push(made)
+    }
+    // Rules can name arguments of the groups above, so these come first.
+    for i in 0..nodes.len() { if nodes[i].body is .Some(b) { let body = d.read_body(t.schema, b); d.nodes[i].body = body } }
+    d
+}
+
+/// A default as JSON, or empty when there is none.
+fn default_text(
+    from: golem.core.types.SchemaGraph,
+    kind: ArgKind,
+    item: i32,
+    value: golem.core.types.SchemaValueTree,
+) -> str {
+    let of = graph_at(from, item)
+    if kind is .Repeated {
+        of.root = of.type_nodes.len().to_i32()
+        of.type_nodes.push(golem.core.types.SchemaTypeNode { body: .ListType(item), metadata: metadata("") })
+    }
+    match tree_to_json(of, value) catch { _ => .Null } { .Null => "", json => json.encode() }
+}
+
+/// The type of the whole argument, which is `item` or something around it. Compare
+/// `FunctionInfo.make_arg`.
+fn whole_type(mut g: TypeGraph, kind: ArgKind, can_miss: bool, item: i32) -> i32 {
+    match kind {
+        .Tail | .Repeated => g.add(.ListType(item)),
+        // Golem adds no second option to one that the function describes itself.
+        .Positional | .Single => if can_miss && !(g.nodes[item.to_u64()].body is .OptionType(_)) {
+            g.add(.OptionType(item))
+        } else {
+            item
+        },
+        .Pairs | .Flag | .Count => item,
+    }
+}
+
+fn FunctionInfo.read_arg(
+    mut d: FunctionInfo,
+    name: str,
+    kind: ArgKind,
+    required: bool,
+    item: i32,
+    options: ArgOptions,
+) -> FunctionArg {
+    let wire = whole_type(mut d.g, kind, !required && options.default.is_empty(), item)
+    FunctionArg { name: name.clone(), of: "", kind: kind.clone(), required, options: options.clone(), item, wire }
+}
+
+fn FunctionInfo.read_option(
+    mut d: FunctionInfo,
+    from: golem.core.types.SchemaGraph,
+    o: golem.tool.common.OptionSpec,
+) -> FunctionArg {
+    let options = ArgOptions {
+        doc: read_doc(o.doc),
+        short: read_char(o.short),
+        aliases: read_names(o.aliases),
+        value_name: o.value_name.clone() ?? "",
+        env: o.env_var.clone() ?? "",
+    }
+    let kind = ArgKind.Single
+    let item = 0i32
+    let repeated = golem.tool.common.Repetition.Repeated
+    match o.shape {
+        .Scalar(ty) => { item = ty },
+        .OptionalScalar(ty) => { item = ty; options.bare = true },
+        .RepeatableList(x) => { kind = .Repeated; item = x.item_type; repeated = x.repetition.clone() },
+        .RepeatableMap(x) => {
+            kind = .Pairs
+            item = x.map_type
+            repeated = x.repetition.clone()
+            options.last_wins = x.duplicate_key_policy is .LastWins
+        },
+    }
+    match repeated {
+        .Repeated => (),
+        .Delimited(c) => { options.delimiter = read_char(.Some(c)); options.only_delimited = true },
+        .Either(c) => { options.delimiter = read_char(.Some(c)) },
+    }
+    if o.default is .Some(value) { options.default = default_text(from, kind, item, value) }
+    d.read_arg(o.long, kind, o.required, item, options)
+}
+
+fn FunctionInfo.read_flag(mut d: FunctionInfo, f: golem.tool.common.FlagSpec) -> FunctionArg {
+    let options = ArgOptions {
+        doc: read_doc(f.doc),
+        short: read_char(f.short),
+        aliases: read_names(f.aliases),
+        env: f.env_var.clone() ?? "",
+    }
+    let (kind, item) = match f.shape {
+        .BoolFlag(x) => {
+            options.default = if x.default { "true" } else { "" }
+            options.negatable = x.negatable
+            (ArgKind.Flag, d.g.add(.BoolType))
+        },
+        .CountFlag(most) => {
+            options.most = most ?? 0
+            (ArgKind.Count, d.g.add(.U32Type(.None)))
+        },
+    }
+    FunctionArg { name: f.long.clone(), of: "", kind, required: false, options, item, wire: item }
+}
+
+fn FunctionInfo.read_body(
+    mut d: FunctionInfo,
+    from: golem.core.types.SchemaGraph,
+    b: golem.tool.common.CommandBody,
+) -> FunctionBody {
+    let args: Vec<FunctionArg> = []
+    for p in b.positionals.fixed {
+        let options = ArgOptions {
+            doc: read_doc(p.doc),
+            value_name: p.value_name.clone() ?? "",
+            accepts_stdio: p.accepts_stdio,
+        }
+        if p.default is .Some(value) { options.default = default_text(from, .Positional, p.type, value) }
+        args.push(d.read_arg(p.name, .Positional, p.required, p.type, options))
+    }
+    if b.positionals.tail is .Some(p) {
+        let options = ArgOptions {
+            doc: read_doc(p.doc),
+            value_name: p.value_name.clone() ?? "",
+            least: p.min,
+            most: p.max ?? 0,
+            separator: p.separator.clone() ?? "",
+            verbatim: p.verbatim,
+            accepts_stdio: p.accepts_stdio,
+        }
+        args.push(d.read_arg(p.name, .Tail, p.min > 0, p.item_type, options))
+    }
+    for o in b.options { args.push(d.read_option(from, o)) }
+    for f in b.flags { args.push(d.read_flag(f)) }
+
+    let rules: Vec<FunctionRule> = []
+    for c in b.constraints { rules.push(d.read_rule(from, args, c)) }
+
+    FunctionBody {
+        args,
+        rules,
+        stdin: read_stream(b.stdin),
+        stdout: read_stream(b.stdout),
+        stderr: read_stream(b.stderr),
+        result: match b.result {
+            .Some(r) => .Some(
+                FunctionResult {
+                    ty: r.type,
+                    doc: read_doc(r.doc),
+                    formatters: [(f.name.clone(), read_doc(f.doc)) for f in r.formatters],
+                    default: r.default_formatter.clone(),
+                },
+            ),
+            .None => .None,
+        },
+        failures: [
+            FunctionFailure {
+                name: e.name.clone(),
+                doc: read_doc(e.doc),
+                usage: e.kind is .UsageError,
+                exit_code: e.exit_code,
+                payload: e.payload,
+            } for e in b.errors
+        ],
+        hints: b.annotations.clone(),
+    }
+}
+
+fn read_stream(s: Option<golem.tool.common.StreamSpec>) -> Option<FunctionStream> {
+    match s {
+        .Some(x) => .Some(FunctionStream { doc: read_doc(x.doc), mime: read_names(x.mime), required: x.required }),
+        .None => .None,
+    }
+}
+
+// ---- reading rules
+
+/// `a & b=3`. The values are JSON.
+fn FunctionInfo.read_refs(
+    d: FunctionInfo,
+    from: golem.core.types.SchemaGraph,
+    args: Vec<FunctionArg>,
+    refs: Vec<golem.tool.common.Ref>,
+    any: bool,
+) -> str {
+    let out: Vec<str> = []
+    for r in refs {
+        out.push(match r {
+            .Present(name) => name.clone(),
+            .ValueIs(v) => "${v.name}=${d.rule_value(from, args, v)}",
+        })
+    }
+    std.text.join(out, if any { " | " } else { " & " })
+}
+
+/// The value that a rule compares with.
+fn FunctionInfo.rule_value(
+    d: FunctionInfo,
+    from: golem.core.types.SchemaGraph,
+    args: Vec<FunctionArg>,
+    v: golem.tool.common.ValueIsRef,
+) -> str {
+    // A rule can also be about an argument that the command inherits.
+    let all = args.clone()
+    for n in d.nodes { for a in n.globals { all.push(a.clone()) } }
+
+    let .Some(a) = find_arg(all, v.name) else { return "?" }
+    let json = tree_to_json(graph_at(from, compared_type(from, a)), v.value) catch { _ => return "?" }
+    json.encode()
+}
+
+fn FunctionInfo.read_rule(
+    d: FunctionInfo,
+    from: golem.core.types.SchemaGraph,
+    args: Vec<FunctionArg>,
+    c: golem.tool.common.Constraint,
+) -> FunctionRule {
+    match c {
+        .RequiresAll(refs) => FunctionRule { kind: "requires", left: d.read_refs(from, args, refs, false), right: "" },
+        .RequiresAny(refs) => FunctionRule { kind: "requires", left: d.read_refs(from, args, refs, true), right: "" },
+        .AllOrNone(refs) => FunctionRule { kind: "together", left: d.read_refs(from, args, refs, false), right: "" },
+        .MutexGroups(groups) => {
+            let parts: Vec<str> = []
+            for g in groups { parts.push(d.read_refs(from, args, g.refs, false)) }
+            FunctionRule { kind: "exclusive", left: std.text.join(parts, ", "), right: "" }
+        },
+        .Implies(x) => FunctionRule {
+            kind: "implies",
+            left: d.read_refs(from, args, x.lhs, x.lhs_quant is .Any),
+            right: d.read_refs(from, args, x.rhs, x.rhs_quant is .Any),
+        },
+        .Forbids(x) => FunctionRule {
+            kind: "forbids",
+            left: d.read_refs(from, args, x.lhs, x.lhs_quant is .Any),
+            right: d.read_refs(from, args, x.rhs, true),
+        },
+    }
+}

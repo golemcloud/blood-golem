@@ -461,7 +461,7 @@
   background: var(--vp-button-brand-hover-bg);
 }
 
-/* The agent next to what it does. */
+/* The actor next to what it does. */
 .home .pair {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

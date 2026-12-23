@@ -1,7 +1,7 @@
-/// Requests and WebSockets from an agent: Courier, with the server in examples/checks/servers.
+/// Requests and WebSockets from an actor: Courier, with the server in examples/checks/servers.
 namespace live;
 
-fn courier() -> Agent needs { Machine } fails { Wrong } { agent("Courier")? }
+fn courier() -> Actor needs { Machine } fails { Wrong } { actor("Courier")? }
 
 fn address(path: str) -> str needs { Machine } fails { Wrong } { text(helper_url(path)?) }
 

@@ -2,7 +2,7 @@
 layout: page
 sidebar: false
 aside: false
-title: Durable Golem agents in Blood
+title: Durable Golem actors in Blood
 ---
 
 <div class="home vp-doc">
@@ -11,13 +11,13 @@ title: Durable Golem agents in Blood
 
 <img class="banner" src="/blood-golem.jpg" width="1200" height="630" alt="A stone golem covered in blood, next to the logos of Golem and Blood">
 
-# Durable Golem agents, written in <em>Blood</em>
+# Durable Golem actors, written in <em>Blood</em>
 
-<p class="sentence"><code>golem</code> is the SDK for writing Golem 1.6 agents in the Blood language: you describe an agent as a Blood service, and Golem keeps it running, with its state, through crashes and restarts.</p>
+<p class="sentence"><code>golem</code> is the SDK for writing Golem 1.6 actors in the Blood language: you describe an actor as a Blood service, and Golem keeps it running, with its state, through crashes and restarts.</p>
 
 <div class="actions">
   <a class="primary" href="./start/install.html">Install</a>
-  <a href="./start/first-app.html">Write a first agent</a>
+  <a href="./start/first-app.html">Write a first actor</a>
   <a href="./reference/how-it-works.html">How it works</a>
 </div>
 
@@ -32,8 +32,8 @@ title: Durable Golem agents in Blood
 <!-- snippet: examples/counter/src/counter.blood#home-agent -->
 ```blood
 /// Counts, and remembers why.
-@derive(golem.Agent)
-@golem.Agent(name: "Counter", snapshot: "every 3", mount: "/counters/{name}")
+@derive(golem.Actor)
+@golem.Actor(name: "Counter", snapshot: "every 3", mount: "/counters/{name}")
 pub service Counter {
     /// Starts at zero.
     fn new(name: str) -> State
@@ -57,7 +57,7 @@ pub service Counter {
 <p class="label">after golem deploy</p>
 
 ```console
-$ golem agent invoke 'Counter("tea")' add 40
+$ golem actor invoke 'Counter("tea")' add 40
 Invocation result in fallback TypeScript syntax:
 { ok: 40 }
 
@@ -73,7 +73,7 @@ $ curl -X POST counter.localhost:9006/counters/tea/add \
 {"limit":"1000"}
 ```
 
-<p class="note">Each name is its own agent with its own state. Golem records every call, so <code>Counter("tea")</code> still holds 42 after the server restarts. The last call fails with the typed error <code>TooBig</code> and HTTP status 500. Golem's JSON writes a <code>u64</code> as a string.</p>
+<p class="note">Each name is its own actor with its own state. Golem records every call, so <code>Counter("tea")</code> still holds 42 after the server restarts. The last call fails with the typed error <code>TooBig</code> and HTTP status 500. Golem's JSON writes a <code>u64</code> as a string.</p>
 
 </div>
 
@@ -86,9 +86,9 @@ $ curl -X POST counter.localhost:9006/counters/tea/add \
 <div class="trait">
 <div class="why">
 
-### An agent is a service, its code is a layer
+### An actor is a service, its code is a layer
 
-The service says what the agent offers, and a layer says how it does it. The component provides the layers, much as a program provides its services to a library. Golem's runtime, the agents and Blood's own services are all layers in one list.
+The service says what the actor offers, and a layer says how it does it. The component provides the layers, much as a program provides its services to a library. Golem's runtime, the actors and Blood's own services are all layers in one list.
 
 </div>
 <div class="code">
@@ -116,7 +116,7 @@ pub layer Counter.Live: Counter needs { golem.Api } {
 
 ### Failures and cancellation are in the types
 
-Each failure in `fails` reaches the caller with its own type: another agent gets `TooBig` back, the command line shows `{ error: { limit: 1000 } }`. A method that can wait takes a `golem.Cx` instead of the state, and it must list `golem.Cancelled`, or the derive refuses it:
+Each failure in `fails` reaches the caller with its own type: another actor gets `TooBig` back, the command line shows `{ error: { limit: 1000 } }`. A method that can wait takes a `golem.Cx` instead of the state, and it must list `golem.Cancelled`, or the derive refuses it:
 
 ```text
 fan_out: a method that can wait can be cancelled: add `fails { golem.Cancelled }`
@@ -142,10 +142,10 @@ fn fan_out(
 
 ### Refined types become limits of the input
 
-A Blood type with a `where` rule becomes part of the agent's interface. Golem refuses a value outside of it before the method runs:
+A Blood type with a `where` rule becomes part of the actor's interface. Golem refuses a value outside of it before the method runs:
 
 ```text
-$ golem agent invoke 'Order("o-1")' add lamp 101
+$ golem actor invoke 'Order("o-1")' add lamp 101
 error: ... numeric value at .field("pieces") is out of range (above maximum 100)
 ```
 
@@ -172,7 +172,7 @@ pub service Order {
 
 ### The compiler makes you close what you open
 
-Clients of other agents, calls in flight, HTTP responses, streams, quotas and permission cards are linear values. Leave out one `defer ... close` and the program does not compile:
+Clients of other actors, calls in flight, HTTP responses, streams, quotas and permission cards are linear values. Leave out one `defer ... close` and the program does not compile:
 
 ```text
 rejected linear_not_consumed: linear value `b` must be consumed before scope exit
@@ -242,7 +242,7 @@ provide {
 
 ### Unit tests need no server
 
-`blood test` runs an agent's logic on your machine. Stand-ins for the host let the code compile, and a call that would reach Golem stops the test with a message, so you test the logic here and the rest on a server.
+`blood test` runs an actor's logic on your machine. Stand-ins for the host let the code compile, and a call that would reach Golem stops the test with a message, so you test the logic here and the rest on a server.
 
 ```text
 $ blood test
@@ -281,7 +281,7 @@ test "a counter adds, and refuses large steps" {
 <ul class="roads">
   <li><a href="./start/install.html">Install</a><span>Blood, Golem, Clang and the script <code>golem-blood</code>.</span></li>
   <li><a href="./start/first-app.html">A first application</a><span>From <code>golem-blood new</code> to a deployed counter.</span></li>
-  <li><a href="./agents/define.html">Agents</a><span>Services, state, values, and calls between agents.</span></li>
+  <li><a href="./actors/define.html">Actors</a><span>Services, state, values, and calls between actors.</span></li>
   <li><a href="./reliability/durability.html">Reliability</a><span>Durable steps, sagas, retries, and waiting for people.</span></li>
   <li><a href="./web/endpoints.html">The web</a><span>Endpoints, routers, the HTTP client, webhooks and WebSockets.</span></li>
   <li><a href="./reference/compatibility.html">Compatibility</a><span>Versions, the features of Golem, and what does not work yet.</span></li>

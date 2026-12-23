@@ -1,11 +1,11 @@
 ---
 name: golem-configure-api-domain
-description: "Publishes the HTTP routes of Blood agents on a domain with the httpApi section of golem.yaml, and tests them with curl and the generated OpenAPI. Use when HTTP endpoints of an agent should be reachable, when choosing a subdomain or custom domain, setting up a test sign-in header or security scheme, or when routes answer 404."
+description: "Publishes the HTTP routes of Blood actors (agents) on a domain with the httpApi section of golem.yaml, and tests them with curl and the generated OpenAPI. Use when HTTP endpoints of an actor should be reachable, when choosing a subdomain or custom domain, setting up a test sign-in header or security scheme, or when routes answer 404."
 ---
 
-# Serving agents over HTTP
+# Serving actors over HTTP
 
-Routes come from the code: `@golem.Agent(mount: "/shelves/{name}")` on the service and `@golem.get(path: ..)` or `@golem.post(path: ..)` on methods (load `golem-add-http-endpoint-blood`). They answer only once `golem.yaml` lists the agent in an HTTP deployment:
+Routes come from the code: `@golem.Actor(mount: "/shelves/{name}")` on the service and `@golem.get(path: ..)` or `@golem.post(path: ..)` on methods (load `golem-add-http-endpoint-blood`). They answer only once `golem.yaml` lists the actor in an HTTP deployment:
 
 ```yaml
 httpApi:
@@ -44,7 +44,7 @@ The JSON of Blood values over HTTP differs from the CLI syntax:
 
 ## Sign-in
 
-For routes with `auth: true`, an agent entry takes one of:
+For routes with `auth: true`, an actor entry takes one of:
 
 ```yaml
 agents:
@@ -79,10 +79,10 @@ golem api security-scheme list
 - `--login-mode cookie` (the default): a request without a session answers 302 to the provider's sign-in page.
 - `--login-mode authorization-code-pkce` with `--frontend-origin` and `--frontend-redirect-uri` (each repeatable): for a single-page app that sends `Authorization: Bearer <token>`. A request without a valid token answers 401 with `www-authenticate: Bearer`.
 
-A `securityScheme` name that does not exist is not refused: the deployment succeeds and the agent's routes answer 503 with an empty body. Check the name with `golem api security-scheme list` when protected routes answer 503.
+A `securityScheme` name that does not exist is not refused: the deployment succeeds and the actor's routes answer 503 with an empty body. Check the name with `golem api security-scheme list` when protected routes answer 503.
 
 ## Errors
 
-- A route answers 404: the agent is missing from the deployment of this environment, or the domain is another one.
-- `HTTP_API_MISSING_AGENT_TYPE`: the deployment names an agent type that no component has.
+- A route answers 404: the actor is missing from the deployment of this environment, or the domain is another one.
+- `HTTP_API_MISSING_AGENT_TYPE`: the deployment names an actor type that no component has.
 - 400 `REQUEST_JSON_BODY_PARSING_FAILED` with `unknown variant case`: an enum case in other casing than in Blood.

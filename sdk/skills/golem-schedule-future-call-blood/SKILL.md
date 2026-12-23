@@ -1,17 +1,17 @@
 ---
 name: golem-schedule-future-call-blood
-description: Schedules a call of another (or the same) Golem agent for a later time from Blood code, with `client.m_call(..).at(time)` and `golem.Scheduled`, and cancels it before it runs. Use for delayed processing, reminders, timeouts, retries later, or any agent method that should run at a given time in a Blood project.
+description: Schedules a call of another (or the same) Golem actor (agent) for a later time from Blood code, with `client.m_call(..).at(time)` and `golem.Scheduled`, and cancels it before it runs. Use for delayed processing, reminders, timeouts, retries later, or any actor method that should run at a given time in a Blood project.
 ---
 
-# Calling an agent later, from Blood
+# Calling an actor later, from Blood
 
 `client.m_call(args..).at(time)` asks Golem to make the call at `time`, a `std.time.Timestamp`. It returns at once with a `golem.Scheduled`, a linear handle:
 
 - `golem.Scheduled.close(move s)` gives up the handle. The call stays planned.
 - `golem.Scheduled.cancel(move s)` takes the call back, if it has not started yet.
-- `s.info()` gives the `golem.CallInfo` with the agent's id and the call's key.
+- `s.info()` gives the `golem.CallInfo` with the actor's id and the call's key.
 
-<!-- snippet: docs/snippets/agents/src/stock.blood#later -->
+<!-- snippet: docs/snippets/actors/src/stock.blood#later -->
 ```blood
 fn restock_later(mut state: Vec<str>, sku: str, pieces: u32, seconds: u32) -> str fails { golem.RemoteError } {
     let stock = Stock.Client.new(sku)?
@@ -41,12 +41,12 @@ fn restock_later(mut state: Vec<str>, sku: str, pieces: u32, seconds: u32) -> st
 
 ## Calling oneself later
 
-An agent can schedule a call to itself: open a client with its own parameters (`Restocker.Client.new(sku)`) and schedule on it. Since the call only joins the queue, this is no deadlock; waiting for it would be.
+An actor can schedule a call to itself: open a client with its own parameters (`Restocker.Client.new(sku)`) and schedule on it. Since the call only joins the queue, this is no deadlock; waiting for it would be.
 
 ## From the command line
 
-`golem agent invoke --trigger --schedule-at <time> ..`: see `golem-schedule-agent-blood`.
+`golem actor invoke --trigger --schedule-at <time> ..`: see `golem-schedule-agent-blood`.
 
 ## Check it
 
-`golem agent invoke 'Checkout("o2")' restock_later '"rice"' 7 3` returns the key; `golem agent invoke 'Stock("rice")' count 0` shows 10 at once and 17 a few seconds later.
+`golem actor invoke 'Checkout("o2")' restock_later '"rice"' 7 3` returns the key; `golem actor invoke 'Stock("rice")' count 0` shows 10 at once and 17 a few seconds later.

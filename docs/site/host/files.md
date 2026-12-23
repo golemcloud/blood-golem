@@ -1,10 +1,10 @@
 # Files and the machine
 
-Every agent has a file system of its own, and Blood's own `std.sys.Fs` reads and writes it. The same goes for `std.Log`, `std.sys.Env`, `std.sys.Clock`, `std.sys.Random` and `std.sys.Stdio`: the layers of `golem.Machine` connect them to Golem, so ordinary Blood libraries run in an agent unchanged.
+Every actor has a file system of its own, and Blood's own `std.sys.Fs` reads and writes it. The same goes for `std.Log`, `std.sys.Env`, `std.sys.Clock`, `std.sys.Random` and `std.sys.Stdio`: the layers of `golem.Machine` connect them to Golem, so ordinary Blood libraries run in an actor unchanged.
 
 ## A notebook keeps its pages in files
 
-These two functions know nothing about Golem. They need `std.sys.Fs`, and any layer that provides it will do:
+These two Blood functions know nothing about Golem. They need `std.sys.Fs`, and any layer that provides it will do:
 
 <!-- snippet: docs/snippets/host/src/notebook.blood#library -->
 ```blood
@@ -30,13 +30,13 @@ pub fn read_page(title: str) -> Option<str> needs { std.sys.Fs } fails { std.sys
 }
 ```
 
-An agent calls them like any other function. Its layer lists the services it uses in `needs`:
+An actor calls them like any other Blood function. Its layer lists the services it uses in `needs`:
 
 <!-- snippet: docs/snippets/host/src/notebook.blood#service -->
 ```blood
-/// Keeps notes in files of its own. Each agent has its own files, and they
+/// Keeps notes in files of its own. Each actor has its own files, and they
 /// survive restarts like the rest of its state.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Notebook {
     fn new(name: str) -> str
 
@@ -94,12 +94,12 @@ pub layer Notebook.Live: Notebook needs { golem.Api, std.sys.Fs, std.sys.Env, st
 ```
 
 ```shell
-golem agent invoke 'Notebook("ada")' write '"monday"' '"rain"'
-golem agent invoke 'Notebook("ada")' write '"tuesday"' '"sun"'
-golem agent invoke 'Notebook("ada")' read '"monday"'
+golem actor invoke 'Notebook("ada")' write '"monday"' '"rain"'
+golem actor invoke 'Notebook("ada")' write '"tuesday"' '"sun"'
+golem actor invoke 'Notebook("ada")' read '"monday"'
 ```
 
-The answers are `{ ok: ["monday.txt"] }`, `{ ok: ["monday.txt", "tuesday.txt"] }` and `{ ok: "rain" }`, also after a `golem agent simulate-crash 'Notebook("ada")'` between the calls.
+The answers are `{ ok: ["monday.txt"] }`, `{ ok: ["monday.txt", "tuesday.txt"] }` and `{ ok: "rain" }`, also after a `golem actor simulate-crash 'Notebook("ada")'` between the calls.
 
 ## The same code runs in a unit test
 
@@ -119,7 +119,7 @@ test "a notebook keeps its pages in files" {
 
 ## `golem.Machine` provides the services
 
-The entry point of the component provides `golem.Machine` next to the agents. It is the bundle of `golem.Log`, `golem.Stdio`, `golem.Env`, `golem.Clock`, `golem.Random` and `golem.Fs`:
+The entry point of the component provides `golem.Machine` next to the actors. It is the bundle of `golem.Log`, `golem.Stdio`, `golem.Env`, `golem.Clock`, `golem.Random` and `golem.Fs`:
 
 <!-- snippet: docs/snippets/host/src/main.blood#machine -->
 ```blood
@@ -158,18 +158,18 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 }
 ```
 
-## How files behave in an agent
+## How files behave in an actor
 
-- Each agent has its own files. No other agent sees them, so there are no locks: `std.sys.Fs.lock` fails.
-- The files are part of the agent's durable state. They survive crashes and restarts. Snapshots and updates by snapshot of an agent that changes its files need filesystem snapshots on the server; see [State and updates](../agents/state-and-updates.md).
+- Each actor has its own files. No other actor sees them, so there are no locks: `std.sys.Fs.lock` fails.
+- The files are part of the actor's durable state. They survive crashes and restarts. Snapshots and updates by snapshot of an actor that changes its files need filesystem snapshots on the server; see [State and updates](../actors/state-and-updates.md).
 - Paths start at `/`, and a relative path counts from `/` as well.
 - Golem refuses to create a file through a symbolic link that points to nothing.
 
-`golem agent files 'Notebook("ada")'` lists the files of an agent, and `golem agent file-contents 'Notebook("ada")' /notes/monday.txt --output -` prints one. Without `--output`, the file is saved in the current directory.
+`golem actor files 'Notebook("ada")'` lists the files of an actor, and `golem actor file-contents 'Notebook("ada")' /notes/monday.txt --output -` prints one. Without `--output`, the file is saved in the current directory.
 
 ## Files from `golem.yaml`
 
-An agent type can start with files of the application. In `golem.yaml`, under the agent:
+An actor type can start with files of the application. In `golem.yaml`, under the actor:
 
 ```yaml
 agents:
@@ -182,19 +182,19 @@ agents:
         permissions: read-only
 ```
 
-`rules` reads `/config/rules.txt`. Writing to it fails with `/config/rules.txt: Permission denied`, because it is `read-only`. A file with `read-write` can be changed by the agent.
+`rules` reads `/config/rules.txt`. Writing to it fails with `/config/rules.txt: Permission denied`, because it is `read-only`. A file with `read-write` can be changed by the actor.
 
 ## Environment, clock, randomness and output
 
-- `std.sys.Env.var(name)` reads the agent's environment variables, such as `NOTEBOOK_OWNER` above. `golem.env_var` and `golem.env_vars` do the same without `std.sys.Env`.
+- `std.sys.Env.var(name)` reads the actor's environment variables, such as `NOTEBOOK_OWNER` above. `golem.env_var` and `golem.env_vars` do the same without `std.sys.Env`.
 - `std.sys.Clock.wall()` is the time, and `std.sys.Clock.now()` a monotonic clock. The time zone is always UTC.
-- `std.sys.Random.bytes(n)` gives random bytes. Golem records them, so they repeat exactly when the agent recovers.
-- `std.sys.Stdio` writes to standard output and standard error, which `golem agent stream` shows. There is no standard input: reading it answers 0 bytes.
+- `std.sys.Random.bytes(n)` gives random bytes. Golem records them, so they repeat exactly when the actor recovers.
+- `std.sys.Stdio` writes to standard output and standard error, which `golem actor stream` shows. There is no standard input: reading it answers 0 bytes.
 
 `stamp` uses the first three and answers `{ owner: "ada", at: Datetime("2026-12-23T19:39:16.032100146Z"), lucky: 226 }`.
 
 ::: tip Wait with `golem.sleep`, not `std.sys.Clock.sleep`
-`std.sys.Clock.sleep` is there for libraries, and holds up the agent like `golem.blocking`. In a method, `golem.sleep(mut cx.io, time)` can fail with `golem.Cancelled`, and a long wait costs nothing, because Golem suspends the agent. See [Durability](../reliability/durability.md).
+`std.sys.Clock.sleep` is there for libraries, and holds up the actor like `golem.blocking`. In a method, `golem.sleep(mut cx.io, time)` can fail with `golem.Cancelled`, and a long wait costs nothing, because Golem suspends the actor. See [Durability](../reliability/durability.md).
 :::
 
 Logging and tracing through `std.Log` have a page of their own: [Logging and tracing](./logging-and-tracing.md).

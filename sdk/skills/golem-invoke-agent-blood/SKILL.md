@@ -1,15 +1,15 @@
 ---
 name: golem-invoke-agent-blood
-description: "Invokes methods of deployed Blood agents with golem agent invoke, and writes their arguments in the syntax the CLI expects. Use when asked to call, invoke, run, test or try a method of a Blood agent from the command line, to pass records, enums, options or lists as arguments, or to trigger or schedule a call."
+description: "Invokes methods of deployed Blood actors (agents) with golem actor invoke, and writes their arguments in the syntax the CLI expects. Use when asked to call, invoke, run, test or try a method of a Blood actor from the command line, to pass records, enums, options or lists as arguments, or to trigger or schedule a call."
 ---
 
-# Invoking a Blood agent with `golem agent invoke`
+# Invoking a Blood actor with `golem actor invoke`
 
 ```shell
-golem agent invoke 'Shelf("pantry")' take '"tea"' 1
+golem actor invoke 'Shelf("pantry")' take '"tea"' 1
 ```
 
-The command is `golem agent invoke`, not `golem actor invoke`. It waits for the result, creates the agent on its first call, and streams the agent's log while it runs. The agent ID is the agent type (the service name) with the arguments of `new` in parentheses; quote it in single quotes. The method name is the Blood name, such as `restock`. The CLI also takes close matches and says so: `Fuzzy matched pattern restoc as restock`.
+The command is `golem actor invoke`; Golem 1.6 also accepts the older spelling `golem agent invoke`. It waits for the result, creates the actor on its first call, and streams the actor's log while it runs. The actor ID is the actor type (the service name) with the arguments of `new` in parentheses; quote it in single quotes. The method name is the Blood name, such as `restock`. The CLI also takes close matches and says so: `Fuzzy matched pattern restoc as restock`.
 
 ## Argument syntax
 
@@ -55,7 +55,7 @@ Gotchas, each seen with Golem 1.6.5:
 - Every field of a struct must be present. Leaving out an `Option` field fails with `could not parse value`; write `note: undefined`.
 - Strings take double quotes only; `'tea'` inside a struct fails.
 - An enum case is `{ tag: "Dry" }`, never the bare `"Dry"` and never `dry`.
-- The structural form that `golem agent invoke --help` offers, such as `("tea",3,Dry,n)`, does not parse for Blood components.
+- The structural form that `golem actor invoke --help` offers, such as `("tea",3,Dry,n)`, does not parse for Blood components.
 
 ## Results
 
@@ -69,12 +69,12 @@ Gotchas, each seen with Golem 1.6.5:
 - `-t`, `--trigger`: send the call and return at once.
 - `-i KEY`, `--idempotency-key KEY`: a call with a key that ran already is not run again. Needed to cancel a queued call (`golem-cancel-queued-invocation`).
 - `--trigger --schedule-at 2027-03-15T10:30:00Z`: run it later; the time is RFC 3339 in UTC.
-- `-E NAME`: an environment of `golem.yaml` other than the first. With Golem 1.6.5 the prefix form `staging/Shelf("pantry")` still called the agent in `local` when `staging` had a server of its own, so use `-E`.
+- `-E NAME`: an environment of `golem.yaml` other than the first. With Golem 1.6.5 the prefix form `staging/Shelf("pantry")` still called the actor in `local` when `staging` had a server of its own, so use `-E`.
 
 ## Errors
 
-- `The requested method name (x) was not found`: the CLI lists the methods the agent has.
+- `The requested method name (x) was not found`: the CLI lists the methods the actor has.
 - `Failed to parse agent name ... Expected '"'`: the arguments of `new` need quotes: `Shelf("pantry")`, not `Shelf(pantry)`.
 - `Agent type X is not found in the selected deployment`: not deployed, or not served by `App` in `src/main.blood`.
 
-`golem agent-type get Shelf` shows the constructor in the same syntax.
+`golem actor-type get Shelf` shows the constructor in the same syntax.

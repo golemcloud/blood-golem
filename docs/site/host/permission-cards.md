@@ -1,10 +1,10 @@
 # Permission cards
 
-A permission card is the right to do some things, such as connecting to a server, reading a secret, or managing other agents. Golem keeps the cards and checks every action against them; an agent holds handles to the cards in its wallet, and can make narrower cards to lend or give to others.
+A permission card is the right to do some things, such as connecting to a server, reading a secret, or managing other actors. Golem keeps the cards and checks every action against them; an actor holds handles to the cards in its wallet, and can make narrower cards to lend or give to others.
 
 ## A fetcher that may not use the network
 
-`golem.yaml` gives each agent type its first card. A fetcher may only find out who it is, while a gatekeeper may connect anywhere, pass that on (`@ *`), manage cards, and call the agents of the component:
+`golem.yaml` gives each actor type its first card. A fetcher may only find out who it is, while a gatekeeper may connect anywhere, pass that on (`@ *`), manage cards, and call the actors of the component:
 
 ```yaml
 agents:
@@ -28,7 +28,7 @@ agents:
       upperBound: {positive: [], negative: []}
 ```
 
-`golem agent invoke 'Fetcher("bob")' fetch '"http://localhost:18080/hello"'` answers `"denied"`.
+`golem actor invoke 'Fetcher("bob")' fetch '"http://localhost:18080/hello"'` answers `"denied"`.
 
 ## Lending access for one call
 
@@ -79,15 +79,15 @@ fn lend_for_one_call(mut io: golem.Io, fetcher: str, server: str, path: str) -> 
 ```
 
 ```shell
-golem agent invoke 'Gatekeeper("gate")' lend '"bob"' '"localhost:18080"' '"/hello"'
-golem agent invoke 'Fetcher("bob")' fetch '"http://localhost:18080/hello"'
+golem actor invoke 'Gatekeeper("gate")' lend '"bob"' '"localhost:18080"' '"/hello"'
+golem actor invoke 'Fetcher("bob")' fetch '"http://localhost:18080/hello"'
 ```
 
 The lent call reaches the server, `{ ok: "status 404" }`, and the next call of the fetcher on its own is `"denied"` again.
 
 ## Giving a card, and taking it back
 
-A card that is installed in another agent's wallet lasts until it expires or somebody revokes it, or one of the cards it was made from. The gatekeeper makes a card, derives a child from it, installs the child in the fetcher's wallet, and revokes the parent later:
+A card that is installed in another actor's wallet lasts until it expires or somebody revokes it, or one of the cards it was made from. The gatekeeper makes a card, derives a child from it, installs the child in the fetcher's wallet, and revokes the parent later:
 
 <!-- snippet: docs/snippets/host/src/gatekeeper.blood#give -->
 ```blood
@@ -96,7 +96,7 @@ fn give_and_take_back(mut io: golem.Io, fetcher: str, server: str, path: str) ->
     needs { golem.Api }
     fails { golem.Cancelled, CardProblem }
 {
-    let id = match golem.agent_id("docs:host", "Fetcher(${std.json.encode(fetcher)})") {
+    let id = match golem.actor_id("docs:host", "Fetcher(${std.json.encode(fetcher)})") {
         .Some(id) => id,
         .None => fail CardProblem { why: "no such component" },
     }
@@ -125,7 +125,7 @@ fn give_and_take_back(mut io: golem.Io, fetcher: str, server: str, path: str) ->
 }
 ```
 
-`golem agent invoke 'Gatekeeper("gate")' give '"bob"' '"localhost:18080"' '"/hello"'` answers `{ ok: ["status 404", "denied"] }`: the fetcher could connect until the parent was revoked.
+`golem actor invoke 'Gatekeeper("gate")' give '"bob"' '"localhost:18080"' '"/hello"'` answers `{ ok: ["status 404", "denied"] }`: the fetcher could connect until the parent was revoked.
 
 ## What a card says
 
@@ -160,12 +160,12 @@ fn card_facts() -> CardFacts needs { golem.Api } fails { CardProblem } {
 - `golem.new_card(bounds, lifespan)` makes a card that the wallet has to cover. `card.derive(bounds, lifespan)` makes one that allows at most what its parent does; what the parent denies stays denied. A lifespan counts whole seconds.
 - `golem.NewCard` is `.Concrete` or `.Template`. A card is a template when a grant has a `?` place, such as `?agent`, that each holder fills in. The first card from `golem.yaml` is one.
 - `card.inspect()` answers the bounds, `card.id()`, `card.parents()` and `card.expires_at()` the rest.
-- `golem.Card.install(move card, agent_id)` and `golem.Card.revoke(move card)` use up the handle, also when Golem refuses. `revoke` answers how many cards ended with it.
+- `golem.Card.install(move card, actor_id)` and `golem.Card.revoke(move card)` use up the handle, also when Golem refuses. `revoke` answers how many cards ended with it.
 - `golem.grant_classes()` lists the classes and their verbs, and `grant.check()` asks Golem whether it understands a grant.
 
 ## The wallet
 
-`golem.wallet()` answers the agent's cards. Each is a `golem.WalletCard`, and every one has to be closed. Closing a handle changes nothing about the card itself:
+`golem.wallet()` answers the actor's cards. Each is a `golem.WalletCard`, and every one has to be closed. Closing a handle changes nothing about the card itself:
 
 <!-- snippet: docs/snippets/host/src/gatekeeper.blood#wallet -->
 ```blood
@@ -184,7 +184,7 @@ fn wallet(state: str) -> Vec<str> {
 
 For the fetcher it answers `["template"]`: its card from `golem.yaml`. `golem.wallet_version()` changes whenever the wallet does.
 
-Cards are values: a `golem.Card<golem.Concrete>` can be a parameter or a result of a method, also inside a struct, and moves to the agent that receives it. A scope card cannot be sent. Golem's own errors are `golem.permissions.types.PermissionError`:
+Cards are values: a `golem.Card<golem.Concrete>` can be a parameter or a result of a method, also inside a struct, and moves to the actor that receives it. A scope card cannot be sent. Golem's own errors are `golem.permissions.types.PermissionError`:
 
 <!-- snippet: docs/snippets/host/src/gatekeeper.blood#problem -->
 ```blood

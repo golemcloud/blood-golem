@@ -1,13 +1,13 @@
 ---
 name: golem-add-secret-blood
-description: Adds secrets, such as API keys, passwords and tokens, to a Blood Golem agent with `golem.Secret<T>` fields of its settings, and manages them with `golem secret` and `secretDefaults`. Use when the user needs credentials or other sensitive values in a Blood agent that must not be checked into golem.yaml or appear in results or logs.
+description: Adds secrets, such as API keys, passwords and tokens, to a Blood Golem actor (agent) with `golem.Secret<T>` fields of its settings, and manages them with `golem secret` and `secretDefaults`. Use when the user needs credentials or other sensitive values in a Blood actor that must not be checked into golem.yaml or appear in results or logs.
 ---
 
-# Secrets in a Blood agent
+# Secrets in a Blood actor
 
 A secret is a field of type `golem.Secret<T>` in a `@derive(golem.Config)` struct (see `golem-add-config-blood`). It holds no value: `secret.reveal<T>()` asks Golem for the current one, each time it is called. There is no attribute such as `secret` to add.
 
-<!-- snippet: docs/snippets/agents/src/mailer.blood#config -->
+<!-- snippet: docs/snippets/actors/src/mailer.blood#config -->
 ```blood
 /// How the mailer reaches its mail server.
 @derive(golem.Config)
@@ -18,7 +18,7 @@ pub struct Smtp {
 }
 
 /// The settings of a mailer. They come from `golem.yaml`, the command line, or
-/// the agent that creates the mailer.
+/// the actor that creates the mailer.
 @derive(golem.Config)
 pub struct MailSettings {
     pub sender: str,
@@ -33,9 +33,9 @@ pub struct MailSettings {
 
 `reveal` fails with `golem.SecretFailure`, either `.Config(golem.ConfigError)` or `.Reveal(..)`. Neither is a `golem.Schema` type, and their texts can name the secret, so map them to a failure of your own:
 
-<!-- snippet: docs/snippets/agents/src/mailer.blood#read -->
+<!-- snippet: docs/snippets/actors/src/mailer.blood#read -->
 ```blood
-/// Reads the settings of this agent. A new value in golem.yaml reaches it
+/// Reads the settings of this actor. A new value in golem.yaml reaches it
 /// only after an update; a new secret at the next `reveal`.
 fn mail_settings() -> MailSettings needs { golem.Api } fails { Unconfigured } {
     golem.settings<MailSettings>() catch {
@@ -53,7 +53,7 @@ fn reveal(secret: golem.Secret<str>) -> str needs { golem.Api } fails { Unconfig
 }
 ```
 
-<!-- snippet: docs/snippets/agents/src/mailer.blood#send -->
+<!-- snippet: docs/snippets/actors/src/mailer.blood#send -->
 ```blood
 fn send(mut state: u32, to: str) -> str fails { Unconfigured, LimitReached } {
     let s = mail_settings()?
@@ -70,13 +70,13 @@ fn send(mut state: u32, to: str) -> str fails { Unconfigured, LimitReached } {
 
 - Reveal the secret where it is used, and do not keep it in the state, a result, a failure or a log line. The state is saved in Golem's oplog and in snapshots.
 - A changed secret shows up at the next `reveal`, without a restart. Ordinary settings do not; see `golem-add-config-blood`.
-- `secret.handle()` gives a `golem.SecretHandle<T>`, which another agent can receive as a parameter and reveal, if Golem lets it.
+- `secret.handle()` gives a `golem.SecretHandle<T>`, which another actor can receive as a parameter and reveal, if Golem lets it.
 
 ## Values
 
-Secrets belong to an environment, not to an agent. Their paths are the field names in camelCase: `api_key` is `apiKey`, `smtp.password` stays `smtp.password`. For development, `golem.yaml` can hold defaults; never put real credentials there:
+Secrets belong to an environment, not to an actor. Their paths are the field names in camelCase: `api_key` is `apiKey`, `smtp.password` stays `smtp.password`. For development, `golem.yaml` can hold defaults; never put real credentials there:
 
-<!-- snippet: docs/snippets/agents/golem.yaml#secrets -->
+<!-- snippet: docs/snippets/actors/golem.yaml#secrets -->
 ```yaml
 # Only for development. Secret paths are in camelCase: `api_key` is `apiKey`.
 secretDefaults:
@@ -96,10 +96,10 @@ golem secret list
 
 `golem secret list` shows `***` in place of the values. `--value '".."'` also works, but leaves the value in the shell history.
 
-A secret that the settings require has to exist in each environment where the agent runs. Without it, a new agent does not start: its creation fails with `Required agent secret api_key does not exist`. An agent that exists already fails at its next `reveal` with `No secret for key api_key exists in environment`; Golem counts that as a failed call, and the agent refuses calls until the secret is back and `golem agent revert '<id>' --number-of-invocations 1` takes the call back.
+A secret that the settings require has to exist in each environment where the actor runs. Without it, a new actor does not start: its creation fails with `Required agent secret api_key does not exist`. An actor that exists already fails at its next `reveal` with `No secret for key api_key exists in environment`; Golem counts that as a failed call, and the actor refuses calls until the secret is back and `golem actor revert '<id>' --number-of-invocations 1` takes the call back.
 
-The oplog keeps the headers of every outgoing HTTP request, `Authorization` too. A key sent in a header is therefore readable in `golem agent oplog` and by every oplog processor installed on the agent (`golem-manage-plugins`). Treat the oplog and those processors as sensitive.
+The oplog keeps the headers of every outgoing HTTP request, `Authorization` too. A key sent in a header is therefore readable in `golem actor oplog` and by every oplog processor installed on the actor (`golem-manage-plugins`). Treat the oplog and those processors as sensitive.
 
 ## Check
 
-After `golem deploy --yes`, `golem agent invoke 'Mailer("ops")' send '"ana@example.com"'` reports the lengths of both secrets, `key of 11 and password of 3 characters` with the defaults above, and 18 after the update.
+After `golem deploy --yes`, `golem actor invoke 'Mailer("ops")' send '"ana@example.com"'` reports the lengths of both secrets, `key of 11 and password of 3 characters` with the defaults above, and 18 after the update.

@@ -1,11 +1,11 @@
 ---
 name: golem-http-router-blood
-description: Builds an HTTP router in a Blood Golem component with `@derive(golem.Router)`, which gets each request whole as a `golem.WebRequest` and answers with a `golem.WebResponse`, and serves static files of the component. Use when the user wants a web site, HTML pages, static assets, raw requests and responses, custom status codes or headers, streaming response bodies, an OpenAPI document of their own, or routes that endpoints of agents cannot express.
+description: Builds an HTTP router in a Blood Golem component with `@derive(golem.Router)`, which gets each request whole as a `golem.WebRequest` and answers with a `golem.WebResponse`, and serves static files of the component. Use when the user wants a web site, HTML pages, static assets, raw requests and responses, custom status codes or headers, streaming response bodies, an OpenAPI document of their own, or routes that endpoints of actors (agents) cannot express.
 ---
 
 # HTTP routers
 
-A router is a service like an agent, with `@derive(golem.Router)`. Golem first tries the `files`, in order, and gives every other request below `mount` to the handler. A router has no parameters, gets a fresh instance for every request, and only HTTP can reach it. It can call agents through their clients.
+A router is a service like an actor, with `@derive(golem.Router)`. Golem first tries the `files`, in order, and gives every other request below `mount` to the handler. A router has no parameters, gets a fresh instance for every request, and only HTTP can reach it. It can call actors through their clients.
 
 <!-- snippet: docs/snippets/web/src/bakery.blood#bakery -->
 ```blood
@@ -63,14 +63,14 @@ pub layer Bakery.Live: Bakery needs { golem.Api } {
 }
 ```
 
-## What differs from an agent
+## What differs from an actor
 
 - `mount` has no parameters, and `new` takes nothing but `golem.Settings<..>`.
 - The handler is one method of any name that takes `move request: golem.WebRequest` and returns a `golem.WebResponse`, or answers through `mut answer: golem.Answer<golem.WebResponse>`. It cannot fail except with `golem.Cancelled`: answer with a status such as 500 instead.
 - `head.path` is the whole path with the mount, still with its `%` escapes. `head.query` is the text after `?`, or `.None`. `head.header(name)` ignores case.
 - The body is a `golem.Stream<Vec<u8>>` that you must use exactly once: `golem.read_body(move body, mut cx.io, limit)` reads it up to a limit (else `golem.BodyTooLarge`), or `golem.Stream.close(move body)` drops it.
 - `golem.WebResponse.text`, `.json` and `.new` make a response with a body that is ready; `.streaming` passes on a stream that exists already, such as the body of the request.
-- `openapi(state) -> str` returns a JSON OpenAPI document, whose paths Golem merges into `/openapi.json` at the root of the domain, next to those of the agents.
+- `openapi(state) -> str` returns a JSON OpenAPI document, whose paths Golem merges into `/openapi.json` at the root of the domain, next to those of the actors.
 
 ## Static files
 
@@ -91,7 +91,7 @@ agents:
         permissions: read-only
 ```
 
-The router goes under `httpApi` like an agent (golem-add-http-endpoint-blood).
+The router goes under `httpApi` like an actor (golem-add-http-endpoint-blood).
 
 ## Answers that stream
 
@@ -138,9 +138,9 @@ pub layer Shouter.Live: Shouter needs { golem.Api } {
 }
 ```
 
-Write large bodies in parts of about 64 KiB: Golem refuses parts near 3 MiB. `golem.StreamWriter.abort` in an `errdefer` makes a failure after the head visible instead of a body that looks complete; it stops the agent.
+Write large bodies in parts of about 64 KiB: Golem refuses parts near 3 MiB. `golem.StreamWriter.abort` in an `errdefer` makes a failure after the head visible instead of a body that looks complete; it stops the actor.
 
-The HTTP gateway limits a whole exchange, queueing and streaming included, to 5 minutes (`exchange_timeout`): before the response it answers 504, after it the stream is cut off. A streamed upload to `/echo` stopped after about 300 seconds. Do not stream for longer; hand long work to an agent and let the client ask again.
+The HTTP gateway limits a whole exchange, queueing and streaming included, to 5 minutes (`exchange_timeout`): before the response it answers 504, after it the stream is cut off. A streamed upload to `/echo` stopped after about 300 seconds. Do not stream for longer; hand long work to an actor and let the client ask again.
 
 ## Tests
 

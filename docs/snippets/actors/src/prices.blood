@@ -1,0 +1,34 @@
+/// An ephemeral actor: every call gets a fresh one.
+namespace docs_actors;
+
+// snippet: ephemeral
+/// Writes prices for people: `Prices("EUR")`. It keeps nothing between calls.
+@derive(golem.Actor)
+@golem.Actor(ephemeral: true)
+pub service Prices {
+    fn new(currency: str) -> PriceTag
+
+    /// A price in cents as text, such as `4.50 EUR`.
+    fn show(state: PriceTag, cents: u64) -> str
+
+    /// Counts its calls. It always answers 1, because each call starts anew.
+    fn calls(mut state: PriceTag) -> u32
+}
+
+/// What an ephemeral actor has during one call.
+pub struct PriceTag { pub currency: str, pub calls: u32 }
+
+pub layer Prices.Live: Prices {
+    fn new(currency: str) -> PriceTag { PriceTag { currency: currency.clone(), calls: 0 } }
+
+    fn show(state: PriceTag, cents: u64) -> str {
+        let rest = cents % 100
+        "${cents / 100}.${if rest < 10 { "0" } else { "" }}${rest} ${state.currency}"
+    }
+
+    fn calls(mut state: PriceTag) -> u32 {
+        state.calls = state.calls + 1
+        state.calls
+    }
+}
+// end: ephemeral

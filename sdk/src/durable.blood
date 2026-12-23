@@ -15,10 +15,10 @@ pub fn typed_value<T: Schema>(v: T) -> golem.core.types.TypedSchemaValue {
 
 /// Runs `f` once and records its result under `name`. After a restart the
 /// recorded result is used, and `f` does not run again. `input` shows up in the
-/// agent's log.
+/// actor's log.
 ///
 /// When `f` can fail, let it return a `Result`. The failure is then recorded like
-/// any other result, and the agent goes on:
+/// any other result, and the actor goes on:
 ///
 /// ```
 /// let paid = golem.durable<Order, Result<Receipt, Declined>>(mut io, "pay", order, golem.DurableOptions {}, { mut io =>
@@ -27,11 +27,11 @@ pub fn typed_value<T: Schema>(v: T) -> golem.core.types.TypedSchemaValue {
 /// ```
 ///
 /// A failure that leaves `f` with `?` cannot be recorded, because Golem does not
-/// know its type. It stops the agent for good, until `golem agent revert` takes
+/// know its type. It stops the actor for good, until `golem actor revert` takes
 /// back the invocation. Only `golem.Cancelled` may leave `f`.
 ///
 /// `f` cannot read or write a `golem.Stream`. Golem repeats what a stream did, and
-/// would not find it, because `f` does not run again. Trying stops the agent.
+/// would not find it, because `f` does not run again. Trying stops the actor.
 pub fn durable<I: Schema, T: Schema>(
     mut io: Io,
     name: str,
@@ -83,11 +83,11 @@ pub fn durable<I: Schema, T: Schema>(
 /// The note of a task that is in the middle of a durable step.
 const IN_STEP: u32 = 1
 
-/// Stops the agent when it uses a stream in a durable step. It would hang after
+/// Stops the actor when it uses a stream in a durable step. It would hang after
 /// its next restart.
 fn no_streams_in_steps() needs { golem.Api } {
     if golem.Rt.note() == IN_STEP {
-        stop_agent("a durable step cannot use a stream. Read or write it before or after `golem.durable`")
+        stop_actor("a durable step cannot use a stream. Read or write it before or after `golem.durable`")
     }
 }
 
@@ -109,7 +109,7 @@ fn recorded(
     match move begin.wait(mut io)? {
         .Replayed(r) => {
             defer golem.durability.durability.PersistedDurableFunctionInvocation.close(move r)
-            replayed_note(r, what) catch { BadValue { reason } => { stop_agent(reason); now } }
+            replayed_note(r, what) catch { BadValue { reason } => { stop_actor(reason); now } }
         },
         .Live(live) => {
             let before = golem.durability.durability.exchange_custom_invocation_context(.None)
@@ -143,12 +143,12 @@ fn replayed_note(
 }
 
 /// Writes the reason to the log and ends the instance.
-fn stop_agent(why: str) needs { golem.Api } {
+fn stop_actor(why: str) needs { golem.Api } {
     golem.wasi.logging.logging.log(.Error, "golem", why)
     golem.trap()
 }
 
-/// Refuses the result of another step. It means that the agent took another way
+/// Refuses the result of another step. It means that the actor took another way
 /// than before the restart, for example because its code was changed.
 pub fn check_step(
     found: str,
@@ -156,7 +156,7 @@ pub fn check_step(
     name: str,
     kind: golem.api.oplog.WrappedFunctionType,
 ) fails { BadValue } {
-    if found != name { fail BadValue { reason: "the log has the step `${found}` where the agent now runs `${name}`" } }
+    if found != name { fail BadValue { reason: "the log has the step `${found}` where the actor now runs `${name}`" } }
 
     let same = match kind {
         .ReadLocal => found_kind is .ReadLocal,
@@ -168,7 +168,7 @@ pub fn check_step(
 }
 
 /// Ends the instance because `f` failed. Golem takes a step without a result for
-/// one that was interrupted. If the agent went on, it would hang after its next
+/// one that was interrupted. If the actor went on, it would hang after its next
 /// restart, waiting for that result.
 fn stop_unfinished(name: str) needs { golem.Api } {
     // Then the invocation ends here anyway.
@@ -177,7 +177,7 @@ fn stop_unfinished(name: str) needs { golem.Api } {
     golem.wasi.logging.logging.log(
         .Error,
         "golem",
-        "the durable step `${name}` failed without a result, so the agent stops. Let the step return a `Result`",
+        "the durable step `${name}` failed without a result, so the actor stops. Let the step return a `Result`",
     )
     golem.trap()
 }

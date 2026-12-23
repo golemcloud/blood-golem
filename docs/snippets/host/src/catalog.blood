@@ -1,4 +1,4 @@
-/// Storage that agents share: a bucket of products, a container of manuals,
+/// Storage that actors share: a bucket of products, a container of manuals,
 /// and the cache.
 namespace docs_host;
 
@@ -15,7 +15,7 @@ pub struct StoreProblem { pub why: str }
 fn store_problem(e: golem.StorageError) -> StoreProblem { StoreProblem { why: e.reason.clone() } }
 
 /// Writes the catalog of a shop.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Catalog {
     fn new(shop: str) -> str
 
@@ -40,8 +40,8 @@ pub service Catalog {
     fn shipping(mut cx: golem.Cx<str>, country: str) -> Shipping fails { golem.Cancelled, StoreProblem }
 }
 
-/// Reads the catalog that a `Catalog` agent of the same shop writes.
-@derive(golem.Agent)
+/// Reads the catalog that a `Catalog` actor of the same shop writes.
+@derive(golem.Actor)
 pub service Storefront {
     fn new(shop: str) -> str
 
@@ -56,7 +56,7 @@ pub service Storefront {
 pub struct Shipping { pub cents: u64, pub computed: bool }
 
 // snippet: bucket
-/// The bucket of a shop. Every agent that opens a bucket with this name, of
+/// The bucket of a shop. Every actor that opens a bucket with this name, of
 /// any type, sees the same keys.
 fn products(shop: str) -> golem.Bucket needs { golem.Api } fails { StoreProblem } {
     golem.Bucket.open("products-${shop}") catch { e => fail store_problem(e) }
@@ -116,7 +116,7 @@ fn manual_names(mut io: golem.Io, shop: str) -> Vec<str> needs { golem.Api } fai
 
 // snippet: cache
 /// The cost of shipping to a country. Computing it is slow, so the result
-/// stays in the cache for an hour, for every agent. The cache may forget it
+/// stays in the cache for an hour, for every actor. The cache may forget it
 /// earlier.
 fn shipping_cost(mut io: golem.Io, country: str) -> Shipping
     needs { golem.Api }

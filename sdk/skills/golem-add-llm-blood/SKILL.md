@@ -1,18 +1,18 @@
 ---
 name: golem-add-llm-blood
-description: Adds a language model to a Blood Golem agent by calling the provider's HTTP API with `golem.HttpRequest`, the API key in a `golem.Secret`, JSON with `std.Json`, and a streamed answer that the agent passes on as a `golem.Stream<Result<str, str>>`. Use when the user wants an LLM, ChatGPT, OpenAI, Anthropic, Ollama or another model in an agent, a chat agent with memory, AI completions, or tokens streamed as they arrive.
+description: Adds a language model to a Blood Golem actor (agent) by calling the provider's HTTP API with `golem.HttpRequest`, the API key in a `golem.Secret`, JSON with `std.Json`, and a streamed answer that the actor passes on as a `golem.Stream<Result<str, str>>`. Use when the user wants an LLM, ChatGPT, OpenAI, Anthropic, Ollama or another model in an actor, a chat actor with memory, AI completions, or tokens streamed as they arrive.
 ---
 
-# A language model in a Blood agent
+# A language model in a Blood actor
 
-Blood has no port of Golem's `golem-ai` libraries. An agent calls the provider's HTTP API directly. This works with every provider that has one; the example speaks OpenAI's `POST /chat/completions`, which many providers and local servers such as Ollama also offer.
+Blood has no port of Golem's `golem-ai` libraries. An actor calls the provider's HTTP API directly. This works with every provider that has one; the example speaks OpenAI's `POST /chat/completions`, which many providers and local servers such as Ollama also offer.
 
 Keep the conversation in the state: Golem then keeps it across restarts, and each question sends the history with it.
 
 <!-- snippet: docs/snippets/web/src/assistant.blood#assistant -->
 ```blood
 /// A conversation with a model. The state is the conversation so far, so it survives restarts.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Assistant {
     /// Golem fills in `settings`; callers pass only the name.
     fn new(name: str, settings: golem.Settings<ModelConfig>) -> Vec<Message>
@@ -64,7 +64,7 @@ secretDefaults:
     apiKey: "test-key"
 ```
 
-For a real key, create the secret from a file or another program instead, so that it is neither in the manifest nor in the shell history. Without `--value-stdin` the command asks for the value with hidden input. The agent sees a new value at its next `reveal`:
+For a real key, create the secret from a file or another program instead, so that it is neither in the manifest nor in the shell history. Without `--value-stdin` the command asks for the value with hidden input. The actor sees a new value at its next `reveal`:
 
 ```shell
 golem secret create apiKey --type string --value-stdin < key.txt
@@ -75,7 +75,7 @@ The file holds the key on one line, plain (`sk-proj-…`) or as a JSON string (`
 
 ## The request
 
-`std.Json` writes and reads the provider's JSON. Decoding skips fields that the struct does not name, so a struct holds only what the agent reads. An `Option` field may be missing.
+`std.Json` writes and reads the provider's JSON. Decoding skips fields that the struct does not name, so a struct holds only what the actor reads. An `Option` field may be missing.
 
 <!-- snippet: docs/snippets/web/src/assistant.blood#wire -->
 ```blood
@@ -94,7 +94,7 @@ pub struct ChatRequest {
     pub stream: bool,
 }
 
-/// The parts of the answer that the agent reads. Unknown fields are skipped.
+/// The parts of the answer that the actor reads. Unknown fields are skipped.
 @derive(std.Json)
 pub struct ChatAnswer { pub choices: Vec<Choice> }
 
@@ -122,7 +122,7 @@ fn start_chat(
     stream: bool,
 ) -> golem.HttpResponse needs { golem.Api } fails { golem.Cancelled, ModelFailed } {
     let config = golem.settings<ModelConfig>() catch { _ => fail ModelFailed { why: "the model is not configured" } }
-    // Golem keeps the key; the agent asks for it right before it needs it.
+    // Golem keeps the key; the actor asks for it right before it needs it.
     let key = config.api_key.reveal() catch { _ => fail ModelFailed { why: "no API key" } }
 
     let body = ChatRequest { model: config.model.clone(), messages: history.clone(), stream }
@@ -142,7 +142,7 @@ fn start_chat(
 }
 ```
 
-Reveal the key right before the request, and never put it into the state, a result or a log line. The secret does not keep it out of the oplog: Golem records every HTTP request with all its headers, `Authorization` too, so `golem agent oplog` and every oplog processor of the environment see the key. Tell the user, and prefer revocable or short-lived keys.
+Reveal the key right before the request, and never put it into the state, a result or a log line. The secret does not keep it out of the oplog: Golem records every HTTP request with all its headers, `Authorization` too, so `golem actor oplog` and every oplog processor of the environment see the key. Tell the user, and prefer revocable or short-lived keys.
 
 Send the history with the question from a copy, and store both only when the whole answer has come. A declared failure such as `ModelFailed` keeps every state change made before it, so a question pushed first stays in the history after a 401, and a retry adds it again:
 
@@ -174,7 +174,7 @@ fn ask(mut cx: golem.Cx<Vec<Message>>, question: str) -> Message fails { golem.C
 
 ## A streamed answer
 
-With `"stream": true` the provider sends server-sent events: lines `data: {..}`, and `data: [DONE]` at the end. The agent reads the body part by part with `HttpResponse.next`, cuts it into lines, and writes the text of each delta to its own stream as soon as it arrives. The items are `Result<str, str>`, so that an answer that broke off ends with `.Err(..)` instead of looking complete. Only an answer that reached `data: [DONE]` goes into the history. A part can end anywhere, also inside a line or a character, so keep the bytes and cut them at the byte 10:
+With `"stream": true` the provider sends server-sent events: lines `data: {..}`, and `data: [DONE]` at the end. The actor reads the body part by part with `HttpResponse.next`, cuts it into lines, and writes the text of each delta to its own stream as soon as it arrives. The items are `Result<str, str>`, so that an answer that broke off ends with `.Err(..)` instead of looking complete. Only an answer that reached `data: [DONE]` goes into the history. A part can end anywhere, also inside a line or a character, so keep the bytes and cut them at the byte 10:
 
 <!-- snippet: docs/snippets/web/src/assistant.blood#events -->
 ```blood
@@ -250,7 +250,7 @@ fn ask_streaming(
 }
 ```
 
-`golem agent invoke 'Assistant("kitchen")' ask_streaming '"When is bread baked?"'` prints the pieces as they come. Golem interrupts a method 30 seconds after its answer or after its last stream has ended, so a stream that stays open is fine, but long work after it is not (golem-streaming-agent-blood).
+`golem actor invoke 'Assistant("kitchen")' ask_streaming '"When is bread baked?"'` prints the pieces as they come. Golem interrupts a method 30 seconds after its answer or after its last stream has ended, so a stream that stays open is fine, but long work after it is not (golem-streaming-agent-blood).
 
 ## Other providers
 

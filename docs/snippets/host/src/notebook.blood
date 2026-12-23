@@ -32,9 +32,9 @@ pub struct FileProblem { pub why: str }
 fn file_problem(e: std.sys.IoError) -> FileProblem { FileProblem { why: std.text.show(e) } }
 
 // snippet: service
-/// Keeps notes in files of its own. Each agent has its own files, and they
+/// Keeps notes in files of its own. Each actor has its own files, and they
 /// survive restarts like the rest of its state.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Notebook {
     fn new(name: str) -> str
 

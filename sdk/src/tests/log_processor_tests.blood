@@ -16,7 +16,7 @@ layer Counting.Live: Counting needs { golem.Api } {
     fn new() -> Counted { Counted { batches: 0, entries: 0, places: [] } }
 
     fn process(mut cx: golem.Cx<Counted>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed } {
-        let place = "${batch.agent().agent_id}@${batch.first}"
+        let place = "${batch.actor().agent_id}@${batch.first}"
         let more = batch.len()
         cx.with_state { mut s =>
             s.batches = s.batches + 1
@@ -38,10 +38,10 @@ fn log_entries(n: u64) -> Vec<golem.api.oplog.OplogEntry> {
 
 fn no_id() -> golem.core.types.Uuid { golem.core.types.Uuid { high_bits: 0, low_bits: 0 } }
 
-fn log_batch(agent: str, first: u64, n: u64, settings: Vec<(str, str)>) -> golem.LogBatch {
+fn log_batch(actor: str, first: u64, n: u64, settings: Vec<(str, str)>) -> golem.LogBatch {
     let about = golem.api.host.AgentMetadata {
         agent_id: golem.core.types.AgentId {
-            component_id: golem.core.types.ComponentId { uuid: no_id() }, agent_id: agent.clone(),
+            component_id: golem.core.types.ComponentId { uuid: no_id() }, agent_id: actor.clone(),
         },
         args: [], env: [], config: [],
         status: .Idle,
@@ -132,7 +132,7 @@ test "a batch finds its settings" {
         let b = log_batch("Shop(\"x\")", 7, 2, [("url", "a"), ("empty", "")])
         defer golem.LogBatch.close(move b)
         assert b.setting("url") == .Some("a") && b.setting("empty") == .Some("") && b.setting("Url") == .None
-        assert b.len() == 2 && b.first == 7 && b.agent().agent_id == "Shop(\"x\")"
+        assert b.len() == 2 && b.first == 7 && b.actor().agent_id == "Shop(\"x\")"
     }
 }
 
@@ -170,10 +170,10 @@ layer BothProcessors: golem.Component needs { golem.Api, Counting, Second } {
     }
 }
 
-layer ProcessorAndAgent: golem.Component needs { golem.Api, Counting } {
+layer ProcessorAndActor: golem.Component needs { golem.Api, Counting } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } {
         Counting.serve(mut call)?
-        if call.step("")? == 0 { call.describe(about_agent("Till")) }
+        if call.step("")? == 0 { call.describe(about_actor("Till")) }
     }
 }
 
@@ -192,7 +192,7 @@ test "a component has one processor and nothing else" {
             assert reply is .NotProcessed(_)
             golem.Reply.close(move reply)
         }
-        provide { Counting.Live, ProcessorAndAgent } {
+        provide { Counting.Live, ProcessorAndActor } {
             assert mentions(golem.problems(), "needs a component of its own")
         }
         provide { Counting.Live, OneProcessor } { assert golem.problems() == [] }

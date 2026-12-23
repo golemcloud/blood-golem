@@ -56,7 +56,7 @@ fn send_with_retry(mut io: golem.Io, server: str, to: str) -> Sent
 The server in the example is busy for its first two letters:
 
 ```shell
-golem agent invoke 'Mailer("smtp")' welcome '"ada@example.com"'
+golem actor invoke 'Mailer("smtp")' welcome '"ada@example.com"'
 ```
 
 ```text
@@ -68,11 +68,11 @@ A letter to `""` bounces with 550. The condition holds only for 503, so there is
 ## How `golem.retry` decides
 
 - Only an answered `.Err` is tried again. A failure that leaves the work with `?` goes on to the caller at once.
-- Golem picks and records each delay. An agent that crashes during a delay recovers in the same attempt, and goes on from there.
+- Golem picks and records each delay. An actor that crashes during a delay recovers in the same attempt, and goes on from there.
 - `golem.retry` is the same as `golem.retry_about` with nothing to tell. The property `attempt` is always there, and is 1 after the first attempt.
 - A condition that asks for a property that nobody told ends the retry with `.Err(.BadPolicy { .. })`. The same policy without `about` answers `bad policy after 503: Property not found: status-code`.
 
-In Golem 1.6, the invocations of an agent run one after another, so other calls to the agent wait in the queue during the delays.
+In Golem 1.6, the invocations of an actor run one after another, so other calls to the actor wait in the queue during the delays.
 
 ## Building a policy
 
@@ -115,11 +115,11 @@ retryPolicyDefaults:
 
 After `golem deploy`, `golem retry-policy list` shows `slow-mail`. The same command group has `create`, `get`, `update` and `delete`.
 
-An agent can add rules of its own. They apply to this agent only:
+An actor can add rules of its own. They apply to this actor only:
 
 <!-- snippet: docs/snippets/host/src/mailer.blood#rule -->
 ```blood
-/// A rule for this agent. Golem uses it for its own retries of failed host
+/// A rule for this actor. Golem uses it for its own retries of failed host
 /// calls that match `when`.
 fn add_mail_rule() needs { golem.Api } {
     golem.set_retry(golem.RetryRule {
@@ -131,9 +131,9 @@ fn add_mail_rule() needs { golem.Api } {
 }
 ```
 
-`golem.retry_rules()` then lists `["mail-server", "slow-mail", "default"]`: the agent's own rules, the environment's rules, and Golem's rule `default`, which allows three attempts in all. `golem.retry_rule(name)` finds one rule, and `golem.remove_retry(name)` removes one of the agent's rules.
+`golem.retry_rules()` then lists `["mail-server", "slow-mail", "default"]`: the actor's own rules, the environment's rules, and Golem's rule `default`, which allows three attempts in all. `golem.retry_rule(name)` finds one rule, and `golem.remove_retry(name)` removes one of the actor's rules.
 
-`golem.with_retry(rule) { .. }` uses a rule only while the block runs, and then the earlier one with its name. It applies to the whole agent while it is set. Pick a name of your own for it: an environment rule with the same name would stay with the agent afterwards and no longer follow changes.
+`golem.with_retry(rule) { .. }` uses a rule only while the block runs, and then the earlier one with its name. It applies to the whole actor while it is set. Pick a name of your own for it: an environment rule with the same name would stay with the actor afterwards and no longer follow changes.
 
 ## Finding the policy for an operation
 
@@ -146,4 +146,4 @@ let found = golem.find_retry(verb, uri, []) catch {
 }
 ```
 
-In the example, `send` to `https://mail.example.com/v1` finds `slow-mail` at first, and `mail-server` once the agent has added it with its higher priority. `get` to `https://other.org/` finds `default`. A found `golem.Retry` can go straight into `golem.retry`.
+In the example, `send` to `https://mail.example.com/v1` finds `slow-mail` at first, and `mail-server` once the actor has added it with its higher priority. `get` to `https://other.org/` finds `default`. A found `golem.Retry` can go straight into `golem.retry`.

@@ -1,0 +1,148 @@
+// snippet: tool
+/// A function: something that people, models and actors call like a program on a
+/// command line. Every call gets a fresh instance, so a function has no state.
+///
+/// ```
+/// cat notes.txt | words count
+/// cat notes.txt | words top -n 3 --ignore-case
+/// words longest apple banana fig
+/// ```
+namespace docs_functions;
+
+/// What `count` finds.
+@derive(golem.Schema, Eq, Show)
+pub struct Counts { pub lines: u32, pub words: u32, pub bytes: u64 }
+
+/// A word and how often it comes.
+@derive(golem.Schema, Eq, Show)
+pub struct Frequency { pub word: str, pub times: u32 }
+
+/// There is no word in the input.
+@derive(golem.Schema, Eq, Show)
+pub struct NoWords {}
+
+/// Counts the words in a text.
+@golem.Function(version: "1.0.0")
+@derive(golem.Function)
+pub service Words {
+    /// Counts the lines, words and bytes of the standard input.
+    @golem.command(read_only: true, idempotent: true, destructive: false, open_world: false)
+    @golem.arg.mime(stdin: "text/plain")
+    @golem.arg.required(stdin: true)
+    fn count(mut io: golem.Io, mut stdin: golem.Input) -> Counts fails { golem.Cancelled, golem.InputFailed }
+
+    /// Prints the words that come most often, one on each line.
+    @golem.arg.doc(limit: "How many words to print.", all: "Prints every word.", ignore_case: "Counts `The` as `the`.")
+    @golem.arg.short(limit: "n", ignore_case: "i")
+    @golem.arg.default(limit: 10)
+    @golem.arg.mime(stdin: "text/plain", stdout: "text/plain")
+    @golem.arg.required(stdin: true)
+    @golem.rules(exclusive: "limit, all")
+    @golem.exit_codes(NoWords: 3)
+    @golem.command(examples: "The three most common words: words top -n 3")
+    fn top(
+        mut io: golem.Io,
+        limit: u32,
+        all: bool,
+        ignore_case: bool,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+    ) -> Vec<Frequency> fails { golem.Cancelled, golem.InputFailed, NoWords }
+
+    /// Returns the longest of the words. The first one wins a tie.
+    @golem.arg.tail(words: true)
+    @golem.arg.least(words: 1)
+    fn longest(words: Vec<str>) -> str fails { golem.InvalidInput }
+}
+// end: tool
+
+/// The words of a text: what stands between spaces, tabs and line ends.
+pub fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        for part in line.split(" ") {
+            for word in part.split("\t") { if !word.is_empty() { out.push(word.clone()) } }
+        }
+    }
+    out
+}
+
+/// The number of lines. The last one needs no line end.
+pub fn lines_of(text: str) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    let n = 0u32
+    for b in bytes { if b == 10 { n = n + 1 } }
+    if bytes.len() > 0 && bytes[bytes.len() - 1] != 10 { n = n + 1 }
+    n
+}
+
+/// Small letters for the letters `A` to `Z`.
+fn lower(s: str) -> str {
+    let out = std.bytes.of_str(s)
+    for i in 0..out.len() { if out[i] >= 65 && out[i] <= 90 { out[i] = out[i] + 32 } }
+    std.text.from_utf8_slice(out) catch { _ => s.clone() }
+}
+
+/// How often each word comes, the most frequent first. Words that come equally
+/// often keep the order in which they first came.
+pub fn frequencies(words: Vec<str>, ignore_case: bool) -> Vec<Frequency> {
+    let found: Vec<Frequency> = []
+    for w in words {
+        let word = if ignore_case { lower(w) } else { w.clone() }
+        let known = false
+        for i in 0..found.len() {
+            if found[i].word == word { found[i].times = found[i].times + 1; known = true; break }
+        }
+        if !known { found.push(Frequency { word, times: 1 }) }
+    }
+    // Insertion sort keeps equal ones in their order.
+    for i in 1..found.len() {
+        let j = i
+        while j > 0 && found[j - 1].times < found[j].times {
+            let x = found[j - 1].clone()
+            found[j - 1] = found[j].clone()
+            found[j] = x
+            j = j - 1
+        }
+    }
+    found
+}
+
+// snippet: tool-live
+layer Words.Live: Words needs { golem.Api } {
+    fn count(mut io: golem.Io, mut stdin: golem.Input) -> Counts fails { golem.Cancelled, golem.InputFailed } {
+        let text = stdin.read_text(mut io)?
+        Counts { lines: lines_of(text), words: words_of(text).len().to_u32(), bytes: text.len() }
+    }
+
+    fn top(
+        mut io: golem.Io,
+        limit: u32,
+        all: bool,
+        ignore_case: bool,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+    ) -> Vec<Frequency> fails { golem.Cancelled, golem.InputFailed, NoWords } {
+        let found = frequencies(words_of(stdin.read_text(mut io)?), ignore_case)
+        if found.is_empty() { fail NoWords {} }
+
+        let shown: Vec<Frequency> = []
+        for f in found {
+            if !all && shown.len() == limit.to_u64() { break }
+            shown.push(f.clone())
+            // `false` means that the caller stopped reading.
+            if !stdout.write_text(mut io, "${f.times} ${f.word}\n")? { break }
+        }
+        shown
+    }
+
+    fn longest(words: Vec<str>) -> str fails { golem.InvalidInput } {
+        let best = ""
+        for w in words {
+            if w.contains(" ") { fail golem.InvalidInput { reason: "`${w}` is more than one word" } }
+            if w.len() > best.len() { best = w.clone() }
+        }
+        best
+    }
+}
+// end: tool-live

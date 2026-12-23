@@ -1,0 +1,48 @@
+/// Tests that run on this machine, without Golem: `blood test`.
+namespace docs_actors;
+
+// snippet: test
+// `golem.Rt` and `golem.raw.Raw` stand for the host. Code that needs
+// `golem.Api` compiles, but a call that would reach Golem stops the test.
+test "a cart adds lines and refuses too many pieces" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Cart.Live } {
+            let cart = Cart.new("ana")
+            assert Cart.add(mut cart, "tea", 2, 450)? == 1
+            assert Cart.total(cart) == 900
+
+            let refused = try Cart.add(mut cart, "cups", 21, 300)
+            assert refused == .Err(Refused.TooMany { most: 20 })
+
+            assert Cart.pay(mut cart)? == 900
+            // `pay` names two failures, so `try` gives an `Option`.
+            let again: Option<u64> = try Cart.pay(mut cart)
+            assert again == .None
+        }
+    }
+}
+// end: test
+
+test "only the last hold empties the cart, and never a paid one" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Cart.Live } {
+            let cart = Cart.new("ana")
+            let _ = Cart.add(mut cart, "tea", 1, 450)?
+            cart.holds = 2
+            assert !Cart.expire(mut cart, 1)
+            assert Cart.lines(cart).len() == 1
+            assert Cart.expire(mut cart, 2)
+            assert Cart.lines(cart).is_empty()
+
+            let paid = Cart.new("bo")
+            let _ = Cart.add(mut paid, "jam", 1, 300)?
+            let _ = Cart.pay(mut paid)?
+            assert !Cart.expire(mut paid, 0)
+        }
+    }
+}
+
+test "a line keeps its value on the way to another actor and as JSON" {
+    let line = Line { sku: "tea", quantity: 2, cents: 450 }
+    assert golem.from_json<Line>(golem.to_json(line)?)? == line
+}

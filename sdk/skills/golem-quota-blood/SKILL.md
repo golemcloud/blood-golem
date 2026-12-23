@@ -1,19 +1,19 @@
 ---
 name: golem-quota-blood
-description: "Adds resource quotas to a Blood Golem agent with golem.Quota, Quota.using, reserve and Reservation.commit, split and merge to hand a budget to another agent, and resourceDefaults in golem.yaml. Use when the user asks about rate limits, budgets, API call limits, token limits for language models, capacity or concurrency limits, throttling, or sharing a quota between agents, in a Blood Golem project."
+description: "Adds resource quotas to a Blood Golem actor (agent) with golem.Quota, Quota.using, reserve and Reservation.commit, split and merge to hand a budget to another actor, and resourceDefaults in golem.yaml. Use when the user asks about rate limits, budgets, API call limits, token limits for language models, capacity or concurrency limits, throttling, or sharing a quota between actors, in a Blood Golem project."
 ---
 
 # Quotas in Blood
 
-A quota is a share of a resource that all agents of an environment use together. `golem.yaml` declares the resource; the agent reserves before each piece of work and reports what it used.
+A quota is a share of a resource that all actors of an environment use together. `golem.yaml` declares the resource; the actor reserves before each piece of work and reports what it used.
 
 ## What models get wrong
 
 - The name in `golem.Quota.new(name, expected)` must match a key under `resourceDefaults` in `golem.yaml`, for the environment that is deployed to.
-- `expected` is what one reservation usually needs, for fairness among agents. It is no limit. `split(n)` cannot move more than the quota expects.
+- `expected` is what one reservation usually needs, for fairness among actors. It is no limit. `split(n)` cannot move more than the quota expects.
 - `golem.Quota` and `golem.Reservation` are linear handles: close every quota with `golem.Quota.close`, usually with `defer`, and end every reservation with `commit(used)` or `close`. `close` counts all of the reservation as used.
 - A quota cannot be closed, merged or sent while a reservation of it is open; the compiler refuses it.
-- With `enforcementAction: reject`, `reserve` fails with `golem.QuotaExceeded { wait }`. With `throttle` it waits instead; `reserve` takes no `golem.Io`, so that wait holds up the whole agent and cannot be raced or cancelled. Prefer `reject` when the method must be able to give up. Catch `golem.QuotaExceeded` and turn it into an error of the method.
+- With `enforcementAction: reject`, `reserve` fails with `golem.QuotaExceeded { wait }`. With `throttle` it waits instead; `reserve` takes no `golem.Io`, so that wait holds up the whole actor and cannot be raced or cancelled. Prefer `reject` when the method must be able to give up. Catch `golem.QuotaExceeded` and turn it into an error of the method.
 - A quota that is a method parameter is `move tokens: golem.Quota`, and the receiver closes it.
 
 ## Declaring the resource
@@ -68,7 +68,7 @@ With a budget of 30 a minute and 10 tokens a call, three calls answer `{ ok: "th
 
 By hand: `let r = quota.reserve(amount)?`, do the work, `golem.Reservation.commit(move r, used)`. Use `errdefer golem.Reservation.close(move r)` around work that can fail.
 
-## Handing a part to another agent
+## Handing a part to another actor
 
 <!-- snippet: docs/snippets/host/src/summarizer.blood#split -->
 ```blood

@@ -1,4 +1,4 @@
-/// Postgres, MySQL and Ignite: the agents of examples/databases.
+/// Postgres, MySQL and Ignite: the actors of examples/databases.
 namespace live;
 
 /// The probes compare a database with itself, and return a list of what is wrong.
@@ -49,7 +49,7 @@ test "databases/mysql statements" {
 
 /// After a deadlock and after a lock that takes too long, MySQL has undone the whole
 /// transaction. Nothing that follows may look like a success. For the deadlock, we lock what
-/// the agent wants next, and want what it has locked.
+/// the actor wants next, and want what it has locked.
 test "databases/mysql locks" {
     provide { std.sys.Host, Watched("databases/mysql locks") } {
         let s = suite()?
@@ -61,10 +61,10 @@ test "databases/mysql locks" {
 
         let probe = with_id("databases", "MysqlProbe(${text(new_name()?)}, ${text(s.mysql)})")?
         let running = probe.start("locks", [])?
-        until("the lock of the agent", 60) {
+        until("the lock of the actor", 60) {
             mysql("select n from blood_lock where id = 1 for update nowait")?.err.contains("NOWAIT")
         }?
-        // MySQL undoes the side with fewer changes, which has to be the agent.
+        // MySQL undoes the side with fewer changes, which has to be the actor.
         let other = mysql("""
             begin;
             insert into blood_lock values (10, 0), (11, 0), (12, 0), (13, 0), (14, 0);
@@ -106,8 +106,8 @@ fn Thing.found(t: Thing, stock: u64) -> str {
 }
 
 /// A shop with its tables.
-fn shop() -> Agent needs { Machine } fails { Wrong } {
-    let s = agent_in("databases", "Shop")?
+fn shop() -> Actor needs { Machine } fails { Wrong } {
+    let s = actor_in("databases", "Shop")?
     let _ = s.call("open", [])?
     s
 }
@@ -149,7 +149,7 @@ test "databases/shop waits in a transaction" {
         s.expect("sell_slowly", [text(plum.name), "1000"], "4")?
         let long = s.start("sell_slowly", [text(plum.name), "12000"])?.outcome()?
         if long is .Failed(why) { has(why, ["transaction was lost"])? }
-        known_bug("no ticket", "a transaction is lost when the agent waits in it for more than 10 seconds, as Golem suspends the agent", try {
+        known_bug("no ticket", "a transaction is lost when the actor waits in it for more than 10 seconds, as Golem suspends the actor", try {
             ok("the sale failed", long is .Returned("3"))?
         })
     }

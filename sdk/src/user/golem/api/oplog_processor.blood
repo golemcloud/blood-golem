@@ -17,7 +17,7 @@ fn running(mut cx: golem.Cx<golem.user.State>) -> u64
     let (reply, _) = golem.answer(golem.Call.new(.Start, "", golem.new_tree(), .Anonymous, 0, []))?
     if reply is .Started(state) {
         golem.Reply.close(move reply)
-        cx.with_state { mut s => s.running = .Some(golem.Running { agent: "", state, principal: .Anonymous }) }
+        cx.with_state { mut s => s.running = .Some(golem.Running { actor: "", state, principal: .Anonymous }) }
         return state
     }
     let why = if reply is .NotProcessed(why) { why.clone() } else { "this component has no golem.LogProcessor" }

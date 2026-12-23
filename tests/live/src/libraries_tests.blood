@@ -1,7 +1,7 @@
-/// Blood's own HTTP client and OpenTelemetry exporter inside of an agent: Traveler.
+/// Blood's own HTTP client and OpenTelemetry exporter inside of an actor: Traveler.
 namespace live;
 
-fn traveler() -> Agent needs { Machine } fails { Wrong } { agent_in("libraries", "Traveler")? }
+fn traveler() -> Actor needs { Machine } fails { Wrong } { actor_in("libraries", "Traveler")? }
 
 /// `visit` gets a page, and counts the pages so far.
 test "libraries/visits" {

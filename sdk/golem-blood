@@ -152,10 +152,10 @@ restore() {
   done < "$saved/files"
 }
 
-# Copies the template for one component, with its names filled in. The agent is called $3,
-# since an application cannot have two agents with the same name.
+# Copies the template for one component, with its names filled in. The actor is called $3,
+# since an application cannot have two actors with the same name.
 component() {
-  name=$1 dir=$2 agent=$3
+  name=$1 dir=$2 actor=$3
   echo "$name" | grep -Eq '^[a-z][a-z0-9_]*$' || fail "a name has small letters, digits and _, but not: $name"
   made_existed=no
   if [ -e "$dir" ]; then
@@ -169,7 +169,7 @@ component() {
   sdk=$(sdk_of "$dir")
   mkdir -p "$dir/src"
   for file in "$sdk"/template/src/*; do
-    sed -e "s/@NAME@/$name/g" -e "s/@AGENT@/$agent/g" -e "s/@PATH@/$(kebab "$agent")s/g" "$file" > "$dir/src/$(basename "$file" .in)"
+    sed -e "s/@NAME@/$name/g" -e "s/@ACTOR@/$actor/g" -e "s/@PATH@/$(kebab "$actor")s/g" "$file" > "$dir/src/$(basename "$file" .in)"
   done
 }
 
@@ -213,7 +213,7 @@ case $command in
     skills "$sdk" "$1"
     made=''
     say "created $1. Next:"
-    printf '\n  cd %s\n  blood test              # without Golem\n  golem server run &      # a local Golem\n  golem deploy --yes\n  golem agent invoke '"'"'Counter("first")'"'"' add 2\n\n' "$1" >&2
+    printf '\n  cd %s\n  blood test              # without Golem\n  golem server run &      # a local Golem\n  golem deploy --yes\n  golem actor invoke '"'"'Counter("first")'"'"' add 2\n\n' "$1" >&2
     ;;
 
   component)
@@ -225,7 +225,7 @@ case $command in
     made=''
     say "created $2. Add this to golem.yaml:"
     printf '\ncomponents:\n  %s:%s:\n    dir: %s\n    templates: blood\n\nagents:\n  %s: {}\n\n' \
-      "$(sed -n 's/^app: *//p' golem.yaml | head -1)" "$1" "$2" "$agent"
+      "$(sed -n 's/^app: *//p' golem.yaml | head -1)" "$1" "$2" "$actor"
     ;;
 
   add)

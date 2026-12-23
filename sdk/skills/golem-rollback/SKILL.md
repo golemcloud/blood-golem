@@ -27,9 +27,9 @@ golem deploy --yes --revision 4 --plan    # only show the difference
 
 The CLI prints `Rolled back all changes`, and the rollback itself becomes a new deploy revision. `--version` refuses when two deployments carry the same label; use `--revision` then. `--revision` and `--version` exclude each other, and neither works with `--force-build`.
 
-## Agents
+## Actors
 
-Existing agents keep their component revision. New agents get the revision of the rolled-back deployment; with Golem 1.6.5 a new agent after a rollback to revision 4 ran component revision 3 and lacked the methods added later. Add `--update-agents automatic`, `--redeploy-agents` or `--reset` to change existing agents too (load `golem-update-running-agents`). Moving agents back to older code by automatic update replays their history with the old code and can fail.
+Existing actors keep their component revision. New actors get the revision of the rolled-back deployment; with Golem 1.6.5 a new actor after a rollback to revision 4 ran component revision 3 and lacked the methods added later. Add `--update-actors automatic`, `--redeploy-actors` or `--reset` to change existing actors too (load `golem-update-running-agents`). Moving actors back to older code by automatic update replays their history with the old code and can fail.
 
 ## Forward again
 

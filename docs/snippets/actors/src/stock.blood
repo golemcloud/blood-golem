@@ -1,0 +1,189 @@
+/// The stock of a product, and a checkout that calls it: calls between actors.
+namespace docs_actors;
+
+// snippet: stock
+/// Not enough pieces are left.
+@derive(golem.Schema, Eq, Show)
+pub struct OutOfStock { pub left: u32 }
+
+/// The stock of one product: `Stock("tea")`. Its state is the number of pieces.
+@derive(golem.Actor)
+pub service Stock {
+    fn new(sku: str) -> u32
+
+    /// Takes pieces out, and returns how many are left.
+    fn take(mut state: u32, pieces: u32) -> u32 fails { OutOfStock }
+
+    /// Puts pieces back, and returns how many there are.
+    fn refill(mut state: u32, pieces: u32) -> u32
+
+    /// Counts the pieces by hand, which takes `seconds`.
+    fn count(mut cx: golem.Cx<u32>, seconds: u32) -> u32 fails { golem.Cancelled }
+}
+// end: stock
+
+pub layer Stock.Live: Stock needs { golem.Api } {
+    fn new(sku: str) -> u32 { 10 }
+
+    fn take(mut state: u32, pieces: u32) -> u32 fails { OutOfStock } {
+        if pieces > state { fail OutOfStock { left: state } }
+        state = state - pieces
+        state
+    }
+
+    fn refill(mut state: u32, pieces: u32) -> u32 {
+        state = state + pieces
+        state
+    }
+
+    fn count(mut cx: golem.Cx<u32>, seconds: u32) -> u32 fails { golem.Cancelled } {
+        golem.sleep(mut cx.io, std.time.seconds(seconds.to_i64()))?
+        cx.with_state { mut s => s }
+    }
+}
+
+// snippet: checkout
+/// Reserves the products of one order: `Checkout("order-7")`. It remembers
+/// what it did.
+@derive(golem.Actor)
+pub service Checkout {
+    fn new(order: str) -> Vec<str>
+
+    /// Takes pieces of one product, and returns how many are left.
+    fn reserve(
+        mut cx: golem.Cx<Vec<str>>,
+        sku: str,
+        pieces: u32,
+    ) -> u32 fails { golem.Cancelled, golem.RemoteError, OutOfStock }
+
+    /// Takes pieces of several products at the same time, and tells for each
+    /// how it went.
+    fn reserve_all(
+        mut cx: golem.Cx<Vec<str>>,
+        skus: Vec<str>,
+        pieces: u32,
+    ) -> Vec<str> fails { golem.Cancelled, golem.RemoteError }
+
+    /// Asks for a refill and does not wait for it. Returns the key of the call.
+    fn restock(mut state: Vec<str>, sku: str, pieces: u32) -> str fails { golem.RemoteError }
+
+    /// Asks for a refill in `seconds`. Returns the key of the call.
+    fn restock_later(mut state: Vec<str>, sku: str, pieces: u32, seconds: u32) -> str fails { golem.RemoteError }
+
+    /// Counts a stock, but gives up after `limit` seconds.
+    fn count_within(
+        mut cx: golem.Cx<Vec<str>>,
+        sku: str,
+        limit: u32,
+    ) -> Option<u32> fails { golem.Cancelled, golem.RemoteError }
+
+    /// What happened so far.
+    fn log(state: Vec<str>) -> Vec<str>
+}
+// end: checkout
+
+pub layer Checkout.Live: Checkout needs { golem.Api } {
+    fn new(order: str) -> Vec<str> { [] }
+
+    // snippet: plain-call
+    fn reserve(
+        mut cx: golem.Cx<Vec<str>>,
+        sku: str,
+        pieces: u32,
+    ) -> u32 fails { golem.Cancelled, golem.RemoteError, OutOfStock } {
+        // A client is a handle: whoever opens it closes it.
+        let stock = Stock.Client.new(sku)?
+        defer Stock.Client.close(move stock)
+
+        // Sends the call and waits for its result. `OutOfStock` from the stock
+        // becomes a failure of this method.
+        let left = stock.take(mut cx.io, pieces)?
+
+        cx.with_state { mut log => log.push("${pieces} ${sku}") }
+        left
+    }
+    // end: plain-call
+
+    // snippet: parallel
+    fn reserve_all(
+        mut cx: golem.Cx<Vec<str>>,
+        skus: Vec<str>,
+        pieces: u32,
+    ) -> Vec<str> fails { golem.Cancelled, golem.RemoteError } {
+        let stocks: Vec<Stock.Client> = Vec.new_linear<Stock.Client>()
+        defer Vec.drain_with(move stocks) { move s => Stock.Client.close(move s) }
+        for sku in skus { stocks.push_linear(Stock.Client.new(sku)?) }
+
+        // `start` sends a call and returns at once, so all of them run together.
+        let calls: Vec<golem.Pending<Result<u32, OutOfStock>>> = Vec.new_linear<golem.Pending<Result<u32, OutOfStock>>>()
+        defer Vec.drain_with(move calls) { move p => golem.Pending.close(move p) }
+        for s in stocks { calls.push_linear(s.take_call(pieces).start()) }
+
+        // A started call answers with a `Result` when the method can fail.
+        let out: Vec<str> = []
+        for i in 0..calls.len() {
+            match calls[i].wait(mut cx.io)? {
+                .Ok(left) => out.push("${skus[i]}: ${left} left"),
+                .Err(e) => out.push("${skus[i]}: only ${e.left}"),
+            }
+        }
+        out
+    }
+    // end: parallel
+
+    // snippet: trigger
+    // A method needs no `golem.Cx` to trigger a call, because it does not wait.
+    fn restock(mut state: Vec<str>, sku: str, pieces: u32) -> str fails { golem.RemoteError } {
+        let stock = Stock.Client.new(sku)?
+        defer Stock.Client.close(move stock)
+
+        let sent = stock.refill_call(pieces).trigger()?
+        state.push("refill ${sku}")
+        sent.key
+    }
+    // end: trigger
+
+    // snippet: later
+    fn restock_later(mut state: Vec<str>, sku: str, pieces: u32, seconds: u32) -> str fails { golem.RemoteError } {
+        let stock = Stock.Client.new(sku)?
+        defer Stock.Client.close(move stock)
+
+        let when = std.time.Timestamp { ns: golem.now().ns + seconds.to_i64() * 1000000000 }
+        let planned = stock.refill_call(pieces).at(when)?
+
+        // Closing the handle leaves the call in place. `golem.Scheduled.cancel`
+        // would take it back.
+        let key = planned.info().key
+        golem.Scheduled.close(move planned)
+
+        state.push("refill ${sku} at ${std.time.format_rfc3339(when)}")
+        key
+    }
+    // end: later
+
+    // snippet: cancel
+    fn count_within(
+        mut cx: golem.Cx<Vec<str>>,
+        sku: str,
+        limit: u32,
+    ) -> Option<u32> fails { golem.Cancelled, golem.RemoteError } {
+        let stock = Stock.Client.new(sku)?
+        defer Stock.Client.close(move stock)
+
+        let counting = stock.count_call(5).start()
+        defer golem.Pending.close(move counting)
+        let timer = golem.Timer.after(std.time.seconds(limit.to_i64()))
+        defer golem.Timer.close(move timer)
+
+        // Waits for whichever comes first, and returns its place in the list.
+        if cx.io.any([counting.op(), timer.op()])? == 1 {
+            // Too late. A call that already runs goes on all the same.
+            counting.cancel()
+            return .None
+        }
+        .Some(counting.wait(mut cx.io)?)
+    }
+    // end: cancel
+
+    fn log(state: Vec<str>) -> Vec<str> { state.clone() }
+}

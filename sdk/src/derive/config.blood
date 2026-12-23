@@ -27,7 +27,7 @@ fn plan_config(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refus
     let b = std.meta.builder(s)
     let text = std.meta.push_ty(mut b, .Str)
     let list = golem.derive.named(mut b, std.meta.declared_use(s, "std.Vec")?, [text])
-    let agent = std.meta.param(mut b, 0)
+    let actor = std.meta.param(mut b, 0)
 
     // The body of `describe`, and the fields of the struct that `load` makes.
     let steps: Vec<std.meta.Expr> = []
@@ -61,7 +61,7 @@ fn plan_config(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refus
                     s.trait_def,
                     "describe",
                     [f.ty],
-                    [golem.derive.inout(agent), golem.derive.read(sub)],
+                    [golem.derive.inout(actor), golem.derive.read(sub)],
                 ),
             )
             let sub = golem.derive.call(
@@ -84,7 +84,7 @@ fn plan_config(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refus
                     mut b,
                     std.meta.declared_use(s, "golem.describe_secret")?,
                     [of],
-                    [golem.derive.inout(agent), golem.derive.read(from), golem.derive.read(name)],
+                    [golem.derive.inout(actor), golem.derive.read(from), golem.derive.read(name)],
                 ),
             )
             let sub = golem.derive.call(
@@ -111,7 +111,7 @@ fn plan_config(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refus
                     mut b,
                     std.meta.declared_use(s, "golem.describe_setting")?,
                     [f.ty],
-                    [golem.derive.inout(agent), golem.derive.read(from), golem.derive.read(name)],
+                    [golem.derive.inout(actor), golem.derive.read(from), golem.derive.read(name)],
                 ),
             )
             let got = golem.derive.call(

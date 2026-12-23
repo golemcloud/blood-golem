@@ -1,15 +1,15 @@
-/// A plugin that tells a web server which methods the watched agents ran.
+/// A plugin that tells a web server which methods the watched actors ran.
 namespace watcher;
 
 /// A method that has started.
 @derive(std.Json, Eq)
-pub struct Running { pub agent: str, pub method: str }
+pub struct Running { pub actor: str, pub method: str }
 
 /// What the processor remembers between two batches.
 @derive(std.Json)
 pub struct Seen {
     pub batches: u64,
-    /// The method that an agent has started and not yet finished: its start can be
+    /// The method that an actor has started and not yet finished: its start can be
     /// in one batch, and its end in the next one.
     pub running: Vec<Running>,
 }
@@ -17,7 +17,7 @@ pub struct Seen {
 /// One report to the server.
 @derive(std.Json)
 pub struct Report {
-    pub agent: str,
+    pub actor: str,
     pub first: u64,
     pub entries: u64,
     pub batches: u64,
@@ -50,18 +50,18 @@ pub fn news_of(entry: golem.api.oplog.PublicOplogEntry) -> News {
     }
 }
 
-/// Follows the invocations of `agent`, and returns the methods that have ended.
-pub fn follow(mut seen: Seen, agent: str, news: Vec<News>) -> Vec<str> {
+/// Follows the invocations of `actor`, and returns the methods that have ended.
+pub fn follow(mut seen: Seen, actor: str, news: Vec<News>) -> Vec<str> {
     let finished: Vec<str> = []
     for n in news {
         match n {
             .Started(name) => {
-                seen.running = [r.clone() for r in seen.running if r.agent != agent]
-                seen.running.push(Running { agent: agent.clone(), method: name.clone() })
+                seen.running = [r.clone() for r in seen.running if r.actor != actor]
+                seen.running.push(Running { actor: actor.clone(), method: name.clone() })
             },
             .Finished => {
-                for r in seen.running { if r.agent == agent { finished.push(r.method.clone()) } }
-                seen.running = [r.clone() for r in seen.running if r.agent != agent]
+                for r in seen.running { if r.actor == actor { finished.push(r.method.clone()) } }
+                seen.running = [r.clone() for r in seen.running if r.actor != actor]
             },
             .Line(_) | .Other => (),
         }
@@ -79,7 +79,7 @@ pub layer Watcher.Live: Watcher needs { golem.Api } {
         mut batch: golem.LogBatch,
     ) fails { golem.Cancelled, golem.NotProcessed } {
         let .Some(url) = batch.setting("url") else { fail refused("the plugin needs the parameter `url`") }
-        let agent = batch.agent().agent_id
+        let actor = batch.actor().agent_id
         let first = batch.first
         let entries = batch.len()
 
@@ -90,10 +90,10 @@ pub layer Watcher.Live: Watcher needs { golem.Api } {
 
         let (batches, finished) = cx.with_state { mut seen =>
             seen.batches = seen.batches + 1
-            (seen.batches, follow(mut seen, agent, news))
+            (seen.batches, follow(mut seen, actor, news))
         }
         let lines = [line.clone() for n in news if n is .Line(line)]
-        let report = Report { agent, first, entries, batches, finished, lines }
+        let report = Report { actor, first, entries, batches, finished, lines }
 
         let answer = golem.HttpRequest.post(url).json(report).send(mut cx.io) catch {
             golem.Cancelled {} => fail golem.Cancelled {},

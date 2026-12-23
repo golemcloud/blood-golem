@@ -5,8 +5,8 @@ namespace features;
 @derive(std.Json)
 pub struct Hall { pub name: str, pub pictures: u64 }
 
-@derive(golem.Agent)
-@golem.Agent(
+@derive(golem.Actor)
+@golem.Actor(
     mount: "/gallery/{name}",
     cors: "https://friends.test",
     files: "/about.txt=/data/greeting.txt, /pictures/*=/pictures",
@@ -55,7 +55,7 @@ pub layer Gallery.Live: Gallery needs { golem.Api, std.sys.Fs } {
     fn visitor(hall: Hall, who: golem.agent.common.Principal) -> str {
         match who {
             .Oidc(v) => "${v.name ?? v.sub} in ${hall.name}",
-            .Agent(_) => "an agent",
+            .Agent(_) => "an actor",
             .GolemUser(_) => "a developer",
             .Anonymous => "nobody",
         }
@@ -68,8 +68,8 @@ pub layer Gallery.Live: Gallery needs { golem.Api, std.sys.Fs } {
 }
 
 /// Has several copies with the same name. A request can choose one.
-@derive(golem.Agent)
-@golem.Agent(mount: "/copies/{name}", phantom_id: "?copy", phantom_id_optional: true)
+@derive(golem.Actor)
+@golem.Actor(mount: "/copies/{name}", phantom_id: "?copy", phantom_id_optional: true)
 pub service Print {
     fn new(name: str) -> u64
 
@@ -83,8 +83,8 @@ pub layer Print.Live: Print needs { golem.Api } {
 }
 
 /// The same, with the copy in the path.
-@derive(golem.Agent)
-@golem.Agent(mount: "/scans/{name}/{copy}", phantom_id: "{copy}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/scans/{name}/{copy}", phantom_id: "{copy}")
 pub service Scan {
     fn new(name: str) -> u64
 
@@ -97,35 +97,35 @@ pub layer Scan.Live: Scan needs { golem.Api } {
     fn count(mut n: u64) -> u64 { n = n + 1; n }
 }
 
-/// Moves other agents to another revision of the component.
-@derive(golem.Agent)
+/// Moves other actors to another revision of the component.
+@derive(golem.Actor)
 pub service Curator {
     fn new(name: str) -> str
 
-    fn revision(name: str, agent: str) -> u64 fails { Broken }
-    fn update(name: str, agent: str, revision: u64, by_snapshot: bool) fails { Broken }
+    fn revision(name: str, actor: str) -> u64 fails { Broken }
+    fn update(name: str, actor: str, revision: u64, by_snapshot: bool) fails { Broken }
 }
 
-fn component_agent(agent: str) -> golem.core.types.AgentId needs { golem.Api } fails { Broken } {
-    match golem.agent_id("blood:features", agent) {
+fn component_actor(actor: str) -> golem.core.types.AgentId needs { golem.Api } fails { Broken } {
+    match golem.actor_id("blood:features", actor) {
         .Some(id) => id.clone(),
-        .None => fail Broken { why: "no agent ${agent}" },
+        .None => fail Broken { why: "no actor ${actor}" },
     }
 }
 
 pub layer Curator.Live: Curator needs { golem.Api } {
     fn new(name: str) -> str { name.clone() }
 
-    fn revision(name: str, agent: str) -> u64 fails { Broken } {
-        let id = component_agent(agent)?
+    fn revision(name: str, actor: str) -> u64 fails { Broken } {
+        let id = component_actor(actor)?
         match golem.metadata_of(id) {
             .Some(m) => m.component_revision,
-            .None => fail Broken { why: "${agent} never ran" },
+            .None => fail Broken { why: "${actor} never ran" },
         }
     }
 
-    fn update(name: str, agent: str, revision: u64, by_snapshot: bool) fails { Broken } {
-        let id = component_agent(agent)?
-        golem.update_agent(id, revision, by_snapshot) catch { e => fail operation_broken(e) }
+    fn update(name: str, actor: str, revision: u64, by_snapshot: bool) fails { Broken } {
+        let id = component_actor(actor)?
+        golem.update_actor(id, revision, by_snapshot) catch { e => fail operation_broken(e) }
     }
 }

@@ -108,7 +108,7 @@ fn pinned(name: str) -> str needs { Machine } fails { Wrong } {
     fail wrong("tests/versions.env has no ${name}")
 }
 
-/// Runs statements in MySQL as somebody else than the agent.
+/// Runs statements in MySQL as somebody else than the actor.
 pub fn mysql(statements: str) -> Ended needs { Machine } fails { Wrong } {
     let s = suite()?
     let args = s.mysql_client.clone()

@@ -33,7 +33,7 @@ struct Answer { id: u64, handle: u32, transaction: u64 }
 
 /// The address of the box that holds what a layer has open. Blood's `Mutex` does
 /// the same elsewhere, but Blood cannot compile it for a wasm module without
-/// WASI, and an agent has only one thread anyway.
+/// WASI, and an actor has only one thread anyway.
 @derive(Copy)
 struct Keeper { at: u64 }
 

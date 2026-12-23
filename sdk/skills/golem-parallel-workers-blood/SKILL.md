@@ -1,17 +1,17 @@
 ---
 name: golem-parallel-workers-blood
-description: Fans work out to several Golem agents at the same time from Blood code and collects the results, with started calls (`m_call(..).start()` and `golem.Pending`), timeouts with `cx.io.any`, cancelling, promises, and `golem.fork()`. Use when the user asks for parallel execution, fan-out and fan-in, worker agents, timeouts on calls, splitting work, or forking an agent in a Blood project.
+description: Fans work out to several Golem actors (agents) at the same time from Blood code and collects the results, with started calls (`m_call(..).start()` and `golem.Pending`), timeouts with `cx.io.any`, cancelling, promises, and `golem.fork()`. Use when the user asks for parallel execution, fan-out and fan-in, worker actors, timeouts on calls, splitting work, or forking an actor in a Blood project.
 ---
 
 # Parallel work in Blood
 
-One agent runs one call at a time, and Blood code in it runs on one thread. Work runs in parallel when it runs in several agents. Inside one call, the agent can have many calls to other agents running at once and wait for them together. There is no `join` library to add: started calls do it.
+One actor runs one call at a time, and Blood code in it runs on one thread. Work runs in parallel when it runs in several actors. Inside one call, the actor can have many calls to other actors running at once and wait for them together. There is no `join` library to add: started calls do it.
 
 ## Fan out, fan in
 
 `client.m_call(args..).start()` sends a call and returns a `golem.Pending<T>` at once. `pending.wait(mut cx.io)?` waits for it; the order of waiting does not matter. When the method declares failures, `T` is a `Result`: one failure type `E` gives `Result<R, E>`, several give `Result<R, golem.OneOf2<A, B>>` and so on, in the order of their names.
 
-<!-- snippet: docs/snippets/agents/src/stock.blood#parallel -->
+<!-- snippet: docs/snippets/actors/src/stock.blood#parallel -->
 ```blood
 fn reserve_all(
     mut cx: golem.Cx<Vec<str>>,
@@ -41,13 +41,13 @@ fn reserve_all(
 
 - Clients and pending calls are linear. A `Vec` of them is made with `Vec.new_linear<..>()`, filled with `push_linear`, and closed with `defer Vec.drain_with(move v) { move x => .. }`. Put the `defer` right after creating the vector, before a `?` can leave the method.
 - One failing worker does not stop the others: each `Result` says how its call went. `golem.RemoteError` still fails `wait`.
-- Workers stay after the work. Delete them with `golem agent delete` if their state is not needed.
+- Workers stay after the work. Delete them with `golem actor delete` if their state is not needed.
 
 ## Timeouts and cancelling
 
 `cx.io.any([..])` waits until the first of several operations is ready and returns its place. `golem.Timer.after(d)` is one such operation:
 
-<!-- snippet: docs/snippets/agents/src/stock.blood#cancel -->
+<!-- snippet: docs/snippets/actors/src/stock.blood#cancel -->
 ```blood
 fn count_within(
     mut cx: golem.Cx<Vec<str>>,
@@ -76,19 +76,19 @@ fn count_within(
 
 ## Fork
 
-`golem.fork()` copies the running agent, state included. Both copies go on from there: the original gets `.Original(id)`, the copy `.Copy(id)`, a phantom with the id. They share nothing afterwards, so the copy reports back through a `golem.Promise`, created before the fork:
+`golem.fork()` copies the running actor, state included. Both copies go on from there: the original gets `.Original(id)`, the copy `.Copy(id)`, a phantom with the id. They share nothing afterwards, so the copy reports back through a `golem.Promise`, created before the fork:
 
-<!-- snippet: docs/snippets/agents/src/batch.blood#fork -->
+<!-- snippet: docs/snippets/actors/src/batch.blood#fork -->
 ```blood
 /// Adds up a long list of numbers: `Batch("june")`.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Batch {
     fn new(name: str) -> Vec<u64>
 
     /// Adds numbers to the list, and returns how many there are.
     fn load(mut state: Vec<u64>, numbers: Vec<u64>) -> u64
 
-    /// The sum of all numbers. A copy of this agent adds up the second half.
+    /// The sum of all numbers. A copy of this actor adds up the second half.
     fn sum(mut cx: golem.Cx<Vec<u64>>) -> u64 fails { golem.Cancelled, golem.RemoteError }
 }
 
@@ -110,7 +110,7 @@ pub layer Batch.Live: Batch needs { golem.Api } {
         defer golem.Promise.close(move promise)
         let id: golem.PromiseId = promise.id()
 
-        let which = golem.fork() catch { _ => fail golem.RemoteError.Internal("Golem cannot fork this agent") }
+        let which = golem.fork() catch { _ => fail golem.RemoteError.Internal("Golem cannot fork this actor") }
         match which {
             // The copy is a phantom of its own, which goes on from here.
             .Copy(_) => {
@@ -132,9 +132,9 @@ pub layer Batch.Live: Batch needs { golem.Api } {
 
 - `golem.fork()` fails with `golem.api.host.AgentOperationError`, which is no `golem.Schema` type: map it to a failure of your own.
 - The promise is linear; `defer golem.Promise.close(move p)` in both copies. `golem.complete_json(id, value)` completes it; the value needs `std.Json`.
-- Only the original's result reaches the caller. The copy stays as a phantom agent.
-- Fork when the workers need the current state; call other agents when the work is independent.
+- Only the original's result reaches the caller. The copy stays as a phantom actor.
+- Fork when the workers need the current state; call other actors when the work is independent.
 
 ## Check it
 
-`golem agent invoke 'Checkout("o1")' reserve_all '["tea", "jam", "milk"]' 4` prints `{ ok: ["tea: 3 left", "jam: 6 left", "milk: 6 left"] }`. After `golem agent invoke 'Batch("june")' load '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]'`, `sum` prints `{ ok: 55 }`, and `golem agent list` shows two `Batch("june")` agents.
+`golem actor invoke 'Checkout("o1")' reserve_all '["tea", "jam", "milk"]' 4` prints `{ ok: ["tea: 3 left", "jam: 6 left", "milk: 6 left"] }`. After `golem actor invoke 'Batch("june")' load '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]'`, `sum` prints `{ ok: 55 }`, and `golem actor list` shows two `Batch("june")` actors.

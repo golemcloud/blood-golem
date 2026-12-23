@@ -1,8 +1,8 @@
 /// `@derive(golem.Router)`: turns a service into an HTTP router.
 ///
-/// To Golem, a router is an agent type of a special kind, so this shares the plan
-/// and most of the code with `@derive(golem.Agent)`. Golem allows a router less
-/// than an agent, and all of that is checked here.
+/// To Golem, a router is an actor type of a special kind, so this shares the plan
+/// and most of the code with `@derive(golem.Actor)`. Golem allows a router less
+/// than an actor, and all of that is checked here.
 namespace golem;
 
 /// Settings of `@golem.Router(..)` on a service.
@@ -38,27 +38,27 @@ pub struct RouterOptions {
     golem.get, golem.post, golem.put_, golem.delete, golem.patch, golem.head, golem.options,
     golem.Cancelled, golem.Rt, golem.raw.Raw,
     golem.Cx, golem.Cx.new, golem.Cx.end, golem.Io, golem.Call, golem.BadValue,
-    golem.agent.common.Principal, golem.AgentInfo,
+    golem.agent.common.Principal, golem.ActorInfo,
     std.Vec, std.Result,
     golem.Schema, golem.expected, golem.SchemaOptions, golem.SchemaOptions.new,
     golem.Call.step, golem.Call.method, golem.Call.describe, golem.Call.caller,
     golem.Call.arg, golem.Call.arg_exactly, golem.Call.took_args, golem.Call.no_args,
     golem.Call.unknown_method, golem.Call.bad_input, golem.Call.started, golem.Call.state,
     golem.take_state, golem.put_state, golem.Call.reply,
-    golem.Settings, golem.Settings.new, golem.AgentInfo.settings,
-    golem.AgentInfo.new, golem.AgentInfo.router, golem.AgentInfo.param, golem.AgentInfo.principal,
-    golem.AgentInfo.constructor, golem.AgentInfo.method, golem.AgentInfo.returns,
-    golem.AgentInfo.mount, golem.AgentInfo.files, golem.AgentInfo.file_header,
-    golem.AgentInfo.handler, golem.AgentInfo.openapi,
+    golem.Settings, golem.Settings.new, golem.ActorInfo.settings,
+    golem.ActorInfo.new, golem.ActorInfo.router, golem.ActorInfo.param, golem.ActorInfo.principal,
+    golem.ActorInfo.constructor, golem.ActorInfo.method, golem.ActorInfo.returns,
+    golem.ActorInfo.mount, golem.ActorInfo.files, golem.ActorInfo.file_header,
+    golem.ActorInfo.handler, golem.ActorInfo.openapi,
     golem.Answer, golem.Answer.new, golem.Call.check_answered,
 ])
 pub trait Router {}
 
-/// Refuses what only an agent can have, and more than one handler.
-fn AgentPlan.check_router(
-    p: AgentPlan,
+/// Refuses what only an actor can have, and more than one handler.
+fn ActorPlan.check_router(
+    p: ActorPlan,
     new: std.meta.OpSig,
-    methods: Vec<AgentMethod>,
+    methods: Vec<ActorMethod>,
 ) fails { std.meta.Refused } {
     let mount = std.meta.attr_str(p.options, "mount", "")?
     if mount.is_empty() { fail golem.derive.refuse("mount", "a router needs `@golem.Router(mount: \"/..\")`") }
@@ -74,7 +74,7 @@ fn AgentPlan.check_router(
     for m in methods {
         for a in ["read_only", "get", "post", "put_", "delete", "patch", "head", "options", "streams"] {
             if attr_of(p.s, m.attrs, a).is_some() {
-                fail golem.derive.refuse(m.name, "`@golem.${a}` is for agents; a router gets every request")
+                fail golem.derive.refuse(m.name, "`@golem.${a}` is for actors; a router gets every request")
             }
         }
         if !m.failures.is_empty() {
@@ -90,13 +90,13 @@ fn AgentPlan.check_router(
     }
 }
 
-fn AgentPlan.check_openapi(p: AgentPlan, m: AgentMethod) fails { std.meta.Refused } {
+fn ActorPlan.check_openapi(p: ActorPlan, m: ActorMethod) fails { std.meta.Refused } {
     if !m.params.is_empty() || !(std.meta.ty_node(p.s, m.result) is .Str) {
         fail golem.derive.refuse(m.name, "it takes nothing but the state, and returns a `str`")
     }
 }
 
-fn AgentPlan.check_handler(p: AgentPlan, m: AgentMethod) fails { std.meta.Refused } {
+fn ActorPlan.check_handler(p: ActorPlan, m: ActorMethod) fails { std.meta.Refused } {
     let asked = [q.clone() for q in m.params if !q.injected()]
     if asked.len() != 1 || asked[0].name != "request" || !is_named(p.s, asked[0].ty, "golem.WebRequest") {
         fail golem.derive.refuse(m.name, "a handler takes `move request: golem.WebRequest`")
@@ -111,7 +111,7 @@ fn plan_router(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refus
     let (p, new, methods) = read_service(s, "Router", keys)?
     p.check_router(new, methods)?
 
-    let served = p.serve(p.agent_name()?, new, methods)?
+    let served = p.serve(p.actor_name()?, new, methods)?
     std.meta.items(p.b, [served])
 }
 

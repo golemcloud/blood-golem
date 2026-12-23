@@ -12,11 +12,11 @@ namespace golem.sql;
 
 @derive(Eq, Show)
 pub enum Problem {
-    /// The database cannot be reached, or does not let the agent in.
+    /// The database cannot be reached, or does not let the actor in.
     NoConnection(str),
     /// A parameter has no form that the database takes.
     BadParameter(str),
-    /// The permission cards of the agent do not allow the statement, or Golem
+    /// The permission cards of the actor do not allow the statement, or Golem
     /// cannot tell which tables it touches. See `PostgresDb`.
     Denied(str),
     /// The database refused the statement, or it failed.

@@ -23,8 +23,8 @@ environments:
 
 ```shell
 golem -C deploy --yes
-golem -C agent invoke 'Counter("first")' add 2
-golem -C agent list
+golem -C actor invoke 'Counter("first")' add 2
+golem -C actor list
 ```
 
 HTTP and MCP deployments are keyed by environment, so the cloud needs its own entry in `golem.yaml`:

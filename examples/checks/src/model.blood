@@ -1,4 +1,4 @@
-/// The model that the answers of the agent are compared with. It runs natively:
+/// The model that the answers of the actor are compared with. It runs natively:
 /// `blood run checks.model.main -- files SEED STEPS`.
 namespace checks.model;
 

@@ -13,8 +13,8 @@ pub enum Shelf { Fiction, Science, History }
 
 <!-- snippet: docs/snippets/web/src/library.blood#library -->
 ```blood
-@derive(golem.Agent)
-@golem.Agent(mount: "/libraries/{city}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/libraries/{city}")
 pub service Library {
     fn new(city: str) -> Vec<Book>
 
@@ -90,8 +90,8 @@ A single body parameter of type `golem.Text` or `golem.Binary` takes the body as
 ```blood
 /// Texts and pictures as they are, not in JSON. It also serves two files: one that
 /// comes with the component, and one that `edition` writes.
-@derive(golem.Agent)
-@golem.Agent(
+@derive(golem.Actor)
+@golem.Actor(
     mount: "/press/{name}",
     cors: "*",
     files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt",
@@ -173,9 +173,9 @@ A `golem.Text` without `Content-Type` is taken as plain text. As a result, `gole
 
 Other options for parameters are `min_length`, `max_length`, `regex`, `unit`, `min`, `max` and more; they mean the same as on fields of a `golem.Schema`.
 
-## An agent can serve files
+## An actor can serve files
 
-`files:` in `@golem.Agent(..)` maps paths under the mount to files of the agent, `"/about.txt=/web/about.txt"` above, separated by commas. A `GET` of such a path answers with the file as it is at that moment, with a `Content-Type` from its name. `file_headers:` adds headers, one on each line. A file can come with the component, from `files` of the agent in `golem.yaml`, or be one that the agent writes itself:
+`files:` in `@golem.Actor(..)` maps paths under the mount to files of the actor, `"/about.txt=/web/about.txt"` above, separated by commas. A `GET` of such a path answers with the file as it is at that moment, with a `Content-Type` from its name. `file_headers:` adds headers, one on each line. A file can come with the component, from `files` of the actor in `golem.yaml`, or be one that the actor writes itself:
 
 <!-- snippet: docs/snippets/web/golem.yaml#press -->
 ```yaml

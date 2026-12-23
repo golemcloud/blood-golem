@@ -1,6 +1,6 @@
 ---
 name: golem-cli-structured-output
-description: "Makes the golem CLI print JSON, YAML or TOON for scripts and coding agents, and explains how to parse it, including the result of a call to a Blood agent. Use when writing a script, test or tool that reads golem output, or when asked for machine-readable output of agent list, invoke, oplog or deploy."
+description: "Makes the golem CLI print JSON, YAML or TOON for scripts and coding agents, and explains how to parse it, including the result of a call to a Blood actor (agent). Use when writing a script, test or tool that reads golem output, or when asked for machine-readable output of actor list, invoke, oplog or deploy."
 ---
 
 # Structured output of the golem CLI
@@ -8,9 +8,9 @@ description: "Makes the golem CLI print JSON, YAML or TOON for scripts and codin
 The global flag `--format` (`-F`) goes before the command:
 
 ```shell
-golem --format json agent list
-golem --format json agent invoke -n 'Shelf("pantry")' take '"tea"' 0
-golem --format toon agent get 'Shelf("pantry")'
+golem --format json actor list
+golem --format json actor invoke -n 'Shelf("pantry")' take '"tea"' 0
+golem --format toon actor get 'Shelf("pantry")'
 ```
 
 Formats: `json`, `pretty-json`, `yaml`, `pretty-yaml`, `toon`, `text`. Parse stdout only; progress and messages go to stderr.
@@ -19,7 +19,7 @@ Formats: `json`, `pretty-json`, `yaml`, `pretty-yaml`, `toon`, `text`. Parse std
 
 Branch on it before reading other fields: `agent.list`, `agent.get`, `agent.invoke`, `agent.stream`, `agent.oplog`, `deploy`, `plugin.list`, and more. `golem output-schema --types` lists them all, and `golem output-schema --type agent.invoke` prints the JSON Schema of one, with `x-golem-command` and `x-golem-output-mode` (`single`, `stream` or `multi-document`).
 
-## Results of Blood agents
+## Results of Blood actors
 
 `agent.invoke` has three fields for the result:
 
@@ -37,11 +37,11 @@ A method with `fails { .. }` gives `kind: "result"` with `tag: "ok"` or `tag: "e
 
 ## Several documents
 
-- Without `-n`, `agent invoke` also prints the agent's stream as `agent.stream` documents (`kind`: `invocation-started`, `log`, `stdout`, `stderr`, `invocation-finished`, `stream-closed`) before `agent.invoke`.
-- `agent stream` and `agent oplog` print one document per event or entry.
+- Without `-n`, `actor invoke` also prints the actor's stream as `agent.stream` documents (`kind`: `invocation-started`, `log`, `stdout`, `stderr`, `invocation-finished`, `stream-closed`) before `agent.invoke`.
+- `actor stream` and `actor oplog` print one document per event or entry.
 - `deploy` can print `deploy.diff`, `deploy.plan` and others before a final `deploy`.
 
-With `json`, each document is one line; read stdout line by line. With `toon`, each document stands between the lines `@toon` and `@end`. `agent list --refresh` works only with text.
+With `json`, each document is one line; read stdout line by line. With `toon`, each document stands between the lines `@toon` and `@end`. `actor list --refresh` works only with text.
 
 ## Secrets
 

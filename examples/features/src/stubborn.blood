@@ -1,5 +1,5 @@
-/// Trying again under a retry policy, and looking at what surrounds an agent:
-/// the rules in force, open spans, and the ids of components and agents.
+/// Trying again under a retry policy, and looking at what surrounds an actor:
+/// the rules in force, open spans, and the ids of components and actors.
 namespace features;
 
 /// A failure with a code, as an HTTP client would report it.
@@ -9,7 +9,7 @@ pub struct Refusal { pub code: u16 }
 @derive(golem.Schema)
 pub struct Attempts { pub made: u32, pub ended: str }
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Stubborn {
     fn new(name: str) -> str
 
@@ -32,9 +32,9 @@ pub service Stubborn {
     /// `size` and `outer` as seen from there, and whether the times make sense.
     fn spans(state: str) -> (u64, Vec<(str, str)>, Option<str>, Option<str>, bool)
 
-    /// Whether the component exists, whether the agent has an id, and whether
-    /// the agent exists.
-    fn look_up(state: str, component: str, agent: str) -> (bool, bool, bool)
+    /// Whether the component exists, whether the actor has an id, and whether
+    /// the actor exists.
+    fn look_up(state: str, component: str, actor: str) -> (bool, bool, bool)
 
     /// Turns two raw log entries into readable ones.
     fn readable(state: str) -> Vec<(u64, str)> fails { Broken }
@@ -162,11 +162,11 @@ pub layer Stubborn.Live: Stubborn needs { golem.Api, std.Log } {
 
     fn spans(state: str) -> (u64, Vec<(str, str)>, Option<str>, Option<str>, bool) { span_report() }
 
-    fn look_up(state: str, component: str, agent: str) -> (bool, bool, bool) {
+    fn look_up(state: str, component: str, actor: str) -> (bool, bool, bool) {
         (
             golem.component_id(component) is .Some(_),
-            golem.agent_id(component, agent) is .Some(_),
-            golem.existing_agent_id(component, agent) is .Some(_),
+            golem.actor_id(component, actor) is .Some(_),
+            golem.existing_actor_id(component, actor) is .Some(_),
         )
     }
 

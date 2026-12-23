@@ -20,7 +20,7 @@ pub layer Order.Live: Order needs { golem.Api } {
         defer golem.Webhook.close(move hook)
         request_payment(mut cx.io, hook.url())?
 
-        // Golem unloads the agent while it waits. A crash changes nothing.
+        // Golem unloads the actor while it waits. A crash changes nothing.
         let payment = hook.start()
         defer golem.PromiseWait.close(move payment)
         let deadline = golem.Timer.after(std.time.seconds(3 * 24 * 60 * 60))

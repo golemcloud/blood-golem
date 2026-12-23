@@ -14,13 +14,13 @@ Find the failing step first. Lines that start with `sh |` come from `golem-blood
 | `golem-blood: line 30: blood: command not found` | Put Blood on the `PATH` of the shell that runs `golem`. |
 | `golem-blood: could not download https://github.com/WebAssembly/binaryen/...` | The first build downloads Binaryen and wasm-tools with `curl`. Fix the network, or set `WASM_OPT` and `WASM_TOOLS` to installed copies. |
 
-## Every agent needs three lines in main.blood
+## Every actor needs three lines in main.blood
 
-`src/main.blood` connects the agents to Golem. An agent `Shelf` appears in `needs` of `App`, in a `Shelf.serve(mut call)?` line, and with its layer `Shelf.Live` in the last `provide`:
+`src/main.blood` connects the actors to Golem. An actor `Shelf` appears in `needs` of `App`, in a `Shelf.serve(mut call)?` line, and with its layer `Shelf.Live` in the last `provide`:
 
 <!-- snippet: docs/snippets/cli/src/main.blood#main -->
 ```blood
-/// The entry point of the component. For another agent, add it to `needs` and `serve` of
+/// The entry point of the component. For another actor, add it to `needs` and `serve` of
 /// `App`, and its layer to the last `provide`.
 namespace docs_cli.main;
 
@@ -50,7 +50,7 @@ missing_provider: layer `broken_desk.main.App` needs `broken_desk.extra.Pantry`
 
 Add `Pantry.Live` to the last `provide`.
 
-A missing `serve` line is worse: the component compiles, `golem.problems()` finds nothing, and the deployment succeeds. Golem only learns about an agent from `serve`, so a call fails with `Agent type Pantry is not found in the selected deployment`, and `golem agent-type list` does not show `Pantry`. Add the `serve` line.
+A missing `serve` line is worse: the component compiles, `golem.problems()` finds nothing, and the deployment succeeds. Golem only learns about an actor from `serve`, so a call fails with `Agent type Pantry is not found in the selected deployment`, and `golem actor-type list` does not show `Pantry`. Add the `serve` line.
 
 ## A closure in a method that returns str does not compile
 
@@ -70,22 +70,22 @@ fn summary() -> str {
 
 There are two workarounds. Move the body into a free function with `needs { golem.Api }` and call that function from the method, or return a struct that holds the string. The bug needs a return type of exactly `str`.
 
-## Golem refuses some agents that compile
+## Golem refuses some actors that compile
 
 The template's test `Golem takes this component` in `src/main_tests.blood` calls `golem.problems()`, which reports what Golem would refuse. It only asserts that the list is empty; to read the messages, print them first with `for p in problems { dbg(p.clone()) }`. See [Testing](./testing.md).
 
-- Two services with the same name: the test says ``the agents: the name `Counter` is taken already``, and a deployment says `Multiple agent types with the same name: Counter (DUPLICATE_AGENT_TYPE_NAME)`. This also happens when the two services are in different components, because the agent type name is the service name without its namespace. Rename one.
-- `this package has no golem.LogProcessor, but it is built as 'log-processor'`: the component in `golem.yaml` uses `templates: blood-log-processor`, but its code has agents. Agents need `templates: blood`; a log processor needs `templates: blood-log-processor`.
+- Two services with the same name: the test says ``the actors: the name `Counter` is taken already``, and a deployment says `Multiple agent types with the same name: Counter (DUPLICATE_AGENT_TYPE_NAME)`. This also happens when the two services are in different components, because the actor type name is the service name without its namespace. Rename one.
+- `this package has no golem.LogProcessor, but it is built as 'log-processor'`: the component in `golem.yaml` uses `templates: blood-log-processor`, but its code has actors. Actors need `templates: blood`; a log processor needs `templates: blood-log-processor`.
 
-## golem.yaml names agents that the code lacks
+## golem.yaml names actors that the code lacks
 
-`agents:` and `httpApi` in `golem.yaml` refer to agent types by name. After a rename, the old name stays there:
+`agents:` and `httpApi` in `golem.yaml` refer to actor types by name. After a rename, the old name stays there:
 
 ```text
 [BindingReferences/UnknownAgentReference] Manifest declares an agent that is not exported by any component
 ```
 
-For `httpApi` the deployment fails with `HTTP_API_MISSING_AGENT_TYPE`. Correct the name. The opposite case gives no error: an agent that is missing from `agents:` works, and an agent that is missing from `httpApi` deploys, but its routes answer 404.
+For `httpApi` the deployment fails with `HTTP_API_MISSING_AGENT_TYPE`. Correct the name. The opposite case gives no error: an actor that is missing from `agents:` works, and an actor that is missing from `httpApi` deploys, but its routes answer 404.
 
 An unknown field in `golem.yaml` stops every command with ``unknown field `colour`, expected one of ...``, which lists the allowed fields.
 
@@ -93,7 +93,7 @@ An unknown field in `golem.yaml` stops every command with ``unknown field `colou
 
 - `{{PANTRY_DISTRICT}}` in an `env` value with no such variable in the shell: the build stops with `undefined value` and `missing: PANTRY_DISTRICT`. Export the variable before `golem deploy`.
 - `Found duplicated IFS targets`, or `Found conflicting archive mapping for source`: two `files` entries write the same `targetPath`. Keep one.
-- An agent keeps the environment variables it was created with. Only new agents see a changed value.
+- An actor keeps the environment variables it was created with. Only new actors see a changed value.
 - ``the git working tree has uncommitted changes and `allowDirty` is false``: the deployment version comes from Git. Commit first, or set `allowDirty: true`.
 
 `golem component manifest-trace APP:COMPONENT` shows which layer of `golem.yaml` set each value of `env`, `files`, `plugins`, `config` and `build`.
@@ -115,7 +115,7 @@ An unknown field in `golem.yaml` stops every command with ``unknown field `colou
 
 | Message | Cause |
 |---|---|
-| `Worker already exists` | `golem agent new` for an agent ID that exists. Calls create agents on their own; `agent new` is only needed for an agent without calls. |
+| `Worker already exists` | `golem actor new` for an actor ID that exists. Calls create actors on their own; `actor new` is only needed for an actor without calls. |
 | `Plugin desk-watcher/1 is not available in this environment` | The plugin is registered but not granted to the environment. |
 | `golem-blood: a name has small letters, digits and _, but not: Bad-Name` | `./golem-blood component` takes names like `billing`. |
 | `../other-desk already has a golem.yaml` | `golem-blood new` makes only new applications; use `./golem-blood component` inside an existing one. |

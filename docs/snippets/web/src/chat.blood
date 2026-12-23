@@ -1,9 +1,9 @@
-/// WebSocket connections from an agent to a server.
+/// WebSocket connections from an actor to a server.
 namespace docs_web;
 
 // snippet: chat
 /// Talks to a chat server over a WebSocket.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Chat {
     fn new(room: str) -> Vec<str>
 

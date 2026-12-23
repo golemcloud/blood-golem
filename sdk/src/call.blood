@@ -1,11 +1,11 @@
-/// One request from Golem to the component. Derived `serve` functions answer it.
+/// One request from Golem to the component. The derived Blood functions `serve` answer it.
 namespace golem;
 
-/// The agent that this instance runs.
-pub struct Running { pub agent: str, pub state: u64, pub principal: golem.agent.common.Principal }
+/// The actor that this instance runs.
+pub struct Running { pub actor: str, pub state: u64, pub principal: golem.agent.common.Principal }
 
 pub enum Request {
-    /// List the agent types.
+    /// List the actor types.
     Describe,
     Start,
     Invoke { method: str },
@@ -13,24 +13,24 @@ pub enum Request {
     /// Build the state from a snapshot.
     Load { json: bool },
 
-    /// List the tools.
-    DescribeTools,
-    /// Run a command of a tool. `sdk/src/tool.blood` has the rest.
-    RunTool,
+    /// List the functions.
+    DescribeFunctions,
+    /// Run a command of a function. `sdk/src/function.blood` has the rest.
+    RunFunction,
 
     /// List the middleware.
     DescribeMiddleware,
-    /// Handle a call to a tool. `sdk/src/middleware.blood` has the rest.
+    /// Handle a call to a function. `sdk/src/middleware.blood` has the rest.
     RunMiddleware,
 
     /// List the log processors.
     DescribeLogProcessors,
-    /// Read a part of another agent's log. `sdk/src/log_processor.blood` has the rest.
+    /// Read a part of another actor's log. `sdk/src/log_processor.blood` has the rest.
     ProcessLog,
 }
 
 pub enum Reply {
-    /// No agent answered.
+    /// No actor answered.
     Nothing,
     Value(Option<golem.core.types.SchemaValueTree>),
     Error(golem.agent.common.AgentError),
@@ -53,21 +53,21 @@ fn Reply.close(move r: Reply) needs { golem.Api } {
 
 pub linear struct Call {
     priv request: Request,
-    /// The agent type or the tool that is called.
-    priv agent: str,
+    /// The actor type or the function that is called.
+    priv actor: str,
     priv input: golem.core.types.SchemaValueTree,
     priv principal: golem.agent.common.Principal,
     priv state: u64,
     priv snapshot: Vec<u8>,
     priv types: Vec<golem.agent.common.AgentType>,
     priv reply: Reply,
-    priv tool: ToolPart,
+    priv function: FunctionPart,
     priv log: Option<LogBatch>,
 }
 
 pub fn Call.new(
     move request: Request,
-    agent: str,
+    actor: str,
     move input: golem.core.types.SchemaValueTree,
     principal: golem.agent.common.Principal,
     state: u64,
@@ -75,55 +75,55 @@ pub fn Call.new(
 ) -> Call {
     Call {
         request,
-        agent: agent.clone(),
+        actor: actor.clone(),
         input,
         principal: principal.clone(),
         state,
         snapshot,
         types: [],
         reply: .Nothing,
-        tool: ToolPart.none(),
+        function: FunctionPart.none(),
         log: .None,
     }
 }
 
-/// A call of the tool `name`, or of a middleware around one.
-pub fn Call.of_tool(
+/// A call of the function `name`, or of a middleware around one.
+pub fn Call.of_function(
     name: str,
     move input: golem.core.types.SchemaValueTree,
     principal: golem.agent.common.Principal,
-    move tool: ToolPart,
+    move function: FunctionPart,
 ) -> Call {
     Call {
-        request: if tool.wrap.is_some() { .RunMiddleware } else { .RunTool },
-        agent: name.clone(),
+        request: if function.wrap.is_some() { .RunMiddleware } else { .RunFunction },
+        actor: name.clone(),
         input,
         principal: principal.clone(),
         state: 0,
         snapshot: [],
         types: [],
         reply: .Nothing,
-        tool,
+        function,
         log: .None,
     }
 }
 
 /// Ends the call and returns the answer and the described types.
 pub fn Call.finish(move c: Call) -> (Reply, Vec<golem.agent.common.AgentType>) needs { golem.Api } {
-    let Call { input, reply, types, tool, log, .. } = move c
+    let Call { input, reply, types, function, log, .. } = move c
     golem.core.types.SchemaValueTree.close(move input)
     close_batch(move log)
-    ToolPart.close(move tool)
+    FunctionPart.close(move function)
     (move reply, move types)
 }
 
-/// Ends the call of a tool and returns what `answer_tool` still needs.
-fn Call.finish_tool(move c: Call) -> ToolPart needs { golem.Api } {
-    let Call { input, reply, tool, log, .. } = move c
+/// Ends the call of a function and returns what `answer_function` still needs.
+fn Call.finish_function(move c: Call) -> FunctionPart needs { golem.Api } {
+    let Call { input, reply, function, log, .. } = move c
     golem.core.types.SchemaValueTree.close(move input)
     close_batch(move log)
     Reply.close(move reply)
-    move tool
+    move function
 }
 
 fn Call.answer(mut c: Call, move r: Reply) needs { golem.Api } {
@@ -132,24 +132,24 @@ fn Call.answer(mut c: Call, move r: Reply) needs { golem.Api } {
 
 // ---- called by derived code
 
-/// What the agent `name` has to do: 0 describe, 1 start, 2 invoke, 3 save,
+/// What the actor `name` has to do: 0 describe, 1 start, 2 invoke, 3 save,
 /// 4 load, 5 nothing. It declares a failure so that every `serve` can fail in
-/// the same way, whether or not the agent waits.
+/// the same way, whether or not the actor waits.
 pub fn Call.step(c: Call, name: str) -> u32 fails { Cancelled } {
     if c.request is .Describe { return 0 }
-    if c.agent != name { return 5 }
+    if c.actor != name { return 5 }
     match c.request {
         .Describe => 0,
         .Start => 1,
         .Invoke { .. } => 2,
         .Save => 3,
         .Load { .. } => 4,
-        .DescribeTools | .RunTool | .DescribeMiddleware | .RunMiddleware | .DescribeLogProcessors | .ProcessLog => 5,
+        .DescribeFunctions | .RunFunction | .DescribeMiddleware | .RunMiddleware | .DescribeLogProcessors | .ProcessLog => 5,
     }
 }
 
 pub fn Call.method(c: Call) -> str { match c.request { .Invoke { method } => method.clone(), _ => "" } }
-pub fn Call.describe(mut c: Call, move info: AgentInfo) { c.types.push(info.finish()) }
+pub fn Call.describe(mut c: Call, move info: ActorInfo) { c.types.push(info.finish()) }
 pub fn Call.caller(c: Call) -> golem.agent.common.Principal { c.principal.clone() }
 
 /// Argument `i` of `n`.
@@ -188,11 +188,11 @@ pub fn Call.no_args(c: Call) fails { BadValue } {
 
 pub fn Call.unknown_method(mut c: Call) needs { golem.Api } {
     let m = c.method()
-    c.answer(.Error(.InvalidMethod("${c.agent} has no method ${m}")))
+    c.answer(.Error(.InvalidMethod("${c.actor} has no method ${m}")))
 }
 
 pub fn Call.bad_input(mut c: Call, why: str) needs { golem.Api } {
-    if c.request is .RunTool || c.request is .RunMiddleware { c.end_tool(.Failed(.InvalidInput(why.clone()))); return }
+    if c.request is .RunFunction || c.request is .RunMiddleware { c.end_function(.Failed(.InvalidInput(why.clone()))); return }
     let r = if c.request is .Load { .. } {
         Reply.BadSnapshot(why.clone())
     } else {
@@ -248,11 +248,11 @@ pub fn Call.reply_ok<T: Schema + ?Discard>(mut c: Call, move v: T) needs { golem
     c.answer(.Value(.Some(success_tree(move v))))
 }
 
-/// A failing `new` has no result to put its failure in, so it becomes an agent error.
+/// A failing `new` has no result to put its failure in, so it becomes an actor error.
 pub fn Call.reply_err<E: Schema>(mut c: Call, e: E, case: u32, of: u32) needs { golem.Api } {
     if golem.Rt.has_returned() != 0 {
         let v = typed_value(e)
-        stop_agent("${c.agent}.${c.method()} failed after it had answered: ${show_value(v.graph, v.value)}")
+        stop_actor("${c.actor}.${c.method()} failed after it had answered: ${show_value(v.graph, v.value)}")
         golem.core.types.TypedSchemaValue.close(move v)
     }
     if c.request is .Start { c.answer(.Error(.CustomError(typed_value(e)))) }
@@ -262,10 +262,10 @@ pub fn Call.reply_err<E: Schema>(mut c: Call, e: E, case: u32, of: u32) needs { 
 /// Called when a method with a `golem.Answer` has ended.
 pub fn Call.check_answered(mut c: Call) needs { golem.Api } {
     if golem.Rt.has_returned() != 0 { return }
-    c.answer(.Error(.InvalidMethod("${c.agent}.${c.method()} ended without an answer")))
+    c.answer(.Error(.InvalidMethod("${c.actor}.${c.method()} ended without an answer")))
 }
 
-// Snapshots. The state is JSON unless the agent brings its own format.
+// Snapshots. The state is JSON unless the actor brings its own format.
 
 /// The state in JSON, after making sure that it can be read again. JSON has no
 /// NaN and no infinity: Blood writes them as `null`, which is no number.
@@ -278,7 +278,7 @@ pub fn json_state<S: std.Json>(s: S) -> str fails { BadValue } {
 }
 
 /// Whose state it is, for messages. A log processor has no name.
-fn Call.owner(c: Call) -> str { if c.agent.is_empty() { "the log processor" } else { c.agent.clone() } }
+fn Call.owner(c: Call) -> str { if c.actor.is_empty() { "the log processor" } else { c.actor.clone() } }
 
 pub fn Call.saved_json<S: std.Json>(mut c: Call, s: S) needs { golem.Api } {
     let text = json_state(s) catch { BadValue { reason } => {
@@ -321,7 +321,7 @@ pub fn answer(move c: Call) -> (
     (move reply, move types)
 }
 
-/// An environment variable of the agent.
+/// An environment variable of the actor.
 pub fn env(name: str) -> Option<str> needs { golem.Api } {
     for kv in golem.wasi.cli.environment.v0_3_0.get_environment() { if kv.0 == name { return .Some(kv.1.clone()) } }
     .None

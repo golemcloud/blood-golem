@@ -1,11 +1,11 @@
-/// Values that agents exchange: how a Blood type is described to Golem, and how
+/// Values that actors exchange: how a Blood type is described to Golem, and how
 /// its values travel.
 namespace golem;
 
 /// A value from a caller that does not have the expected shape.
 pub struct BadValue { pub reason: str }
 
-/// Collects the types that an agent, tool or config mentions.
+/// Collects the types that an actor, function or config mentions.
 pub struct TypeGraph {
     priv nodes: Vec<golem.core.types.SchemaTypeNode> = []
     priv defs: Vec<golem.core.types.SchemaTypeDef> = []
@@ -182,7 +182,7 @@ pub fn from_tree<T: Schema + ?Discard>(t: golem.core.types.SchemaValueTree) -> T
 /// How deep a value may be, where an option or a list counts as one.
 ///
 /// The functions that read and write a value call each other once for each level.
-/// Inside of an agent they have a stack of 256 KB, and a value can come from
+/// Inside of an actor they have a stack of 256 KB, and a value can come from
 /// anybody. The ones for JSON take at most 1.5 KB for a level, which
 /// `tools.frames` (in `tools/`) can measure. So this leaves a quarter of the stack to the rest.
 const MOST_LEVELS: u32 = 128

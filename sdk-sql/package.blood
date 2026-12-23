@@ -1,6 +1,6 @@
-/// Databases for Golem agents. Connects Blood's own `sql` package to the
+/// Databases for Golem actors. Connects Blood's own `sql` package to the
 /// Postgres, MySQL and Ignite clients of Golem, so libraries that ask for
-/// `sql.Db` work inside agents without a change.
+/// `sql.Db` work inside actors without a change.
 Package {
     name: "golem.sql"
     deps: [

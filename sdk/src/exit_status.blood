@@ -1,8 +1,10 @@
-/// The exit status of a tool that stands for a program.
+/// The exit status of a function that stands for a program.
+///
+/// Golem and its shell recognize the type by its full name, so it stays in `golem.tool`.
 namespace golem.tool;
 
 /// As the result of a command, this is the status that a shell sees, as in the
-/// built-in tool `bash`. Any other result is printed there, with the status 0.
+/// built-in function `bash`. Any other result is printed there, with the status 0.
 ///
 /// ```
 /// fn run(mut io: golem.Io, script: str) -> golem.tool.ProcessExitStatus fails { golem.Cancelled }

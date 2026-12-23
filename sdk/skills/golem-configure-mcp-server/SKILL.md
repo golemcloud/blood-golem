@@ -1,11 +1,11 @@
 ---
 name: golem-configure-mcp-server
-description: "Exposes Blood agents as an MCP server with the mcp section of golem.yaml, and tests it with curl. Use when the user wants Claude, an IDE or another MCP client to use their agents as tools or resources, asks for an MCP endpoint, or when MCP tools are missing or get wrong arguments."
+description: "Exposes Blood actors (agents) as an MCP server with the mcp section of golem.yaml, and tests it with curl. Use when the user wants Claude, an IDE or another MCP client to use their actors as MCP tools or resources, asks for an MCP endpoint, or when MCP tools are missing or get wrong arguments."
 ---
 
-# Blood agents as an MCP server
+# Blood actors as an MCP server
 
-Golem turns the methods of listed agents into MCP tools and resources; the Blood code needs nothing extra.
+Golem turns the methods of listed actors into MCP tools and resources; the Blood code needs nothing extra.
 
 ```yaml
 mcp:
@@ -20,13 +20,13 @@ After `golem deploy --yes` the server speaks the Streamable HTTP transport at `/
 
 ## How methods map
 
-- A method with parameters, or one without `@golem.read_only`, becomes a tool named `Agent-method`, in the Blood spelling: `Shelf-take`, `Shelf-put`. The arguments of `new` are added to its input: `{"name": "pantry", "item": "tea", "count": 1}`.
+- A method with parameters, or one without `@golem.read_only`, becomes an MCP tool named `Agent-method`, in the Blood spelling: `Shelf-take`, `Shelf-put`. The arguments of `new` are added to its input: `{"name": "pantry", "item": "tea", "count": 1}`.
 - A `@golem.read_only` method without parameters becomes a resource template: `golem://Shelf/district/{name}`.
 - Doc comments of the methods become the descriptions.
 
 ## Gotcha: parameter names
 
-Constructor and method parameters share one input object. When a method has a parameter with the same name as a parameter of `new` (both `name`, say), the tool gets only one field, and the method receives the constructor's value. Seen with Golem 1.6.5: `Shelf-take` with `take(name: str, ..)` took the item named like the shelf. Give method parameters other names than those of `new`.
+Constructor and method parameters share one input object. When a method has a parameter with the same name as a parameter of `new` (both `name`, say), the MCP tool gets only one field, and the method receives the constructor's value. Seen with Golem 1.6.5: `Shelf-take` with `take(name: str, ..)` took the item named like the shelf. Give method parameters other names than those of `new`.
 
 ## Trying it with curl
 
@@ -44,4 +44,4 @@ Answers come as server-sent events (`data: {...}`). A result of a method with `f
 
 ## Sign-in
 
-An agent entry can take `securityScheme: NAME` for OAuth, created with `golem api security-scheme create` (load `golem-configure-api-domain`).
+An actor entry can take `securityScheme: NAME` for OAuth, created with `golem api security-scheme create` (load `golem-configure-api-domain`).

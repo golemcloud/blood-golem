@@ -1,6 +1,6 @@
 # HTTP endpoints
 
-An agent with a mount path answers HTTP requests: each method with a verb attribute becomes an endpoint, and Golem turns the request into a call and the result into a response. Browsers, `curl` and other services can then use the agent without a Golem client.
+An actor with a mount path answers HTTP requests: each method with a verb attribute becomes an endpoint, and Golem turns the request into a call and the result into a response. Browsers, `curl` and other services can then use the actor without a Golem client.
 
 ## A task board over HTTP
 
@@ -21,13 +21,13 @@ pub struct Task {
 pub struct NoTask { pub id: u32 }
 ```
 
-The agent says where it lives and which methods are endpoints:
+The actor says where it lives and which methods are endpoints:
 
 <!-- snippet: docs/snippets/web/src/board.blood#board -->
 ```blood
-/// A list of tasks. Each board name is an agent of its own.
-@derive(golem.Agent)
-@golem.Agent(mount: "/boards/{name}")
+/// A list of tasks. Each board name is an actor of its own.
+@derive(golem.Actor)
+@golem.Actor(mount: "/boards/{name}")
 pub service Board {
     /// `{name}` in the mount path is this parameter.
     fn new(name: str) -> Vec<Task>
@@ -54,7 +54,7 @@ pub service Board {
 }
 ```
 
-How it works is no different from an agent without HTTP:
+How it works is no different from an actor without HTTP:
 
 <!-- snippet: docs/snippets/web/src/board.blood#live -->
 ```blood
@@ -91,7 +91,7 @@ pub layer Board.Live: Board {
 }
 ```
 
-The agent goes into `golem.yaml` twice: under `agents`, and under `httpApi` for the domain that serves it.
+The actor goes into `golem.yaml` twice: under `agents`, and under `httpApi` for the domain that serves it.
 
 <!-- snippet: docs/snippets/web/golem.yaml#deployment -->
 ```yaml
@@ -125,9 +125,9 @@ $ curl -X POST http://docs-web.localhost:9006/boards/home/tasks/1/done
 {"done":true,"id":1,"title":"buy milk"}
 ```
 
-## The mount path chooses the agent
+## The mount path chooses the actor
 
-`mount` is the start of every URL of the agent, and each parameter of `new` is a part of it. `/boards/home/tasks` goes to the agent `Board("home")`, which Golem creates at the first request. The mount cannot contain a query or a `{*rest}` part, and it has to name every parameter of `new`; otherwise the agent does not compile:
+`mount` is the start of every URL of the actor, and each parameter of `new` is a part of it. `/boards/home/tasks` goes to the actor `Board("home")`, which Golem creates at the first request. The mount cannot contain a query or a `{*rest}` part, and it has to name every parameter of `new`; otherwise the actor does not compile:
 
 ```text
 mount: `/boards` has to contain {name}
@@ -155,7 +155,7 @@ Parameters that the path, the query and the headers do not name come from the bo
 
 A `get` or `head` endpoint cannot have body parameters, and the deriver says so. Golem writes `u64` and `i64` as JSON strings, in requests and in answers: `{"cents": "1250"}`.
 
-The first parameter of a method is the state of the agent, and callers never pass it.
+The first parameter of a method is the state of the actor, and callers never pass it.
 
 ## The result decides the status
 
@@ -171,27 +171,27 @@ The first parameter of a method is the state of the agent, and callers never pas
 
 ## The command line calls the same methods
 
-`golem agent invoke` takes one argument for each parameter, whether it comes from the path or the body over HTTP:
+`golem actor invoke` takes one argument for each parameter, whether it comes from the path or the body over HTTP:
 
 ```shell
-golem agent invoke 'Board("home")' add '"buy milk"'
-golem agent invoke 'Board("home")' finish 7     # { error: { id: 7 } }
+golem actor invoke 'Board("home")' add '"buy milk"'
+golem actor invoke 'Board("home")' finish 7     # { error: { id: 7 } }
 ```
 
 ## Golem describes every endpoint in OpenAPI
 
 `http://docs-web.localhost:9006/openapi.json` is an OpenAPI document with all endpoints of the domain, with their parameters and types.
 
-## A fresh agent for each request
+## A fresh actor for each request
 
-An agent runs one call after the other. For requests that share no state, `ephemeral: true` creates a new agent for each request, so that they do not wait for each other, and Golem keeps nothing of it afterwards:
+An actor runs one call after the other. For requests that share no state, `ephemeral: true` creates a new actor for each request, so that they do not wait for each other, and Golem keeps nothing of it afterwards:
 
 <!-- snippet: docs/snippets/web/src/board.blood#phantom -->
 ```blood
-/// Every request gets a new agent of its own, so requests run in parallel, and Golem
+/// Every request gets a new actor of its own, so requests run in parallel, and Golem
 /// keeps nothing of it afterwards. Its state starts fresh each time.
-@derive(golem.Agent)
-@golem.Agent(mount: "/previews/{page}", ephemeral: true)
+@derive(golem.Actor)
+@golem.Actor(mount: "/previews/{page}", ephemeral: true)
 pub service Preview {
     fn new(page: str) -> u32
 
@@ -209,19 +209,19 @@ pub layer Preview.Live: Preview {
 }
 ```
 
-Every `POST /previews/home/render` answers `(render 1)`, since its agent is new.
+Every `POST /previews/home/render` answers `(render 1)`, since its actor is new.
 
-`phantom: true` also gives each request a new agent, but a durable one: it stays, with its state and its log, and `golem agent list` shows one `Preview("home")[<uuid>]` for each request that was ever made. Use `ephemeral: true` when nothing has to remain.
+`phantom: true` also gives each request a new actor, but a durable one: it stays, with its state and its log, and `golem actor list` shows one `Preview("home")[<uuid>]` for each request that was ever made. Use `ephemeral: true` when nothing has to remain.
 
-`phantom_id` makes phantoms that stay on purpose. It names a query parameter, `"?desk"` here, whose value chooses the phantom, and `phantom_id_optional: true` sends a request without it to the plain agent:
+`phantom_id` makes phantoms that stay on purpose. It names a query parameter, `"?desk"` here, whose value chooses the phantom, and `phantom_id_optional: true` sends a request without it to the plain actor:
 
 <!-- snippet: docs/snippets/web/src/board.blood#desk -->
 ```blood
 /// The desks of one office. `?desk=<uuid>` chooses a phantom of its own for that
 /// desk, which stays and keeps its count. A request without `desk` goes to the
 /// office itself. The value has to be a UUID.
-@derive(golem.Agent)
-@golem.Agent(mount: "/offices/{office}", phantom_id: "?desk", phantom_id_optional: true)
+@derive(golem.Actor)
+@golem.Actor(mount: "/offices/{office}", phantom_id: "?desk", phantom_id_optional: true)
 pub service Desk {
     fn new(office: str) -> u64
 

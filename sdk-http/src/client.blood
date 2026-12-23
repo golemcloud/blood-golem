@@ -4,10 +4,10 @@
 /// provide { golem.Machine, golem.http.Live(golem.http.Config {}), Shop.Live, App } { .. }
 /// ```
 ///
-/// Agents and libraries then use `http.Client.get(url)?` and the rest of
+/// Actors and libraries then use `http.Client.get(url)?` and the rest of
 /// Blood's client, together with its layers for retries, redirects and cookies.
 ///
-/// `http.Client` has no `golem.Io`, so it stops the whole agent while it waits.
+/// `http.Client` has no `golem.Io`, so it stops the whole actor while it waits.
 /// `golem.HttpRequest` lets other invocations run in the meantime.
 namespace golem.http;
 
@@ -95,7 +95,7 @@ fn problem(e: golem.HttpError, waiting_for: http.TimeoutPhase) -> http.RequestEr
         .NoConnection(why) => .Connect { detail: why.clone() },
         .Untrusted(why) => .Tls { kind: .Handshake, detail: why.clone() },
         .BadRequest(why) | .Failed(why) => .Transport { detail: why.clone() },
-        .Denied => .Transport { detail: "the agent may not talk to this server" },
+        .Denied => .Transport { detail: "the actor may not talk to this server" },
         .BadResponse(why) => match waiting_for {
             .Idle => .BodyRead { detail: why.clone() },
             _ => .Transport { detail: why.clone() },

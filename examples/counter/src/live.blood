@@ -1,4 +1,4 @@
-/// How the counter works. The agent's interface is in `counter.blood`.
+/// How the counter works. The actor's interface is in `counter.blood`.
 namespace counter;
 
 /// The largest step that the counter accepts.

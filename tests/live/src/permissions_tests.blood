@@ -6,7 +6,7 @@ namespace live;
 test "permissions/cards" {
     provide { std.sys.Host, Watched("permissions/cards") } {
         let now = std.sys.Clock.wall().ns / 1_000_000_000
-        let report = agent("Guard")?.call("cards", [])?
+        let report = actor("Guard")?.call("cards", [])?
         let ends = std.time.parse_rfc3339(field(report, ["expires"])?)?.ns / 1_000_000_000
         let left = ends - now
         ok("the card ends after ${left} s", left > 3600 - 120 && left < 3600 + 120)?
@@ -19,7 +19,7 @@ test "permissions/cards" {
 /// Permissions are at least about what golem.yaml of the example mentions.
 test "permissions/classes" {
     provide { std.sys.Host, Watched("permissions/classes") } {
-        let known = items(agent("Guard")?.call("classes", [])?)?
+        let known = items(actor("Guard")?.call("classes", [])?)?
         for class in ["network", "env", "agent", "card", "config", "oplog", "secret"] {
             ok("there is no class `${class}`", known.contains(text(class)))?
         }
@@ -31,7 +31,7 @@ const DENIED: str = r#"{"why": "denied"}"#
 /// The card of a visitor in golem.yaml only lets it find out who it is.
 test "permissions/visitors may not use the network" {
     provide { std.sys.Host, Watched("permissions/visitors may not use the network") } {
-        let v = agent("Visitor")?
+        let v = actor("Visitor")?
         v.expect("wallet", [], r#"["template"]"#)?
         same_json("visit", v.fails_with("visit", [text(helper_url("/item")?)])?, DENIED)?
     }
@@ -43,7 +43,7 @@ fn helper_place() -> str needs { Machine } fails { Wrong } { text("127.0.0.1:${s
 test "permissions/guard lends for one call" {
     provide { std.sys.Host, Watched("permissions/guard lends for one call") } {
         let name = new_name()?
-        let g = agent("Guard")?
+        let g = actor("Guard")?
         let v = named("features", "Visitor", name)?
         g.expect("lend", [text(name), helper_place()?, text("/item")], "200")?
         same_json("visit", v.fails_with("visit", [text(helper_url("/item")?)])?, DENIED)?
@@ -54,6 +54,6 @@ test "permissions/guard lends for one call" {
 /// `give` installs a card, and revokes it after a call.
 test "permissions/guard gives and revokes" {
     provide { std.sys.Host, Watched("permissions/guard gives and revokes") } {
-        agent("Guard")?.expect("give", [text(new_name()?), helper_place()?, text("/item")], r#"["status 200", "denied"]"#)?
+        actor("Guard")?.expect("give", [text(new_name()?), helper_place()?, text("/item")], r#"["status 200", "denied"]"#)?
     }
 }

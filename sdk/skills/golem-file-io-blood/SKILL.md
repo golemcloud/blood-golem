@@ -1,17 +1,17 @@
 ---
 name: golem-file-io-blood
-description: "Reads and writes files in a Blood Golem agent with Blood's own std.sys.Fs, provisions files with golem.yaml, reads environment variables, the clock and random numbers through golem.Machine, and tests file code with std.sys.MemFs. Use when the user asks to read or write files, list directories, use initial files, read environment variables, or run an existing Blood library that uses the file system, in a Blood Golem project."
+description: "Reads and writes files in a Blood Golem actor (agent) with Blood's own std.sys.Fs, provisions files with golem.yaml, reads environment variables, the clock and random numbers through golem.Machine, and tests file code with std.sys.MemFs. Use when the user asks to read or write files, list directories, use initial files, read environment variables, or run an existing Blood library that uses the file system, in a Blood Golem project."
 ---
 
-# Files in Blood agents
+# Files in Blood actors
 
-Use Blood's own `std.sys.Fs`. The layer `golem.Fs` in `golem.Machine` connects it to the agent's file system, so library code with `needs { std.sys.Fs }` runs unchanged. The same holds for `std.sys.Env` (`golem.Env`), `std.sys.Clock`, `std.sys.Random` and `std.sys.Stdio`.
+Use Blood's own `std.sys.Fs`. The layer `golem.Fs` in `golem.Machine` connects it to the actor's file system, so library code with `needs { std.sys.Fs }` runs unchanged. The same holds for `std.sys.Env` (`golem.Env`), `std.sys.Clock`, `std.sys.Random` and `std.sys.Stdio`.
 
 ## What models get wrong
 
 - There is no Golem file API to call: write plain Blood with `std.sys.Fs.read_text`, `write`, `list`, `exists`, `make_dir_all`, `open(path, .Append)` plus `write_all`, `remove`, `rename`, `stat`.
-- The agent's layer lists every service in `needs`, such as `needs { golem.Api, std.sys.Fs, std.sys.Env }`, and the entry point provides `golem.Machine`, as a new application does.
-- Each agent has its own files. They are part of its durable state and survive crashes. Snapshots, and updates by snapshot, of an agent that changes its files need filesystem snapshots on the server. Other agents never see them; share data through storage instead (load `golem-store-data-blood`).
+- The actor's layer lists every service in `needs`, such as `needs { golem.Api, std.sys.Fs, std.sys.Env }`, and the entry point provides `golem.Machine`, as a new application does.
+- Each actor has its own files. They are part of its durable state and survive crashes. Snapshots, and updates by snapshot, of an actor that changes its files need filesystem snapshots on the server. Other actors never see them; share data through storage instead (load `golem-store-data-blood`).
 - Paths start at `/`; relative paths count from `/`. `lock` fails, because nothing else can use the files.
 - `std.sys.Fs.read_text` fails with `std.sys.IoError` or `std.Malformed`; catch both.
 - A file from `golem.yaml` with `permissions: read-only` refuses writes: `/config/rules.txt: Permission denied`.
@@ -72,11 +72,11 @@ agents:
 
 `std.sys.Env.var("NOTEBOOK_OWNER")` answers `.Some("ada")`; `golem.env_var(name)` works without `std.sys.Env`.
 
-## Looking at the files of an agent
+## Looking at the files of an actor
 
 ```shell
-golem agent files 'Notebook("ada")'
-golem agent file-contents 'Notebook("ada")' /notes/monday.txt --output -
+golem actor files 'Notebook("ada")'
+golem actor file-contents 'Notebook("ada")' /notes/monday.txt --output -
 ```
 
 Without `--output`, `file-contents` saves the file in the current directory.

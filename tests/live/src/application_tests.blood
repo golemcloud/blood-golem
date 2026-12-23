@@ -45,7 +45,7 @@ fn edit(path: str, old: str, new: str) needs { Machine } fails { Wrong } {
 }
 
 /// The template works as it is, also over HTTP. It takes other components and log
-/// processors, and moves to another release of the SDK while its agents stay.
+/// processors, and moves to another release of the SDK while its actors stay.
 test "application/from the first to the next release" {
     provide { std.sys.Host, Watched("application/from the first to the next release") } {
         let place = new_place()?

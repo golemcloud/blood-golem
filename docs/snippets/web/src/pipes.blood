@@ -1,10 +1,10 @@
-/// Durable Streams: streams of methods at URLs, and streams at URLs read and written by agents.
+/// Durable Streams: streams of methods at URLs, and streams at URLs read and written by actors.
 namespace docs_web;
 
 // snippet: translator
 /// Its streams have URLs: clients write words to `inbox` and read them back from `outbox`.
-@derive(golem.Agent)
-@golem.Agent(mount: "/translators/{name}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/translators/{name}")
 pub service Translator {
     fn new(name: str) -> u64
 
@@ -59,7 +59,7 @@ pub layer Translator.Live: Translator needs { golem.Api } {
 
 // snippet: archive
 /// Reads and writes durable streams at any URL that speaks the protocol.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Archive {
     fn new(name: str) -> Vec<str>
 
@@ -70,7 +70,7 @@ pub service Archive {
     /// waits for new items with server-sent events instead of long polls.
     fn collect(mut cx: golem.Cx<Vec<str>>, url: str, events: bool) -> Vec<str> fails { golem.Cancelled, FetchFailed }
 
-    /// Turns a durable stream of bytes into a stream of this agent.
+    /// Turns a durable stream of bytes into a stream of this actor.
     fn bytes(mut cx: golem.Cx<Vec<str>>, url: str, mut answer: golem.Answer<golem.Stream<u8>>)
         fails { golem.Cancelled, FetchFailed }
 }
@@ -129,7 +129,7 @@ pub layer Archive.Live: Archive needs { golem.Api } {
         let out = answer.open(mut cx.io)?
         errdefer golem.StreamWriter.abort(move out)
 
-        // After the answer a failure reaches nobody, so it stops the agent.
+        // After the answer a failure reaches nobody, so it stops the actor.
         let _ = input.forward_bytes(mut cx.io, mut out) catch {
             golem.Cancelled {} => fail golem.Cancelled {},
             e => fail stream_failed(e),

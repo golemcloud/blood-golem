@@ -40,8 +40,8 @@ fn groups() -> Vec<Group> {
     [
         Group { name: "offline", apps: [], serial: true, slow: true },
         Group { name: "application", apps: [], server: true, slow: true },
-        // `tools/flood` takes long, and `history` waits for it.
-        Group { name: "tools", apps: ["features"] },
+        // `functions/flood` takes long, and `history` waits for it.
+        Group { name: "functions", apps: ["features"] },
         Group { name: "laboratory", apps: ["features"] },
         Group { name: "machine", apps: ["features"] },
         Group { name: "quotas", apps: ["features"], serial: true },
@@ -53,7 +53,7 @@ fn groups() -> Vec<Group> {
         Group { name: "web", apps: ["features"] },
         Group { name: "streams", apps: ["features"] },
         Group { name: "pipes", apps: ["features"] },
-        // It counts the agents, and deploys again.
+        // It counts the actors, and deploys again.
         Group { name: "history", apps: ["features"], serial: true, needs_quiet: .InItsExamples },
         // Each run of the model has the same directory in /tmp for itself.
         Group { name: "checks", apps: ["checks"], serial: true },

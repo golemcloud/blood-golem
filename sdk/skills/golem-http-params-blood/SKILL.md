@@ -1,6 +1,6 @@
 ---
 name: golem-http-params-blood
-description: Maps parts of an HTTP request to the parameters of a Blood Golem agent method, and its result to the response. Covers path variables, `{*rest}`, query parameters, optional and repeated query values, headers, the JSON body, raw text bodies (`golem.Text`) and raw binary bodies (`golem.Binary`), and what Golem answers when a value does not fit. Use when an endpoint needs a query string, a header, an upload, a plain-text or image body, or when a request gets 400 or 415.
+description: Maps parts of an HTTP request to the parameters of a Blood Golem actor (agent) method, and its result to the response. Covers path variables, `{*rest}`, query parameters, optional and repeated query values, headers, the JSON body, raw text bodies (`golem.Text`) and raw binary bodies (`golem.Binary`), and what Golem answers when a value does not fit. Use when an endpoint needs a query string, a header, an upload, a plain-text or image body, or when a request gets 400 or 415.
 ---
 
 # Where the parameters of an endpoint come from
@@ -9,8 +9,8 @@ A method parameter is filled from the place that names it, and from the JSON bod
 
 <!-- snippet: docs/snippets/web/src/library.blood#library -->
 ```blood
-@derive(golem.Agent)
-@golem.Agent(mount: "/libraries/{city}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/libraries/{city}")
 pub service Library {
     fn new(city: str) -> Vec<Book>
 
@@ -59,8 +59,8 @@ A single body parameter of type `golem.Text` or `golem.Binary` is the whole body
 ```blood
 /// Texts and pictures as they are, not in JSON. It also serves two files: one that
 /// comes with the component, and one that `edition` writes.
-@derive(golem.Agent)
-@golem.Agent(
+@derive(golem.Actor)
+@golem.Actor(
     mount: "/press/{name}",
     cors: "*",
     files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt",
@@ -129,7 +129,7 @@ curl -H 'Content-Type: image/png' --data-binary @logo.png -o flipped.png \
 
 ## Files
 
-`files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt"` in `@golem.Agent(..)` serves files of the agent at paths under the mount, on `GET`, with a `Content-Type` from the name; `file_headers:` adds headers, one per line. A file comes with the component through `files` of the agent in golem.yaml, or the agent writes it (`edition` above). A file that does not exist yet is a 404.
+`files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt"` in `@golem.Actor(..)` serves files of the actor at paths under the mount, on `GET`, with a `Content-Type` from the name; `file_headers:` adds headers, one per line. A file comes with the component through `files` of the actor in golem.yaml, or the actor writes it (`edition` above). A file that does not exist yet is a 404.
 
 <!-- snippet: docs/snippets/web/golem.yaml#press -->
 ```yaml

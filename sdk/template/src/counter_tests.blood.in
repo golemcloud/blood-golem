@@ -3,14 +3,14 @@ namespace @NAME@;
 
 test "the counter adds, and refuses large steps" {
     provide { golem.Rt, golem.raw.Raw } {
-        provide { @AGENT@.Live } {
-            let state = @AGENT@.new("a")
-            assert @AGENT@.add(mut state, 3)? == 3
-            assert @AGENT@.add(mut state, 1000)? == 1003
+        provide { @ACTOR@.Live } {
+            let state = @ACTOR@.new("a")
+            assert @ACTOR@.add(mut state, 3)? == 3
+            assert @ACTOR@.add(mut state, 1000)? == 1003
 
-            let refused = try @AGENT@.add(mut state, 1001)
+            let refused = try @ACTOR@.add(mut state, 1001)
             assert refused is .Err(_)
-            assert @AGENT@.total(state) == 1003
+            assert @ACTOR@.total(state) == 1003
         }
     }
 }

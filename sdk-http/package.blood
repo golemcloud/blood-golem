@@ -1,5 +1,5 @@
 /// Connects Blood's own HTTP client to Golem. Libraries that ask for
-/// `http.Client` then work inside agents without a change.
+/// `http.Client` then work inside actors without a change.
 Package {
     name: "golem.http"
     deps: [

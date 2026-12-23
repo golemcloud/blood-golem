@@ -1,8 +1,8 @@
-/// The envelope around a saved state: who created the agent, and the state.
+/// The envelope around a saved state: who created the actor, and the state.
 namespace golem;
 
 /// A state that brings its own snapshot format.
-/// Use it with `@golem.Agent(custom_snapshot: true)`.
+/// Use it with `@golem.Actor(custom_snapshot: true)`.
 pub trait Snapshot {
     fn save(state: Self) -> Vec<u8>
     fn load(bytes: [u8]) -> Self fails { golem.BadValue }
@@ -19,7 +19,7 @@ struct SavedPrincipal {
     email_verified: Option<bool> = .None,
     given_name: Option<str> = .None,
     family_name: Option<str> = .None, picture: Option<str> = .None, preferred_username: Option<str> = .None,
-    /// A component or account id and an agent id.
+    /// A component or account id and an actor id.
     high: str = "", low: str = "", agent: str = "",
 }
 

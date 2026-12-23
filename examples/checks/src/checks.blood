@@ -1,11 +1,11 @@
 namespace checks;
 
 /// Runs random cases on Golem. tests/live compares the answers with a model.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Checks {
     fn new(name: str) -> u32
 
-    /// Does random operations on the files of the agent, and tells what happened.
+    /// Does random operations on the files of the actor, and tells what happened.
     fn files(mut state: u32, seed: u64, steps: u32) -> Vec<str>
 
     // These compare with a map right away and return the differences.

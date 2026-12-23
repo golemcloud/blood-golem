@@ -1,7 +1,7 @@
-/// Builds the description of an agent type.
+/// Builds the description of an actor type.
 namespace golem;
 
-pub struct AgentInfo {
+pub struct ActorInfo {
     priv g: TypeGraph,
     priv t: golem.agent.common.AgentType,
     priv params: Vec<golem.agent.common.NamedField> = [],
@@ -10,8 +10,8 @@ pub struct AgentInfo {
 
 /// `every` is 0 for no snapshots, -1 for the server's default, a positive
 /// number of invocations, or below -1 a negated number of nanoseconds.
-pub fn AgentInfo.new(name: str, doc: str, ephemeral: bool, every: i64) -> AgentInfo {
-    AgentInfo {
+pub fn ActorInfo.new(name: str, doc: str, ephemeral: bool, every: i64) -> ActorInfo {
+    ActorInfo {
         g: TypeGraph.new(),
         t: golem.agent.common.AgentType {
             type_name: name.clone(), kind: .Regular, description: doc.clone(), source_language: "blood",
@@ -40,8 +40,8 @@ pub fn AgentInfo.new(name: str, doc: str, ephemeral: bool, every: i64) -> AgentI
     }
 }
 
-pub fn AgentInfo.finish(move d: AgentInfo) -> golem.agent.common.AgentType {
-    let AgentInfo { g, t, .. } = move d
+pub fn ActorInfo.finish(move d: ActorInfo) -> golem.agent.common.AgentType {
+    let ActorInfo { g, t, .. } = move d
     // The root is a placeholder, but it has to exist.
     if g.nodes.is_empty() { let _ = g.add(.RecordType([])) }
     t.schema = g.finish(0)
@@ -52,7 +52,7 @@ fn hint(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(te
 
 /// Adds a parameter to the constructor or method that is described next. `rule`
 /// is the one of its refined type, or empty.
-pub fn AgentInfo.param<T: Schema + ?Discard>(mut d: AgentInfo, name: str, rule: str, o: SchemaOptions) {
+pub fn ActorInfo.param<T: Schema + ?Discard>(mut d: ActorInfo, name: str, rule: str, o: SchemaOptions) {
     let schema = describe_with<T>(mut d.g, rule, o)
     d.params.push(
         golem.agent.common.NamedField {
@@ -65,7 +65,7 @@ pub fn AgentInfo.param<T: Schema + ?Discard>(mut d: AgentInfo, name: str, rule: 
 }
 
 /// A parameter that Golem fills with the caller's identity.
-pub fn AgentInfo.principal(mut d: AgentInfo, name: str) {
+pub fn ActorInfo.principal(mut d: ActorInfo, name: str) {
     let schema = d.g.add(.RecordType([]))
     d.params.push(
         golem.agent.common.NamedField {
@@ -77,7 +77,7 @@ pub fn AgentInfo.principal(mut d: AgentInfo, name: str) {
     )
 }
 
-pub fn AgentInfo.constructor(mut d: AgentInfo, doc: str, prompt: str) {
+pub fn ActorInfo.constructor(mut d: ActorInfo, doc: str, prompt: str) {
     let params = std.mem.take(mut d.params)
     d.t.constructor = golem.agent.common.AgentConstructor {
         name: .None,
@@ -87,7 +87,7 @@ pub fn AgentInfo.constructor(mut d: AgentInfo, doc: str, prompt: str) {
     }
 }
 
-pub fn AgentInfo.method(mut d: AgentInfo, name: str, doc: str, prompt: str) {
+pub fn ActorInfo.method(mut d: ActorInfo, name: str, doc: str, prompt: str) {
     let params = std.mem.take(mut d.params)
     d.t.methods.push(
         golem.agent.common.AgentMethod {
@@ -102,15 +102,15 @@ pub fn AgentInfo.method(mut d: AgentInfo, name: str, doc: str, prompt: str) {
     )
 }
 
-fn AgentInfo.last(d: AgentInfo) -> u64 { d.t.methods.len() - 1 }
+fn ActorInfo.last(d: ActorInfo) -> u64 { d.t.methods.len() - 1 }
 
 /// The result of the last method.
-pub fn AgentInfo.returns<T: Schema + ?Discard>(mut d: AgentInfo) {
+pub fn ActorInfo.returns<T: Schema + ?Discard>(mut d: ActorInfo) {
     let at = Schema.describe<T>(mut d.g)
     if drop_unit_type(d.g, at) is .Some(at) { let i = d.last(); d.t.methods[i].output_schema = .Single(at) }
 }
 
-pub fn AgentInfo.failure<E: Schema>(mut d: AgentInfo, name: str) {
+pub fn ActorInfo.failure<E: Schema>(mut d: ActorInfo, name: str) {
     let payload = Schema.describe<E>(mut d.g)
     d.failures.push(
         golem.core.types.VariantCaseType {
@@ -123,7 +123,7 @@ pub fn AgentInfo.failure<E: Schema>(mut d: AgentInfo, name: str) {
 
 /// The result of the last method, which can fail in the ways added by
 /// `failure`. A single one is the error itself, several are a variant.
-pub fn AgentInfo.returns_or_fails<T: Schema + ?Discard>(mut d: AgentInfo) {
+pub fn ActorInfo.returns_or_fails<T: Schema + ?Discard>(mut d: ActorInfo) {
     let at = Schema.describe<T>(mut d.g)
     let ok = drop_unit_type(d.g, at)
     let failures = std.mem.take(mut d.failures)
@@ -137,7 +137,7 @@ pub fn AgentInfo.returns_or_fails<T: Schema + ?Discard>(mut d: AgentInfo) {
 }
 
 /// `policy`: 0 no cache, 1 until the next write, 2 for `ttl` nanoseconds.
-pub fn AgentInfo.read_only(mut d: AgentInfo, policy: u32, ttl: u64, uses_principal: bool) {
+pub fn ActorInfo.read_only(mut d: ActorInfo, policy: u32, ttl: u64, uses_principal: bool) {
     let i = d.last()
     d.t.methods[i].read_only = .Some(
         golem.agent.common.ReadOnlyConfig {
@@ -194,7 +194,7 @@ fn auth_details(auth: u32) -> Option<golem.agent.common.AuthDetails> {
     if auth > 1 { .None } else { .Some(golem.agent.common.AuthDetails { required: auth == 1 }) }
 }
 
-pub fn AgentInfo.mount(mut d: AgentInfo, path: str, auth: bool, cors: str, phantom: bool, webhook: str) {
+pub fn ActorInfo.mount(mut d: ActorInfo, path: str, auth: bool, cors: str, phantom: bool, webhook: str) {
     d.t.http_mount = .Some(golem.agent.common.HttpMountDetails {
         path_prefix: path_segments(path),
         auth_details: auth_details(if auth { 1 } else { 0 }),
@@ -223,9 +223,9 @@ fn file_mapping(public: str, file: str) -> golem.agent.common.FileMapping {
     .Exact(golem.agent.common.ExactFileMapping { public_path: move parts, file_path: file.clone() })
 }
 
-/// Serves a file of the agent, or with a public path that ends in `/*` a
+/// Serves a file of the actor, or with a public path that ends in `/*` a
 /// directory. A router serves the files that its component came with.
-pub fn AgentInfo.files(mut d: AgentInfo, public: str, file: str) {
+pub fn ActorInfo.files(mut d: ActorInfo, public: str, file: str) {
     if d.t.http_mount is .Some(m) {
         let next = m.clone()
         let mapping = file_mapping(public, file)
@@ -239,10 +239,10 @@ pub fn AgentInfo.files(mut d: AgentInfo, public: str, file: str) {
 }
 
 /// Makes this an HTTP router.
-pub fn AgentInfo.router(mut d: AgentInfo) { d.t.kind = .HttpRouter }
+pub fn ActorInfo.router(mut d: ActorInfo) { d.t.kind = .HttpRouter }
 
 /// The last method gets the requests of the router.
-pub fn AgentInfo.handler(mut d: AgentInfo) {
+pub fn ActorInfo.handler(mut d: ActorInfo) {
     let i = d.last()
     d.t.methods[i].http_endpoint.push(golem.agent.common.HttpEndpointDetails {
         http_method: .Any,
@@ -257,7 +257,7 @@ pub fn AgentInfo.handler(mut d: AgentInfo) {
 }
 
 /// The last method returns the OpenAPI document of the router.
-pub fn AgentInfo.openapi(mut d: AgentInfo) {
+pub fn ActorInfo.openapi(mut d: ActorInfo) {
     let name = d.t.methods[d.last()].name.clone()
     if d.t.http_mount is .Some(m) {
         let next = m.clone()
@@ -267,7 +267,7 @@ pub fn AgentInfo.openapi(mut d: AgentInfo) {
 }
 
 /// Adds a header to the files that are served.
-pub fn AgentInfo.file_header(mut d: AgentInfo, name: str, value: str) {
+pub fn ActorInfo.file_header(mut d: ActorInfo, name: str, value: str) {
     if d.t.http_mount is .Some(m) {
         let next = m.clone()
         next.file_response_headers.push(
@@ -278,7 +278,7 @@ pub fn AgentInfo.file_header(mut d: AgentInfo, name: str, value: str) {
 }
 
 /// Lets requests choose a phantom, by a part of the path or a query parameter.
-pub fn AgentInfo.phantom_id(mut d: AgentInfo, name: str, in_path: bool, optional: bool) {
+pub fn ActorInfo.phantom_id(mut d: ActorInfo, name: str, in_path: bool, optional: bool) {
     if d.t.http_mount is .Some(m) {
         let next = m.clone()
         let details = golem.agent.common.PhantomIdBindingDetails { name: name.clone(), optional }
@@ -288,7 +288,7 @@ pub fn AgentInfo.phantom_id(mut d: AgentInfo, name: str, in_path: bool, optional
 }
 
 /// Adds an endpoint to the last method. `headers` is `Name=param, ..`.
-pub fn AgentInfo.endpoint(mut d: AgentInfo, verb: str, path: str, headers: str, auth: u32, cors: str) {
+pub fn ActorInfo.endpoint(mut d: ActorInfo, verb: str, path: str, headers: str, auth: u32, cors: str) {
     let (route, query) = split_query(path)
     let header_vars: Vec<golem.agent.common.HeaderVariable> = []
     for h in words(headers) {
@@ -325,7 +325,7 @@ pub fn AgentInfo.endpoint(mut d: AgentInfo, verb: str, path: str, headers: str, 
 // ---- streams of endpoints
 
 /// What the endpoints of the last method say about its streams so far.
-fn AgentInfo.stream_options(d: AgentInfo) -> golem.agent.common.DurableStreamRouteOptions {
+fn ActorInfo.stream_options(d: ActorInfo) -> golem.agent.common.DurableStreamRouteOptions {
     for e in d.t.methods[d.last()].http_endpoint {
         if e.durable_streams is .Some(o) { return o.clone() }
     }
@@ -339,7 +339,7 @@ fn AgentInfo.stream_options(d: AgentInfo) -> golem.agent.common.DurableStreamRou
 }
 
 /// Sets them for all endpoints of the last method.
-fn AgentInfo.set_stream_options(mut d: AgentInfo, o: golem.agent.common.DurableStreamRouteOptions) {
+fn ActorInfo.set_stream_options(mut d: ActorInfo, o: golem.agent.common.DurableStreamRouteOptions) {
     let i = d.last()
     for k in 0..d.t.methods[i].http_endpoint.len() {
         d.t.methods[i].http_endpoint[k].durable_streams = .Some(o.clone())
@@ -348,7 +348,7 @@ fn AgentInfo.set_stream_options(mut d: AgentInfo, o: golem.agent.common.DurableS
 
 /// A stream of the last method gets another name or media type. Empty texts leave
 /// them as they are.
-pub fn AgentInfo.stream_slot(mut d: AgentInfo, input: bool, name: str, alias: str, content_type: str) {
+pub fn ActorInfo.stream_slot(mut d: ActorInfo, input: bool, name: str, alias: str, content_type: str) {
     let o = d.stream_options()
     o.slots.push(
         golem.agent.common.DurableStreamSlotOptions {
@@ -364,8 +364,8 @@ pub fn AgentInfo.stream_slot(mut d: AgentInfo, input: bool, name: str, alias: st
 fn maybe(flag: u32) -> Option<bool> { if flag > 1 { .None } else { .Some(flag == 1) } }
 
 /// What clients can do with the streams of the last method. A limit of 0 is none.
-pub fn AgentInfo.stream_rules(
-    mut d: AgentInfo,
+pub fn ActorInfo.stream_rules(
+    mut d: ActorInfo,
     write: u32,
     delete: u32,
     delete_call: u32,

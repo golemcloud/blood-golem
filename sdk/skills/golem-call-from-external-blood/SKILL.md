@@ -1,21 +1,21 @@
 ---
 name: golem-call-from-external-blood
-description: "Calls Blood agents from programs outside Golem: through TypeScript or Rust clients that Golem generates, or through plain HTTP. Use when a web app, CLI, server, script or test written in another language must call a Blood agent, or when asked for a client SDK, bridge or REST access to agents."
+description: "Calls Blood actors (agents) from programs outside Golem: through TypeScript or Rust clients that Golem generates, or through plain HTTP. Use when a web app, CLI, server, script or test written in another language must call a Blood actor, or when asked for a client SDK, bridge or REST access to actors."
 ---
 
-# Calling Blood agents from outside Golem
+# Calling Blood actors from outside Golem
 
-Golem generates no Blood client: a program outside Golem uses a generated TypeScript or Rust client, or HTTP. Both work for Blood agents, because they rely on the agent types that the component describes, not on its language.
+Golem generates no Blood client: a program outside Golem uses a generated TypeScript or Rust client, or HTTP. Both work for Blood actors, because they rely on the actor types that the component describes, not on its language.
 
 ## Generated TypeScript or Rust clients
 
-Ask for them in `golem.yaml`; `golem build` then writes one client package per agent type:
+Ask for them in `golem.yaml`; `golem build` then writes one client package per actor type:
 
 ```yaml
 bridge:
   ts:
     external:
-      agents: [Counter]          # or "*"; agent type or component names
+      agents: [Counter]          # or "*"; actor type or component names
       outputDir: ./bridge/ts
   rust:
     external:
@@ -23,7 +23,7 @@ bridge:
       outputDir: ./bridge/rust
 ```
 
-Put `outputDir` outside `src`. `golem build` rewrites the client folders when it regenerates them (after a change of the agents, or with `--force-build`), which also removes their `node_modules` and compiled files; do not edit them, and repeat the steps below after each such build.
+Put `outputDir` outside `src`. `golem build` rewrites the client folders when it regenerates them (after a change of the actors, or with `--force-build`), which also removes their `node_modules` and compiled files; do not edit them, and repeat the steps below after each such build.
 
 ### TypeScript
 
@@ -77,7 +77,7 @@ A `[patch]` section in the caller does not help: Cargo refuses a patch to the sa
 
 ## Plain HTTP
 
-Agents with `@golem.Agent(mount: ..)` and route attributes answer HTTP once `golem.yaml` lists them under `httpApi` (load `golem-configure-api-domain`):
+Actors with `@golem.Actor(mount: ..)` and route attributes answer HTTP once `golem.yaml` lists them under `httpApi` (load `golem-configure-api-domain`):
 
 ```shell
 curl -X POST http://my-shop.localhost:9006/counters/web/add \

@@ -10,9 +10,9 @@ pub struct State { pub total: u64 }
 pub struct TooBig { pub limit: u64 }
 
 /// Counts. Golem keeps its state, also when the server crashes.
-@derive(golem.Agent)
-@golem.Agent(mount: "/@PATH@/{name}")
-pub service @AGENT@ {
+@derive(golem.Actor)
+@golem.Actor(mount: "/@PATH@/{name}")
+pub service @ACTOR@ {
     /// Starts at zero.
     fn new(name: str) -> State
 

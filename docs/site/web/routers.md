@@ -60,7 +60,7 @@ pub layer Bakery.Live: Bakery needs { golem.Api } {
 }
 ```
 
-The files come into the component through `golem.yaml`, and the router goes under `httpApi` like an agent:
+The files come into the component through `golem.yaml`, and the router goes under `httpApi` like an actor:
 
 <!-- snippet: docs/snippets/web/golem.yaml#files -->
 ```yaml
@@ -88,16 +88,16 @@ $ curl http://docs-web.localhost:9006/bakery/hours
 ["Mo-Fr 7-18","Sa 8-12"]
 ```
 
-## A router is an agent with fewer powers
+## A router is an actor with fewer powers
 
-To Golem a router is an agent type of a special kind:
+To Golem a router is an actor type of a special kind:
 
 - Its `mount` has no parameters, and `new` takes nothing but `golem.Settings<..>`.
 - Each request gets a fresh router, so its state lives for one request.
-- Only HTTP reaches it; no agent and no command line can call it. It can call agents through their clients.
+- Only HTTP reaches it; no actor and no command line can call it. It can call actors through their clients.
 - It has at most one handler: a method of any name that takes `move request: golem.WebRequest` and returns a `golem.WebResponse`, or answers through a `golem.Answer<golem.WebResponse>`.
 - The handler cannot fail, except with `golem.Cancelled`. It answers with a status such as 500 instead.
-- `@golem.Router(..)` takes `auth` and `cors` as an agent does ([authentication and CORS](./auth-and-cors.md)). With `auth: true` the handler can take a `golem.agent.common.Principal`.
+- `@golem.Router(..)` takes `auth` and `cors` as an actor does ([authentication and CORS](./auth-and-cors.md)). With `auth: true` the handler can take a `golem.agent.common.Principal`.
 
 ## Files come first
 
@@ -178,9 +178,9 @@ $ curl -d 'hello bakery' http://docs-web.localhost:9006/echo
 HELLO BAKERY
 ```
 
-Write a large body in parts of about 64 KiB: Golem refuses parts that come near 3 MiB. `golem.StreamWriter.abort` in an `errdefer` stops the agent when something fails after the status was sent, so that a cut body never looks complete.
+Write a large body in parts of about 64 KiB: Golem refuses parts that come near 3 MiB. `golem.StreamWriter.abort` in an `errdefer` stops the actor when something fails after the status was sent, so that a cut body never looks complete.
 
-Golem gives a whole exchange 5 minutes, from the start of the request to the end of the response, with the time the request waits in the queue. A request that has no response by then gets 504, and a streamed response that is still going is cut off: an upload to `/echo` that kept sending stopped after about 300 seconds. The limit is `exchange_timeout` in the configuration of the HTTP gateway. Keep long work out of the exchange, for example in an agent that the client asks again later.
+Golem gives a whole exchange 5 minutes, from the start of the request to the end of the response, with the time the request waits in the queue. A request that has no response by then gets 504, and a streamed response that is still going is cut off: an upload to `/echo` that kept sending stopped after about 300 seconds. The limit is `exchange_timeout` in the configuration of the HTTP gateway. Keep long work out of the exchange, for example in an actor that the client asks again later.
 
 ## A router can be tested without Golem
 
@@ -215,4 +215,4 @@ test "the bakery greets by name, and knows no other pages" {
 
 ## The OpenAPI document of a router
 
-`openapi(state) -> str` returns an OpenAPI 3.1 document in JSON, whose paths start at the mount. Golem merges them into `/openapi.json` at the root of the domain, next to the endpoints of the agents. In the example, `/bakery/hours` appears there.
+`openapi(state) -> str` returns an OpenAPI 3.1 document in JSON, whose paths start at the mount. Golem merges them into `/openapi.json` at the root of the domain, next to the endpoints of the actors. In the example, `/bakery/hours` appears there.

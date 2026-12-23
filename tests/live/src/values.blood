@@ -8,7 +8,7 @@ pub enum Outcome {
     Returned(str),
     /// A failure that the method declares, as JSON.
     Failed(str),
-    /// Golem refused the call, or the agent stopped. This is what Golem says.
+    /// Golem refused the call, or the actor stopped. This is what Golem says.
     Stopped(str),
 }
 

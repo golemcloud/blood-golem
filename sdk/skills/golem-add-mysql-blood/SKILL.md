@@ -1,28 +1,28 @@
 ---
 name: golem-add-mysql-blood
-description: Connects a Blood Golem agent to MySQL with `golem.sql.MysqlDb`, which implements Blood's own `sql.Db`. Use when the user asks to use MySQL or MariaDB-style SQL, run queries or transactions, store exact decimal amounts, or reuse a library written for Blood's `sql` package from a Golem agent in Blood.
+description: Connects a Blood Golem actor (agent) to MySQL with `golem.sql.MysqlDb`, which implements Blood's own `sql.Db`. Use when the user asks to use MySQL or MariaDB-style SQL, run queries or transactions, store exact decimal amounts, or reuse a library written for Blood's `sql` package from a Golem actor in Blood.
 ---
 
-# MySQL from a Blood agent
+# MySQL from a Blood actor
 
-Run `./golem-blood add sql` next to the component's `package.blood`. It adds Blood's `sql` package and `golem.sql`, whose `MysqlDb(address)` layer implements `sql.Db` on Golem's own MySQL client. Code that asks for `sql.Db` (`sql"..."` queries, `sql.tx`, `@derive(sql.Row)`) runs unchanged inside the agent, including libraries written for Blood's `sql` package. The address has the form `mysql://user:secret@host:3306/database`.
+Run `./golem-blood add sql` next to the component's `package.blood`. It adds Blood's `sql` package and `golem.sql`, whose `MysqlDb(address)` layer implements `sql.Db` on Golem's own MySQL client. Code that asks for `sql.Db` (`sql"..."` queries, `sql.tx`, `@derive(sql.Row)`) runs unchanged inside the actor, including libraries written for Blood's `sql` package. The address has the form `mysql://user:secret@host:3306/database`.
 
 ## What a model gets wrong
 
-- Provide `golem.sql.MysqlDb(address)` in `dispatch`, around the agent layers that use it, and list `sql.Db` (and `golem.sql.Mysql` for the extras) in the `needs` of those layers. The connection opens with the first statement, so the address can come from an environment variable that `golem.yaml` sets for the agent. Several databases in one component each get their own nested `provide`: an agent gets the `sql.Db` of the `provide` it stands in.
+- Provide `golem.sql.MysqlDb(address)` in `dispatch`, around the actor layers that use it, and list `sql.Db` (and `golem.sql.Mysql` for the extras) in the `needs` of those layers. The connection opens with the first statement, so the address can come from an environment variable that `golem.yaml` sets for the actor. Several databases in one component each get their own nested `provide`: an actor gets the `sql.Db` of the `provide` it stands in.
 - `sql.migrate` refuses MySQL with `sql.Error.Usage`. Create tables with `create table if not exists`.
 - Savepoints fail with `sql.Error.Usage`, so `sql.savepoint` and `golem.sql.Within` with savepoints do not work; so do `TxMode.Exclusive` and `TxMode.ReadOnly`.
 - `create table` and other DDL commit the transaction they stand in, as everywhere in MySQL.
 - A deadlock or a lock timeout ends the whole transaction: everything after it in the transaction fails with `sql.Error.Transaction`, even when you ignored the error.
-- Golem keeps a table `golem_transactions` in the database, to find out after a crash whether a commit happened. When a crash interrupts a commit before MySQL saw it, Golem asks again and again, and the agent does not go on.
+- Golem keeps a table `golem_transactions` in the database, to find out after a crash whether a commit happened. When a crash interrupts a commit before MySQL saw it, Golem asks again and again, and the actor does not go on.
 - `exec_script` does not undo its first statements when a later one fails.
 - Blood's `sql` package has no decimal type. Use `golem.sql.Mysql` with `MysqlValue.Decimal("12.50")` for exact amounts; places are `?`.
 
-## The agent
+## The actor
 
-<!-- snippet: docs/snippets/tools/ledger/src/ledger.blood#ledger -->
+<!-- snippet: docs/snippets/functions/ledger/src/ledger.blood#ledger -->
 ```blood
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Ledger {
     fn new(name: str) -> u64
 
@@ -81,9 +81,9 @@ pub layer Ledger.Live: Ledger needs { golem.Api, sql.Db, golem.sql.Mysql } {
 
 ## Provide it
 
-The layer of the database and the layer of the agent go into one `provide` in `dispatch`. The connection opens with the first statement:
+The layer of the database and the layer of the actor go into one `provide` in `dispatch`. The connection opens with the first statement:
 
-<!-- snippet: docs/snippets/tools/ledger/src/main.blood#main -->
+<!-- snippet: docs/snippets/functions/ledger/src/main.blood#main -->
 ```blood
 /// The entry point of the component.
 namespace docs_ledger.main;
@@ -93,7 +93,7 @@ layer App: golem.Component needs { golem.Api, docs_ledger.Ledger } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_ledger.Ledger.serve(mut call)? }
 }
 
-/// The address of the database, from a variable that `golem.yaml` sets for the agent.
+/// The address of the database, from a variable that `golem.yaml` sets for the actor.
 fn address() -> str needs { std.sys.Env } {
     match std.sys.Env.var("LEDGER_DATABASE") { .Some(url) => url, .None => "" }
 }
@@ -114,14 +114,14 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 
 ## golem.yaml
 
-Plain statements need no card: the default one allows every statement that Golem can read. Golem cannot read `count(*)` or `coalesce(sum(..))`, which fail with `RDBMS permission denied` without a card. An `initialCard` replaces the default card as a whole, so copy all the default lines, or the agent loses HTTP, files, config, secrets, calls to other agents and more; then add the `unanalyzed` line for the database. The agent goes under `agents:` in `golem.yaml`:
+Plain statements need no card: the default one allows every statement that Golem can read. Golem cannot read `count(*)` or `coalesce(sum(..))`, which fail with `RDBMS permission denied` without a card. An `initialCard` replaces the default card as a whole, so copy all the default lines, or the actor loses HTTP, files, config, secrets, calls to other actors and more; then add the `unanalyzed` line for the database. The actor goes under `agents:` in `golem.yaml`:
 
-<!-- snippet: docs/snippets/tools/golem.yaml#ledger-agent -->
+<!-- snippet: docs/snippets/functions/golem.yaml#ledger-agent -->
 ```yaml
 # Golem fills `{{ NAME }}` from the environment of the shell that deploys, so the
-# password stays out of this file. The agent still gets an ordinary variable.
+# password stays out of this file. The actor still gets an ordinary variable.
 # A card replaces the default one, so it repeats the default lines. The last line
-# lets the agent run what Golem cannot read, such as savepoints and `count(*)`.
+# lets the actor run what Golem cannot read, such as savepoints and `count(*)`.
 Ledger:
   env:
     LEDGER_DATABASE: "{{ LEDGER_DATABASE }}"
@@ -147,20 +147,20 @@ Ledger:
     upperBound: {positive: [], negative: []}
 ```
 
-Never write a password into `golem.yaml`. Golem fills `{{ LEDGER_DATABASE }}` from the shell that deploys, `LEDGER_DATABASE=mysql://user:secret@127.0.0.1:3306/ledger golem deploy`, and fails with `missing: LEDGER_DATABASE` without it. It is still an ordinary environment variable of the agent.
+Never write a password into `golem.yaml`. Golem fills `{{ LEDGER_DATABASE }}` from the shell that deploys, `LEDGER_DATABASE=mysql://user:secret@127.0.0.1:3306/ledger golem deploy`, and fails with `missing: LEDGER_DATABASE` without it. It is still an ordinary environment variable of the actor.
 
 Golem reads each statement to check it against the card; what it cannot read needs the `unanalyzed` line.
 
 ## Crashes and errors
 
-A transaction does not survive a crash of the agent: MySQL rolls it back, and the next statement or the commit fails with `sql.Error.Busy`. `sql.tx_retry(3) { mut tx => .. }` begins again (see golem-add-postgres-blood for the shape of its body). It repeats the whole body, so make remote calls outside the transaction. Golem records the answers of statements that ended, so replay does not run them again; one that a crash interrupts outside a transaction may run twice.
+A transaction does not survive a crash of the actor: MySQL rolls it back, and the next statement or the commit fails with `sql.Error.Busy`. `sql.tx_retry(3) { mut tx => .. }` begins again (see golem-add-postgres-blood for the shape of its body). It repeats the whole body, so make remote calls outside the transaction. Golem records the answers of statements that ended, so replay does not run them again; one that a crash interrupts outside a transaction may run twice.
 
-`sql.Error` is short; `golem.sql.Mysql.last_problem()` has the code and the words of MySQL, such as `1062 (23000): Duplicate entry ..`. A statement stops the whole agent until the database answers.
+`sql.Error` is short; `golem.sql.Mysql.last_problem()` has the code and the words of MySQL, such as `1062 (23000): Duplicate entry ..`. A statement stops the whole actor until the database answers.
 
 ## Try it
 
 ```shell
-golem agent invoke 'Ledger("main")' open
-golem agent invoke 'Ledger("main")' transfer '"alice"' '"bob"' '"12.50"'
-golem agent invoke 'Ledger("main")' balance '"bob"'       # "12.50"
+golem actor invoke 'Ledger("main")' open
+golem actor invoke 'Ledger("main")' transfer '"alice"' '"bob"' '"12.50"'
+golem actor invoke 'Ledger("main")' balance '"bob"'       # "12.50"
 ```

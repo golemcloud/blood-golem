@@ -1,8 +1,8 @@
-/// Logs of agents: reading and searching them, and going back in time.
+/// Logs of actors: reading and searching them, and going back in time.
 namespace features;
 
-/// Counts, and is the agent that a `Historian` works on.
-@derive(golem.Agent)
+/// Counts, and is the actor that a `Historian` works on.
+@derive(golem.Actor)
 pub service Tally {
     fn new(name: str) -> u64
 
@@ -24,7 +24,7 @@ pub layer Tally.Live: Tally needs { golem.Api, std.Log } {
 }
 
 /// Looks into the past of a tally.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Historian {
     fn new(name: str) -> str
 
@@ -57,7 +57,7 @@ fn operation_broken(e: golem.api.host.AgentOperationError) -> Broken {
 }
 
 fn tally_id(name: str) -> golem.core.types.AgentId needs { golem.Api } fails { Broken } {
-    match golem.agent_id("blood:features", "Tally(${std.json.encode(name)})") {
+    match golem.actor_id("blood:features", "Tally(${std.json.encode(name)})") {
         .Some(id) => id.clone(),
         .None => fail Broken { why: "no such component" },
     }
@@ -100,7 +100,7 @@ pub layer Historian.Live: Historian needs { golem.Api } {
 
     fn split(state: str, tally: str, other: str, entry: u64) fails { Broken } {
         let (from, to) = (tally_id(tally)?, tally_id(other)?)
-        golem.fork_agent(from, to, entry) catch { e => fail operation_broken(e) }
+        golem.fork_actor(from, to, entry) catch { e => fail operation_broken(e) }
     }
 
     fn own_entries(state: str) -> u64 fails { Broken } {

@@ -1,7 +1,7 @@
-/// The HTTP part of `@derive(golem.Agent)`: mounts, endpoints and served files.
+/// The HTTP part of `@derive(golem.Actor)`: mounts, endpoints and served files.
 ///
 /// Golem checks all of this again when a component is deployed, in the words of
-/// its own API. Here a mistake is found while the agent compiles.
+/// its own API. Here a mistake is found while the actor compiles.
 namespace golem;
 
 // ---- paths
@@ -115,7 +115,7 @@ fn is_plain_type(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
 
 /// Refuses a parameter that cannot come from a path, or with `loose` from a
 /// query or header, where it can also be optional or a list.
-fn check_bound(s: std.meta.Schema, q: AgentParam, loose: bool, of: str) fails { std.meta.Refused } {
+fn check_bound(s: std.meta.Schema, q: ActorParam, loose: bool, of: str) fails { std.meta.Refused } {
     let ty = q.wire
     if loose && ["std.Option", "std.Vec"].to_vec().contains(type_path(s, ty)) {
         if std.meta.ty_node(s, ty) is .Named { args, .. } { ty = args[0] }
@@ -136,13 +136,13 @@ fn check_bound(s: std.meta.Schema, q: AgentParam, loose: bool, of: str) fails { 
 }
 
 /// The parameter `name`, which a caller passes.
-fn find_param(params: Vec<AgentParam>, name: str) -> Option<AgentParam> {
+fn find_param(params: Vec<ActorParam>, name: str) -> Option<ActorParam> {
     for q in params { if q.name == name && !q.injected() { return .Some(q.clone()) } }
     .None
 }
 
 /// Whether the parameter is a whole body when it is the only one there.
-fn is_raw_body(s: std.meta.Schema, q: AgentParam) -> bool {
+fn is_raw_body(s: std.meta.Schema, q: ActorParam) -> bool {
     let limited_text = q.rich && std.meta.ty_node(s, q.wire) is .Str
     limited_text || ["golem.Text", "golem.TextSource", "golem.Binary", "golem.BinarySource"].to_vec().contains(
         type_path(s, q.wire),
@@ -152,10 +152,10 @@ fn is_raw_body(s: std.meta.Schema, q: AgentParam) -> bool {
 // ---- mounts
 
 /// `mount` and everything that depends on it.
-fn AgentPlan.about_mount(
-    mut p: AgentPlan,
+fn ActorPlan.about_mount(
+    mut p: ActorPlan,
     mount: str,
-    params: Vec<AgentParam>,
+    params: Vec<ActorParam>,
     mut steps: Vec<std.meta.Expr>,
 ) fails { std.meta.Refused } {
     let attrs = p.options
@@ -193,17 +193,17 @@ fn AgentPlan.about_mount(
     let cors = p.str(std.meta.attr_str(attrs, "cors", "")?)
     let phantom = p.flag(std.meta.attr_bool(attrs, "phantom")?)
     let webhook = p.str(hook)
-    steps.push(p.call("AgentInfo.mount", [], [info, path, auth, cors, phantom, webhook])?)
+    steps.push(p.call("ActorInfo.mount", [], [info, path, auth, cors, phantom, webhook])?)
 
     p.about_phantom_id(phantom_id, params, route.path, mut steps)?
     p.about_files(params, mut steps)?
 }
 
 /// `phantom_id: "{part}"` or `phantom_id: "?query"`.
-fn AgentPlan.about_phantom_id(
-    mut p: AgentPlan,
+fn ActorPlan.about_phantom_id(
+    mut p: ActorPlan,
     phantom_id: str,
-    params: Vec<AgentParam>,
+    params: Vec<ActorParam>,
     bound: Vec<str>,
     mut steps: Vec<std.meta.Expr>,
 ) fails { std.meta.Refused } {
@@ -213,7 +213,7 @@ fn AgentPlan.about_phantom_id(
         return
     }
     if std.meta.attr_bool(p.options, "ephemeral")? || !std.meta.attr_str(p.options, "files", "")?.is_empty() {
-        fail golem.derive.refuse("phantom_id", "it needs a durable agent that serves no files")
+        fail golem.derive.refuse("phantom_id", "it needs a durable actor that serves no files")
     }
 
     let in_path = phantom_id.starts_with("{") && phantom_id.ends_with("}") && phantom_id.len() > 2
@@ -233,7 +233,7 @@ fn AgentPlan.about_phantom_id(
     let name = p.str(word)
     let place = p.flag(in_path)
     let maybe = p.flag(optional)
-    steps.push(p.call("AgentInfo.phantom_id", [], [info, name, place, maybe])?)
+    steps.push(p.call("ActorInfo.phantom_id", [], [info, name, place, maybe])?)
 }
 
 // ---- files
@@ -301,9 +301,9 @@ fn check_file(public: str, file: str) fails { std.meta.Refused } {
 }
 
 /// `files` and `file_headers`.
-fn AgentPlan.about_files(
-    mut p: AgentPlan,
-    params: Vec<AgentParam>,
+fn ActorPlan.about_files(
+    mut p: ActorPlan,
+    params: Vec<ActorParam>,
     mut steps: Vec<std.meta.Expr>,
 ) fails { std.meta.Refused } {
     let files = std.meta.attr_str(p.options, "files", "")?
@@ -314,10 +314,10 @@ fn AgentPlan.about_files(
         return
     }
     if std.meta.attr_bool(p.options, "ephemeral")? || std.meta.attr_bool(p.options, "phantom")? {
-        fail golem.derive.refuse("files", "only a durable agent that is no phantom can serve its files")
+        fail golem.derive.refuse("files", "only a durable actor that is no phantom can serve its files")
     }
     for q in params {
-        if q.principal { fail golem.derive.refuse("files", "an agent that serves files cannot take `${q.name}` in `new`") }
+        if q.principal { fail golem.derive.refuse("files", "an actor that serves files cannot take `${q.name}` in `new`") }
     }
 
     let served: Vec<str> = []
@@ -336,7 +336,7 @@ fn AgentPlan.about_files(
         let info = p.info()
         let public = p.str(kv[0].trim())
         let file = p.str(kv[1].trim())
-        steps.push(p.call("AgentInfo.files", [], [info, public, file])?)
+        steps.push(p.call("ActorInfo.files", [], [info, public, file])?)
     }
 
     let seen: Vec<str> = []
@@ -351,7 +351,7 @@ fn AgentPlan.about_files(
         let info = p.info()
         let name = p.str(kv.before.trim())
         let value = p.str(kv.after.trim())
-        steps.push(p.call("AgentInfo.file_header", [], [info, name, value])?)
+        steps.push(p.call("ActorInfo.file_header", [], [info, name, value])?)
     }
 }
 
@@ -359,15 +359,15 @@ fn AgentPlan.about_files(
 
 /// `@golem.get(path: .., headers: .., auth: .., cors: ..)` on a method, or
 /// another verb. Each path becomes an endpoint of its own.
-fn AgentPlan.about_endpoint(
-    mut p: AgentPlan,
-    m: AgentMethod,
+fn ActorPlan.about_endpoint(
+    mut p: ActorPlan,
+    m: ActorMethod,
     verb: str,
     args: Vec<std.meta.AttrArg>,
     mut steps: Vec<std.meta.Expr>,
 ) fails { std.meta.Refused } {
     if std.meta.attr_str(p.options, "mount", "")?.is_empty() {
-        fail golem.derive.refuse(m.name, "an endpoint needs `mount` in `@golem.Agent(..)`")
+        fail golem.derive.refuse(m.name, "an endpoint needs `mount` in `@golem.Actor(..)`")
     }
     known_keys(args, "golem.${verb}", ["path", "headers", "auth", "cors"])?
     if type_path(p.s, m.result) == "golem.Multimodal" {
@@ -405,12 +405,12 @@ fn AgentPlan.about_endpoint(
         let heads = p.str(headers)
         let auth = golem.derive.read(golem.derive.num32(mut p.b, access))
         let cors = p.str(std.meta.attr_str(args, "cors", "")?)
-        steps.push(p.call("AgentInfo.endpoint", [], [info, word, route, heads, auth, cors])?)
+        steps.push(p.call("ActorInfo.endpoint", [], [info, word, route, heads, auth, cors])?)
     }
 }
 
 /// The requests that Golem adds for each endpoint with streams.
-fn AgentPlan.add_stream_routes(mut p: AgentPlan, m: AgentMethod, path: str) fails { std.meta.Refused } {
+fn ActorPlan.add_stream_routes(mut p: ActorPlan, m: ActorMethod, path: str) fails { std.meta.Refused } {
     let base = route_shape(path)
     let call = "${base}/invocations/{}"
     let fork = "${base}/forks/{}/invocations/{}"
@@ -432,9 +432,9 @@ fn AgentPlan.add_stream_routes(mut p: AgentPlan, m: AgentMethod, path: str) fail
 
 /// The path and the headers may only name parameters of the method, each of
 /// them once. The other parameters come from the body.
-fn AgentPlan.check_endpoint(
-    p: AgentPlan,
-    m: AgentMethod,
+fn ActorPlan.check_endpoint(
+    p: ActorPlan,
+    m: ActorMethod,
     verb: str,
     path: str,
     headers: str,
@@ -474,7 +474,7 @@ fn AgentPlan.check_endpoint(
 
     // A raw text or raw bytes are the whole body, so nothing fits beside them.
     // Streams are not in the body.
-    let body: Vec<AgentParam> = []
+    let body: Vec<ActorParam> = []
     for q in m.params {
         if q.injected() || taken.contains(q.name) || argument_of(p.s, q.ty, "golem.Stream").is_some() { continue }
         body.push(q.clone())

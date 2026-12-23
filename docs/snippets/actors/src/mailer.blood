@@ -1,0 +1,100 @@
+/// Settings and secrets: a mailer that reads its sender and keys from Golem.
+namespace docs_actors;
+
+// snippet: config
+/// How the mailer reaches its mail server.
+@derive(golem.Config)
+pub struct Smtp {
+    pub host: str,
+    pub port: u16,
+    pub password: golem.Secret<str>,
+}
+
+/// The settings of a mailer. They come from `golem.yaml`, the command line, or
+/// the actor that creates the mailer.
+@derive(golem.Config)
+pub struct MailSettings {
+    pub sender: str,
+    /// `.None` when nobody set it.
+    pub daily_limit: Option<u32>,
+    pub api_key: golem.Secret<str>,
+    @golem.Config(nested: true) pub smtp: Smtp,
+}
+// end: config
+
+/// A setting is missing or cannot be read.
+@derive(golem.Schema, Eq, Show)
+pub struct Unconfigured { pub why: str }
+
+/// The mailer sent its daily limit already.
+@derive(golem.Schema, Eq, Show)
+pub struct LimitReached { pub limit: u32 }
+
+// snippet: mailer
+/// Sends mail for a team: `Mailer("ops")`.
+@derive(golem.Actor)
+pub service Mailer {
+    /// Golem fills in `settings`. Callers pass only the team.
+    fn new(team: str, settings: golem.Settings<MailSettings>) -> u32
+
+    /// Who the mail comes from.
+    fn sender(state: u32) -> str fails { Unconfigured }
+
+    /// Sends a mail, and tells how. The secrets stay secret.
+    fn send(mut state: u32, to: str) -> str fails { Unconfigured, LimitReached }
+
+    /// Asks the mailer of another team, which gets its own sender if it is new.
+    fn sender_of(mut cx: golem.Cx<u32>, team: str, sender: str) -> str
+        fails { golem.Cancelled, golem.RemoteError, Unconfigured }
+}
+// end: mailer
+
+// snippet: read
+/// Reads the settings of this actor. A new value in golem.yaml reaches it
+/// only after an update; a new secret at the next `reveal`.
+fn mail_settings() -> MailSettings needs { golem.Api } fails { Unconfigured } {
+    golem.settings<MailSettings>() catch {
+        golem.ConfigError.Denied(setting) => fail Unconfigured { why: "may not read ${setting}" },
+        golem.ConfigError.Unusable { setting, reason } => fail Unconfigured { why: "${setting}: ${reason}" },
+    }
+}
+
+/// A secret holds no value until `reveal` asks Golem for the current one.
+fn reveal(secret: golem.Secret<str>) -> str needs { golem.Api } fails { Unconfigured } {
+    secret.reveal<str>() catch {
+        golem.SecretFailure.Config(_) => fail Unconfigured { why: "no access to the secret" },
+        golem.SecretFailure.Reveal(_) => fail Unconfigured { why: "the secret has no value" },
+    }
+}
+// end: read
+
+pub layer Mailer.Live: Mailer needs { golem.Api } {
+    fn new(team: str, settings: golem.Settings<MailSettings>) -> u32 { 0 }
+
+    fn sender(state: u32) -> str fails { Unconfigured } { mail_settings()?.sender.clone() }
+
+    // snippet: send
+    fn send(mut state: u32, to: str) -> str fails { Unconfigured, LimitReached } {
+        let s = mail_settings()?
+        if s.daily_limit is .Some(limit) && state >= limit { fail LimitReached { limit } }
+
+        // A real mailer would hand these to its mail server, and never return them.
+        let key = reveal(s.api_key)?
+        let password = reveal(s.smtp.password)?
+
+        state = state + 1
+        "mail ${state} from ${s.sender} to ${to} via ${s.smtp.host}:${s.smtp.port}, key of ${key.len()} and password of ${password.len()} characters"
+    }
+    // end: send
+
+    // snippet: override
+    fn sender_of(mut cx: golem.Cx<u32>, team: str, sender: str) -> str
+        fails { golem.Cancelled, golem.RemoteError, Unconfigured }
+    {
+        // `set` replaces a setting, but only for an actor that does not exist yet.
+        let other = Mailer.Client.new_call(golem.NewOptions.new().set("sender", sender), team)?
+        defer Mailer.Client.close(move other)
+        other.sender(mut cx.io)?
+    }
+    // end: override
+}

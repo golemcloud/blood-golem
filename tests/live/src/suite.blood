@@ -10,7 +10,7 @@ pub struct Suite {
     pub blood: str,
     /// Put before `PATH`, so that scripts find the same tools.
     pub places: str,
-    /// The ports of our Golem server: for the API, and for the HTTP routes of agents.
+    /// The ports of our Golem server: for the API, and for the HTTP routes of actors.
     pub router: u64,
     pub custom: u64,
     pub mcp: u64,
@@ -66,7 +66,7 @@ pub fn Suite.outside_env(s: Suite) -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-/// A name that no agent had before, so that tests do not meet each other.
+/// A name that no actor had before, so that tests do not meet each other.
 pub fn new_name() -> str needs { std.sys.Random, std.sys.Stdio } fails { Wrong } { "n${unique()?.replace("-", "")[..12]}" }
 
 /// Finds Golem and Blood on `PATH`, or where `$GOLEM` and `$BLOOD` say.

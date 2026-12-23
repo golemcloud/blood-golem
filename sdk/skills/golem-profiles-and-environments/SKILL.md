@@ -5,9 +5,9 @@ description: "Selects where the golem CLI deploys and talks to: environments in 
 
 # Environments, profiles and presets
 
-- An **environment** is a deployment target in `golem.yaml`. Each application has its own agents, components and deployments per environment.
+- An **environment** is a deployment target in `golem.yaml`. Each application has its own actors, components and deployments per environment.
 - A **profile** is a CLI setting outside any application: server URL and credentials, in `~/.golem` (or `--config-dir`). It counts only where there is no `golem.yaml`.
-- A **preset** is a named set of overrides (`env`, `files`, `plugins`, ...) of a component or agent, chosen per environment or with `-P`.
+- A **preset** is a named set of overrides (`env`, `files`, `plugins`, ...) of a component or actor, chosen per environment or with `-P`.
 
 ## Environments
 
@@ -25,7 +25,7 @@ The first one is the default. Select another per command:
 
 ```shell
 golem -E staging deploy --yes
-golem -E staging agent invoke 'Counter("s")' add 1
+golem -E staging actor invoke 'Counter("s")' add 1
 golem -L deploy --yes        # the environment `local`
 golem -C deploy --yes        # the environment `cloud`
 ```

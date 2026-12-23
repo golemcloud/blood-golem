@@ -16,8 +16,8 @@ pub enum Refused { Empty, NotPaidInTime, NoPayments }
 pub struct Receipt { pub entries: u64 }
 
 /// One order. Golem keeps it for as long as it takes, through crashes and updates.
-@derive(golem.Agent)
-@golem.Agent(mount: "/orders/{id}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/orders/{id}")
 // snippet: home-refined
 pub service Order {
     // end: home-refined

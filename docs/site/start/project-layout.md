@@ -4,13 +4,13 @@ A Blood application is one or more Blood packages plus a `golem.yaml` that tells
 
 ```text
 my-shop/
-├── golem.yaml            Golem: components, agents, environments, deployments
+├── golem.yaml            Golem: components, actors, environments, deployments
 ├── golem-blood           the script that `golem build` runs; keep it in Git
 ├── package.blood         Blood: the package, its dependencies
 ├── package.lock          Blood: the exact versions, including the SDK release
 ├── src/
-│   ├── counter.blood     the agent's interface: types and the service
-│   ├── live.blood        the agent's implementation: a layer
+│   ├── counter.blood     the actor's interface: types and the service
+│   ├── live.blood        the actor's implementation: a layer
 │   ├── main.blood        the component's entry point
 │   ├── counter_tests.blood
 │   └── main_tests.blood
@@ -40,9 +40,9 @@ Package {
 
 ## Interface, implementation and entry point are separate files
 
-- `counter.blood` holds the service with `@derive(golem.Agent)` and the types of its values. It is all that a caller needs, also another agent that calls this one.
+- `counter.blood` holds the service with `@derive(golem.Actor)` and the types of its values. It is all that a caller needs, also another actor that calls this one.
 - `live.blood` holds the layer `Counter.Live`, which implements the service. Its `needs` lists what it uses, such as `std.Log` or `std.sys.Fs`.
-- `main.blood` holds `App`, which routes each call to the right agent, and `dispatch`, which provides the layers. Every agent of the component has an entry in both.
+- `main.blood` holds `App`, which routes each call to the right actor, and `dispatch`, which provides the layers. Every actor of the component has an entry in both.
 
 The split is a convention of the template, not a rule of Blood: all files of `src/` form one package.
 
@@ -90,10 +90,10 @@ httpApi:
           Counter: {}
 ```
 
-- `componentTemplates` say how a Blood package becomes a component. `blood` is for agents, tools and middleware; `blood-log-processor` for a package with a `golem.LogProcessor`. A component picks one with `templates:`. Changing the templates is rarely needed.
+- `componentTemplates` say how a Blood package becomes a component. `blood` is for actors, Golem functions and middleware; `blood-log-processor` for a package with a `golem.LogProcessor`. A component picks one with `templates:`. Changing the templates is rarely needed.
 - `components` lists the packages, by folder. The name `my-shop:main` is Golem's; it has nothing to do with the Blood package name.
-- `agents` holds settings per agent type: env vars, initial files, plugins, configuration. The key is the Blood service name.
-- `httpApi` and `mcp` publish agents on a domain, per environment.
+- `agents` holds settings per actor type: env vars, initial files, plugins, configuration. The key is the Blood service name.
+- `httpApi` and `mcp` publish actors on a domain, per environment.
 - `includes` merges every `golem.d/*.yaml`. It also keeps Golem from reading the manifests inside packages that Blood fetched into `.blood/`.
 
 ## More components are more packages
@@ -111,7 +111,7 @@ my-shop/
     └── src/
 ```
 
-The script prints the entries for `golem.yaml`; add them yourself. The first package does not include `billing/`, because that folder has a `package.blood` of its own. Agent type names must differ across components, so the new agent is called `BillingCounter`.
+The script prints the entries for `golem.yaml`; add them yourself. The first package does not include `billing/`, because that folder has a `package.blood` of its own. Actor type names must differ across components, so the new actor is called `BillingCounter`.
 
 ## Generated folders stay out of Git
 

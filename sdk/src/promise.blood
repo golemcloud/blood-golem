@@ -3,7 +3,7 @@ namespace golem;
 
 /// Names a promise. Send it to whoever completes the promise.
 ///
-/// The state of an agent can keep it, also in a snapshot as JSON.
+/// The state of an actor can keep it, also in a snapshot as JSON.
 @derive(std.Json, Eq, Show)
 pub struct PromiseId {
     priv component_high: u64,
@@ -34,7 +34,7 @@ pub fn PromiseId.from_raw(id: golem.core.types.PromiseId) -> PromiseId {
     }
 }
 
-/// A value that somebody else provides: another agent, a person through the
+/// A value that somebody else provides: another actor, a person through the
 /// Golem API, or an HTTP request to a webhook. It survives restarts.
 pub linear struct Promise {
     priv id: PromiseId,
@@ -112,7 +112,7 @@ pub fn read_json<T: std.Json>(bytes: [u8]) -> T fails { golem.BadValue } {
     std.json.decode<T>(text) catch { _ => fail golem.expected("JSON of the right shape") }
 }
 
-/// A URL that takes one POST request. The agent needs an HTTP mount.
+/// A URL that takes one POST request. The actor needs an HTTP mount.
 pub linear struct Webhook { priv promise: Promise, priv address: str }
 
 pub fn Webhook.new() -> Webhook needs { golem.Api } fails { golem.agent.host.WebhookError } {
@@ -153,7 +153,7 @@ impl golem.Schema for golem.core.types.AgentId {
         let fields = golem.no_fields()
         golem.add_field<std.Uuid>(mut g, mut fields, "component", "")
         golem.add_field<str>(mut g, mut fields, "agent", "")
-        g.end_record(def, "Names an agent.", move fields)
+        g.end_record(def, "Names an actor.", move fields)
     }
 
     fn encode(v: golem.core.types.AgentId, mut t: golem.core.types.SchemaValueTree) -> i32 {
@@ -167,7 +167,7 @@ impl golem.Schema for golem.core.types.AgentId {
         t: golem.core.types.SchemaValueTree,
         at: i32,
     ) -> golem.core.types.AgentId fails { golem.BadValue } {
-        let items = golem.take_record(t, at, "an agent id", 2)?
+        let items = golem.take_record(t, at, "an actor id", 2)?
         golem.core.types.AgentId {
             component_id: golem.core.types.ComponentId {
                 uuid: golem.to_uuid(golem.item_at<std.Uuid>(t, items, 0)?)

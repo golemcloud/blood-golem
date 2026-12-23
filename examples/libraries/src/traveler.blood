@@ -1,11 +1,11 @@
-/// An agent built on libraries that know nothing about Golem: Blood's HTTP
+/// An actor built on libraries that know nothing about Golem: Blood's HTTP
 /// client and its OpenTelemetry exporter.
 namespace libraries;
 
 @derive(golem.Schema, Eq, Show)
 pub struct Trouble { pub why: str }
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Traveler {
     fn new(name: str) -> u64
 

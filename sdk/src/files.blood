@@ -1,4 +1,4 @@
-/// The files of an agent, as Blood's own `std.sys.Fs`. A unit test can provide
+/// The files of an actor, as Blood's own `std.sys.Fs`. A unit test can provide
 /// `std.sys.MemFs` instead, and the same code then works on files in memory.
 namespace golem;
 
@@ -208,14 +208,14 @@ fn read_file(path: str, mut into: std.bytes.Bytes) needs { golem.Api } fails { s
 /// the new one, also when this fails halfway. A symbolic link becomes a file,
 /// and its target stays as it is.
 ///
-/// An agent whose permissions name single files cannot create the temporary
+/// An actor whose permissions name single files cannot create the temporary
 /// one. It writes to the file itself.
 fn write_file(path: str, bytes: [u8]) needs { golem.Api } fails { std.sys.IoError } {
     let is_link = false
     if path_exists(path)? {
         let kind = stat_path(path, NO_FOLLOW)?.kind
         is_link = kind == .Symlink
-        // Renaming would also replace a file that the agent may only read.
+        // Renaming would also replace a file that the actor may only read.
         if !is_link { golem.wasi.filesystem.types.v0_2_6.Descriptor.close(open_file(path, .WriteOnlyNoFollow)?) }
     }
 
@@ -639,10 +639,10 @@ fn whole_open_file(fd: std.os.Fd) -> Vec<u8> needs { golem.Api } fails { std.sys
 // The layer
 // ---------------------------------------------------------------------------
 
-/// The files of the agent. Every agent has its own, and the files that
+/// The files of the actor. Every actor has its own, and the files that
 /// `golem.yaml` lists are there from the start.
 ///
-/// Relative paths start at `/`. Locks do not exist, because no other agent sees
+/// Relative paths start at `/`. Locks do not exist, because no other actor sees
 /// the files. Golem refuses to create a file through a link to nothing.
 pub layer Fs: std.sys.Fs needs { golem.Api } {
     // --- Whole files ---

@@ -1,9 +1,9 @@
 /// Blood's own services for logging, output, settings of the process, time and
 /// randomness, provided by Golem. Libraries written for `std.Log` or
-/// `std.sys.Clock` work in an agent without knowing about Golem.
+/// `std.sys.Clock` work in an actor without knowing about Golem.
 namespace golem;
 
-/// Every machine service that Golem has. Provide it next to the agents:
+/// Every machine service that Golem has. Provide it next to the actors:
 ///
 /// ```
 /// provide { golem.Machine, Counter.Live, App } { .. }
@@ -14,7 +14,7 @@ pub bundle Machine = { Log, Stdio, Env, Clock, Random, Fs }
 // Logging and tracing
 // ---------------------------------------------------------------------------
 
-/// Writes `std.Log` events to the log of the agent, and turns its spans into
+/// Writes `std.Log` events to the log of the actor, and turns its spans into
 /// spans of the invocation. The target of an event becomes its context.
 ///
 /// Golem always nests a new span in the one that is open, so the `parent` that
@@ -168,7 +168,7 @@ fn finish_span(move s: Span) needs { golem.Api } {
 }
 
 /// The ids of the spans around this code, from the innermost one to the one that
-/// called this agent. A span of an overlapping invocation can be among them, and
+/// called this actor. A span of an overlapping invocation can be among them, and
 /// may have ended already.
 pub fn span_ids() -> Vec<str> needs { golem.Api } {
     let out: Vec<str> = []
@@ -231,7 +231,7 @@ pub fn with_trace_headers<R>(allow: bool, f: () -> R from { f } fails E) -> R ne
 // Standard output
 // ---------------------------------------------------------------------------
 
-/// The output that `golem agent stream` shows. There is no standard input.
+/// The output that `golem actor stream` shows. There is no standard input.
 pub layer Stdio: std.sys.Stdio needs { golem.Api } {
     fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
     fn read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError } { 0 }
@@ -278,7 +278,7 @@ fn write_stream(out: golem.wasi.io.streams.OutputStream, bytes: [u8]) -> bool ne
 // Environment variables
 // ---------------------------------------------------------------------------
 
-/// The environment variables of the agent.
+/// The environment variables of the actor.
 pub layer Env: std.sys.Env needs { golem.Api } {
     fn var(name: str) -> Option<str> { env_var(name) }
 
@@ -342,7 +342,7 @@ pub layer Clock: std.sys.Clock needs { golem.Api } {
     fn wall() -> std.time.Timestamp { golem.now() }
     fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
 
-    /// Holds up every invocation of the agent. `golem.sleep` lets the others run.
+    /// Holds up every invocation of the actor. `golem.sleep` lets the others run.
     fn sleep(d: std.time.Duration) {
         let p = golem.wasi.clocks.monotonic_clock.v0_2_6.subscribe_duration(nanoseconds(d))
         defer golem.wasi.io.poll.Pollable.close(move p)
@@ -350,7 +350,7 @@ pub layer Clock: std.sys.Clock needs { golem.Api } {
     }
 }
 
-/// Random bytes, which repeat exactly when the agent recovers.
+/// Random bytes, which repeat exactly when the actor recovers.
 pub layer Random: std.sys.Random needs { golem.Api } {
     fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
         let out: Vec<u8> = []

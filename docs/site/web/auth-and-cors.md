@@ -27,8 +27,8 @@ pub struct NotYours { pub who: str }
 ```blood
 /// Notes that only their owner may read and write. Pages of `https://app.example.com`
 /// may call every endpoint from a browser.
-@derive(golem.Agent)
-@golem.Agent(mount: "/notebooks/{owner}", auth: true, cors: "https://app.example.com")
+@derive(golem.Actor)
+@golem.Actor(mount: "/notebooks/{owner}", auth: true, cors: "https://app.example.com")
 pub service Notebook {
     fn new(owner: str, settings: golem.Settings<NotebookConfig>) -> Notes
 
@@ -56,7 +56,7 @@ fn check_owner(notes: Notes, who: golem.agent.common.Principal) fails { NotYours
                 fail NotYours { who: "${user.sub} at ${user.issuer}" }
             }
         },
-        .Agent(_) => fail NotYours { who: "an agent" },
+        .Agent(_) => fail NotYours { who: "an actor" },
         .GolemUser(_) => fail NotYours { who: "a developer" },
         .Anonymous => fail NotYours { who: "nobody" },
     }
@@ -135,7 +135,7 @@ $ curl http://docs-web.localhost:9006/notebooks/ada/health
 
 ## auth on the mount covers every endpoint
 
-`auth: true` in `@golem.Agent(..)` protects all endpoints of the agent. `auth: true` on one endpoint protects only that one, and `auth: false` on an endpoint opens it although the mount is protected, as `/health` above. A request without a session gets 401, and the method does not run.
+`auth: true` in `@golem.Actor(..)` protects all endpoints of the actor. `auth: true` on one endpoint protects only that one, and `auth: false` on an endpoint opens it although the mount is protected, as `/health` above. A request without a session gets 401, and the method does not run.
 
 ## A session proves who, not what
 
@@ -145,22 +145,22 @@ $ curl http://docs-web.localhost:9006/notebooks/ada/health
 Compare `user.issuer` and `user.sub` together. A subject is unique only at its issuer, and a name or an email address can be changed or chosen by the user.
 :::
 
-A refusal is a failure of the method, so the caller gets 500 with the failure as JSON, `{"who":"bob at http://test-idp.com"}` above: an endpoint of an agent cannot choose another status. A [router](./routers.md) can answer 403.
+A refusal is a failure of the method, so the caller gets 500 with the failure as JSON, `{"who":"bob at http://test-idp.com"}` above: an endpoint of an actor cannot choose another status. A [router](./routers.md) can answer 403.
 
 ## Golem fills in the Principal
 
 A parameter of the type `golem.agent.common.Principal` is not part of the request. Golem passes the caller:
 
 - `.Oidc(user)`: a person who signed in. `user.sub` and `user.issuer` name them; `name`, `email`, `email_verified`, `given_name`, `family_name`, `picture` and `preferred_username` are options, and `claims` holds all claims as JSON.
-- `.Agent(..)`: another agent called the method.
-- `.GolemUser(..)`: a developer called it, for example with `golem agent invoke`.
+- `.Agent(..)`: another actor called the method.
+- `.GolemUser(..)`: a developer called it, for example with `golem actor invoke`.
 - `.Anonymous`: nobody is known.
 
-The command line leaves the parameter out: `golem agent invoke 'Notebook("ada")' write '"hello"'` passes a `.GolemUser`, which the notebook refuses with `{ error: { who: "a developer" } }`.
+The command line leaves the parameter out: `golem actor invoke 'Notebook("ada")' write '"hello"'` passes a `.GolemUser`, which the notebook refuses with `{ error: { who: "a developer" } }`.
 
 ## golem.yaml says how people sign in
 
-Code with `auth: true` needs one of two settings for the agent under `httpApi`:
+Code with `auth: true` needs one of two settings for the actor under `httpApi`:
 
 - `securityScheme: <name>` names an OIDC provider, such as Google or a provider of your own, registered for the environment.
 - `testSessionHeaderName: X-Test-Auth` takes the session from a header, as JSON. Only `subject` is needed, and the issuer is `http://test-idp.com` unless the session names another one; a plain text instead of JSON gets a 400.
@@ -174,7 +174,7 @@ golem api security-scheme create google-login --provider-type google \
   --scope openid --scope email --scope profile
 ```
 
-Then `securityScheme: google-login` replaces `testSessionHeaderName` for the agent, and `golem deploy --yes` applies it. A request without a session is now redirected to Google's sign-in page (302), and Golem takes the answer at `/auth/callback`. The issuer of these sessions is Google's, `https://accounts.google.com`, so the setting `issuer` has to change with it. The path of the redirect URL is free, as long as no route of the domain uses it. HTTP redirect URLs are allowed only for `localhost` names and loopback addresses. An agent type can be in one HTTP deployment per environment only.
+Then `securityScheme: google-login` replaces `testSessionHeaderName` for the actor, and `golem deploy --yes` applies it. A request without a session is now redirected to Google's sign-in page (302), and Golem takes the answer at `/auth/callback`. The issuer of these sessions is Google's, `https://accounts.google.com`, so the setting `issuer` has to change with it. The path of the redirect URL is free, as long as no route of the domain uses it. HTTP redirect URLs are allowed only for `localhost` names and loopback addresses. An actor type can be in one HTTP deployment per environment only.
 
 ::: warning
 Anybody can send any session in the test header. Use `testSessionHeaderName` only on a local server.

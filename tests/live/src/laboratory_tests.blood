@@ -1,8 +1,8 @@
-/// Settings, waiting, durable steps, sagas, promises, webhooks, phantoms and managing agents:
-/// the agents of examples/features/src/agents.blood, live.blood and twins.blood.
+/// Settings, waiting, durable steps, sagas, promises, webhooks, phantoms and managing actors:
+/// the actors of examples/features/src/actors.blood, live.blood and twins.blood.
 namespace live;
 
-fn laboratory() -> Agent needs { Machine } fails { Wrong } { agent("Laboratory")? }
+fn laboratory() -> Actor needs { Machine } fails { Wrong } { actor("Laboratory")? }
 
 fn is_uuid(s: str) -> bool { s.len() == 36 && (try std.Uuid.parse(s)).is_ok() }
 
@@ -53,8 +53,8 @@ test "laboratory/durable step" {
     }
 }
 
-/// A failure that leaves a durable step stops the agent, with advice. After a revert the
-/// agent goes on.
+/// A failure that leaves a durable step stops the actor, with advice. After a revert the
+/// actor goes on.
 test "laboratory/failure that leaves a step" {
     provide { std.sys.Host, Watched("laboratory/failure that leaves a step") } {
         let lab = laboratory()?
@@ -105,7 +105,7 @@ test "laboratory/retry rule for a block" {
     }
 }
 
-/// `ask` waits for a promise that another agent completes.
+/// `ask` waits for a promise that another actor completes.
 test "laboratory/promise" {
     provide { std.sys.Host, Watched("laboratory/promise") } {
         let other = new_name()?
@@ -113,8 +113,8 @@ test "laboratory/promise" {
     }
 }
 
-/// Golem's log has the address of the webhook, whatever the agent does.
-fn webhook_address(lab: Agent) -> str needs { Machine } fails { Wrong } {
+/// Golem's log has the address of the webhook, whatever the actor does.
+fn webhook_address(lab: Actor) -> str needs { Machine } fails { Wrong } {
     lab.logs("/webhooks/", 1)?
     let entry = lab.entries_with("/webhooks/")?[0].clone()
     let from = entry.find("http") catch { _ => fail wrong("no address in ${entry}") }
@@ -134,11 +134,11 @@ test "laboratory/webhook" {
 
         let ring = web("POST", address[start.len() - 1..], [("Content-Type", "text/plain")], "ring ring")?
         ok("the webhook answers ${ring.pair()}", ring.status < 300)?
-        same("what the agent got", waiting.value()?, text("ring ring"))?
+        same("what the actor got", waiting.value()?, text("ring ring"))?
     }
 }
 
-/// Golem runs the calls of an agent one after another: `hook` has to wait until `listen` has
+/// Golem runs the calls of an actor one after another: `hook` has to wait until `listen` has
 /// got its request, and then it tells the address of that webhook.
 test "laboratory/one call after another" {
     provide { std.sys.Host, Watched("laboratory/one call after another") } {
@@ -147,7 +147,7 @@ test "laboratory/one call after another" {
         let address = webhook_address(lab)?
         let asked = lab.start("hook", [])?
         until("a call in the queue", 60) {
-            let state = golem_ok("features", 60, ["--format", "json", "agent", "get", "--", lab.id.clone()])?
+            let state = golem_ok("features", 60, ["--format", "json", "actor", "get", "--", lab.id.clone()])?
             field(state, ["metadata", "pendingInvocationCount"])? == "1"
         }?
         ok("`hook` did not wait", asked.is_running())?
@@ -179,7 +179,7 @@ test "laboratory/takes a queued call back" {
     provide { std.sys.Host, Watched("laboratory/takes a queued call back") } {
         let name = new_name()?
         let parts = items(laboratory()?.call("give_up", [text(name)])?)?
-        same("the agent", parts[0], text("Laboratory(${text(name)})"))?
+        same("the actor", parts[0], text("Laboratory(${text(name)})"))?
         has(parts[1], ["cancelled"])?
         named("features", "Laboratory", name)?.expect("log", [], "[]")?
     }
@@ -192,7 +192,7 @@ test "laboratory/phantoms" {
     }
 }
 
-/// After `duplicate` there are two agents, and each one knows which it is.
+/// After `duplicate` there are two actors, and each one knows which it is.
 test "laboratory/forks" {
     provide { std.sys.Host, Watched("laboratory/forks") } {
         let lab = laboratory()?
@@ -220,7 +220,7 @@ test "laboratory/failing constructor" {
 /// `put` counts the bytes, and `all` returns them. 300 is no byte.
 test "laboratory/vault" {
     provide { std.sys.Host, Watched("laboratory/vault") } {
-        let v = agent("Vault")?
+        let v = actor("Vault")?
         for (byte, count) in [("7", "1"), ("0", "2"), ("255", "3")] { v.expect("put", [byte.clone()], count)? }
         has(v.stops_with("put", ["300"])?, ["300"])?
         v.expect("all", [], "[7, 0, 255]")?
@@ -228,12 +228,12 @@ test "laboratory/vault" {
 }
 
 /// An `Echo` starts anew for each call, and a `Moment` is another phantom each time.
-test "laboratory/ephemeral agents" {
-    provide { std.sys.Host, Watched("laboratory/ephemeral agents") } {
+test "laboratory/ephemeral actors" {
+    provide { std.sys.Host, Watched("laboratory/ephemeral actors") } {
         let e = with_id("features", "Echo()")?
         for _ in 0..2 { e.expect("say", [text("hi")], r#""hi #1""#)? }
 
-        let m = agent("Moment")?
+        let m = actor("Moment")?
         let one = items(m.call("count", [])?)?
         let two = items(m.call("count", [])?)?
         same("the counts", "${one[0]} ${two[0]}", "1 1")?
@@ -241,10 +241,10 @@ test "laboratory/ephemeral agents" {
     }
 }
 
-/// Agents with equal parameters are told apart by their phantom ids.
+/// Actors with equal parameters are told apart by their phantom ids.
 test "laboratory/twins" {
     provide { std.sys.Host, Watched("laboratory/twins") } {
-        let twin = agent("Twin")?
+        let twin = actor("Twin")?
         twin.expect("count", [], "[1, null]")?
         twin.expect("count", [], "[2, null]")?
         twin.expect("check", [text(new_name()?)], "[]")?

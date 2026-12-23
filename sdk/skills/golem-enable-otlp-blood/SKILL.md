@@ -3,7 +3,7 @@ name: golem-enable-otlp-blood
 description: "Enables the built-in golem-otlp-exporter plugin for a Blood Golem component to send traces, logs and metrics to an OpenTelemetry (OTLP) collector, and adds custom spans with std.Log.span and golem.with_span, and trace headers with golem.trace_headers. Use when the user asks about OpenTelemetry, OTLP, tracing, Jaeger, Grafana, spans, trace propagation, or exporting telemetry, in a Blood Golem project."
 ---
 
-# OpenTelemetry for Blood agents
+# OpenTelemetry for Blood actors
 
 Golem has a built-in oplog processor plugin, `golem-otlp-exporter`, that sends OTLP/HTTP with JSON to a collector. Blood code needs no exporter library: spans and events of `std.Log` become Golem's spans and log entries through `golem.Machine`, and the plugin exports those.
 
@@ -11,8 +11,8 @@ Golem has a built-in oplog processor plugin, `golem-otlp-exporter`, that sends O
 
 - Do not add an OpenTelemetry SDK to the Blood package. Turn on the plugin in `golem.yaml` and deploy.
 - Ask the server for the version: `golem plugin list` shows `golem-otlp-exporter` and its version (1.5.9 on Golem 1.6.5). Use that version.
-- `golem agent activate-plugin` and `golem agent deactivate-plugin` turn the plugin on and off for one agent.
-- The plugin writes entries of its own into each agent's oplog. In Golem 1.6.5 `golem.revert_last` from another agent then fails with `Stale count-based revert resolution`; `golem agent revert --number-of-invocations` still works.
+- `golem actor activate-plugin` and `golem actor deactivate-plugin` turn the plugin on and off for one actor.
+- The plugin writes entries of its own into each actor's oplog. In Golem 1.6.5 `golem.revert_last` from another actor then fails with `Stale count-based revert resolution`; `golem actor revert --number-of-invocations` still works.
 - `std.Log.span_at` takes a parent, but Golem always nests a new span in the open one, so the parent has no effect.
 
 ## Turning it on

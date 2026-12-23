@@ -1,4 +1,4 @@
-/// Options of the parameters of an agent. Each attribute sets one option, for
+/// Options of the parameters of an actor. Each attribute sets one option, for
 /// one or more parameters by their names:
 ///
 /// ```

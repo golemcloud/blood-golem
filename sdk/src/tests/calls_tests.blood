@@ -1,4 +1,4 @@
-/// Properties of calls: what an agent's description promises, what its server
+/// Properties of calls: what an actor's description promises, what its server
 /// answers, and what a client reads have to agree.
 namespace golem.tests;
 
@@ -8,8 +8,8 @@ fn promises(info: golem.agent.common.AgentType, tree: golem.core.types.SchemaVal
     conforms(info.schema, ty, tree, tree.root)
 }
 
-fn info() -> golem.AgentInfo {
-    let d = golem.AgentInfo.new("Test", "", false, 0)
+fn info() -> golem.ActorInfo {
+    let d = golem.ActorInfo.new("Test", "", false, 0)
     d.method("m", "", "")
     d
 }
@@ -22,7 +22,7 @@ test "one kind of failure: description, server and client agree" {
         let d = info()
         d.failure<Tree>("Tree")
         d.returns_or_fails<Vec<u16>>()
-        let about = golem.AgentInfo.finish(move d)
+        let about = golem.ActorInfo.finish(move d)
 
         let tree = if ok { golem.success_tree(value.clone()) } else { golem.failure_tree(error, 0, 1) }
         defer forget(move tree)
@@ -45,7 +45,7 @@ test "several kinds of failure: description, server and client agree" {
         d.failure<Suit>("Suit")
         d.failure<Scalars>("Scalars")
         d.returns_or_fails<()>()
-        let about = golem.AgentInfo.finish(move d)
+        let about = golem.ActorInfo.finish(move d)
 
         let tree = match case {
             0 => golem.failure_tree(tree_error, 0, 3),

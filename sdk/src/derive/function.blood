@@ -1,0 +1,1126 @@
+/// `@derive(golem.Function)`: turns a service into a function, which is something that
+/// people and models call like a program on a command line.
+///
+/// This shares the plan and the reading of arguments with `@derive(golem.Actor)`.
+namespace golem;
+
+/// Settings of `@golem.Function(..)` on a service.
+pub struct FunctionOptions {
+    /// The name in Golem. Otherwise it is the one of the service in small letters.
+    pub name: str = "",
+    pub version: str = "",
+    /// The function cannot work without a file system.
+    pub needs_files: bool = false,
+    /// Describes groups of commands, one on each line, where other names go in
+    /// parentheses: `"index (ix): Prepares searches."`.
+    pub groups: str = "",
+}
+
+/// `@golem.command(path: "index add", aliases: "a", idempotent: true)`
+///
+/// - `path`: where the command is. Otherwise it is the name of the operation, with
+///   `-` for `_`.
+/// - `aliases`: other names, with commas between them.
+/// - `read_only`, `destructive`, `idempotent`, `open_world`: hints for models. When
+///   one is there, the others are what models assume: a command that destroys
+///   things and reaches the outside world.
+/// - `result`: describes the result.
+/// - `formatter`: how to show the result when nobody asks for another way. See
+///   `golem.formatters`.
+/// - `examples`: one on each line, as `"Counts apples: grep count apple -- a b"`.
+pub trait command {}
+
+/// `@golem.formatters(json: "One object.", table: "For people.")`: the ways to show
+/// the result, and what they are for.
+pub trait formatters {}
+
+/// Which parameters go together. Golem checks this before the command runs.
+///
+/// ```
+/// @golem.rules(exclusive: "json, yaml", implies: "json -> color; amend -> message")
+/// ```
+///
+/// A parameter is named, which means that it is given and not at its default, or
+/// compared, as in `output=json`. `a & b` is both and `a | b` either. Several rules
+/// of a kind have `;` between them.
+///
+/// - `must: "a | b"`: this has to hold.
+/// - `together: "a & b"`: all of them or none.
+/// - `exclusive: "a, b & c"`: at most one of these.
+/// - `implies: "a -> b"`: with `a`, `b` has to hold.
+/// - `forbids: "a -> b"`: with `a`, `b` cannot be given.
+pub trait rules {}
+
+/// `@golem.exit_codes(BadPattern: 2)`: the exit codes of failures by their types.
+/// Without it a failure has 2 when it is a mistake of the caller, and otherwise 1.
+pub trait exit_codes {}
+
+/// `@golem.usage_errors(BadPattern: true)`: failures that are mistakes of the caller.
+pub trait usage_errors {}
+
+/// Turns a service into a function. Each operation is a command, and `run` is what the
+/// function does without one.
+///
+/// ```
+/// /// Searches files.
+/// @golem.Function(version: "1.0.0")
+/// @derive(golem.Function)
+/// service Search {
+///     /// Prints the lines that match.
+///     @golem.arg.short(ignore_case: "i")
+///     fn run(pattern: str, ignore_case: bool) -> Vec<str> fails { BadPattern }
+/// }
+/// ```
+///
+/// A command that finds a mistake in its arguments fails with `golem.InvalidInput`
+/// or `golem.ConstraintViolation`. The other failures that it declares are part of
+/// its description.
+///
+/// What a parameter becomes depends on its type:
+///
+/// - `bool`: a flag
+/// - `Option<T>`: an option, `--name value`
+/// - `Vec<T>`: an option that can come more than once
+/// - `Map<K, V>`: an option with keys, `--name key=value`
+/// - anything else: a positional, or an option when it has a default
+///
+/// The attributes in `golem.arg` change this. A `golem.agent.common.Principal` is
+/// the caller. `mut stdin: golem.Input`, `mut stdout: golem.Output` and
+/// `mut stderr: golem.Output` are the standard streams. A command that waits takes
+/// `mut io: golem.Io` first and declares `fails { golem.Cancelled }`.
+///
+/// For a service `T` this writes:
+///
+/// - `T.serve(mut call)`, to call from the application's `golem.Component`.
+/// - `T.Client`, to call the function. `new` opens it, `named` does so when the
+///   application has it under another name, and `close` gives it up. For each
+///   command `m`, `m(mut io, ..)` waits for the result, and `m_call(..)` prepares a
+///   call for `run`, `run_with`, `start`, `start_open` or `trigger`, which can also
+///   use the standard streams.
+///   For a parameter with a default, `.None` stands for that. When the standard
+///   input is `golem.arg.required`, `m(mut io, bytes, ..)` takes it first.
+/// - `T.describe()`. A unit test can find mistakes in the description:
+///
+/// ```
+/// test "Golem takes the function" { assert Search.describe().problems() == [] }
+/// ```
+@deriver(golem.derive_function, attrs: golem.FunctionOptions, outputs: ["fn {T}.serve", "fn {T}.describe", "struct {T}.Client", "fn {T}.Client.new", "fn {T}.Client.named", "fn {T}.Client.close", "fn {T}.Client.{op}", "fn {T}.Client.{op}_call", "impl golem.FunctionClient for {T}.Client"], uses: [
+    golem.FunctionClient,
+    golem.command, golem.formatters, golem.rules, golem.exit_codes, golem.usage_errors,
+    golem.arg.doc, golem.arg.option, golem.arg.positional, golem.arg.tail, golem.arg.count, golem.arg.global,
+    golem.arg.short, golem.arg.aliases, golem.arg.value_name, golem.arg.env, golem.arg.default, golem.arg.bare,
+    golem.arg.negatable, golem.arg.delimiter, golem.arg.only_delimited, golem.arg.last_wins,
+    golem.arg.least, golem.arg.most, golem.arg.separator, golem.arg.verbatim,
+    golem.arg.accepts_stdio, golem.arg.mime, golem.arg.required,
+    golem.param.unit, golem.param.units, golem.param.min, golem.param.max, golem.param.min_length,
+    golem.param.max_length, golem.param.regex, golem.param.languages, golem.param.mime_types, golem.param.direction,
+    golem.param.kind, golem.param.extensions, golem.param.schemes, golem.param.hosts,
+    golem.param.aliases, golem.param.examples, golem.param.deprecated, golem.param.role,
+    golem.Cancelled, golem.Rt, golem.raw.Raw, golem.Io, golem.Cx, golem.Cx.new, golem.Cx.end,
+    golem.Call, golem.BadValue, golem.expected, golem.Schema, golem.agent.common.Principal,
+    std.Vec, std.Map, std.Option,
+    golem.Input, golem.Output, golem.FunctionInfo, golem.ArgKind,
+    golem.SchemaOptions, golem.SchemaOptions.new, golem.ArgOptions, golem.ArgOptions.new,
+    golem.FunctionInfo.new, golem.FunctionInfo.group, golem.FunctionInfo.command, golem.FunctionInfo.arg, golem.FunctionInfo.global,
+    golem.FunctionInfo.stream, golem.FunctionInfo.returns, golem.FunctionInfo.formatter, golem.FunctionInfo.example, golem.FunctionInfo.failure, golem.FunctionInfo.hints, golem.FunctionInfo.rule,
+    golem.Call.function_step, golem.Call.describe_function, golem.Call.command, golem.Call.named, golem.Call.check_tail, golem.Call.check_keys, golem.Call.caller,
+    golem.Call.took_args, golem.Call.take_input, golem.Call.put_input, golem.Call.take_output, golem.Call.put_output,
+    golem.InvalidInput, golem.ConstraintViolation, golem.Call.broken_rule,
+    golem.Call.returned, golem.Call.failed, golem.Call.bad_input, golem.Call.unknown_command,
+    std.Result, golem.OneOf2, golem.OneOf3, golem.OneOf4, golem.OneOf5,
+    golem.FunctionRemote, golem.FunctionRemote.open, golem.FunctionRemote.close, golem.FunctionRemote.prepare,
+    golem.FunctionArgs, golem.FunctionArgs.new, golem.FunctionArgs.push, golem.FunctionArgs.push_rich,
+    golem.FunctionArgs.push_some, golem.FunctionArgs.push_some_rich, golem.FunctionArgs.give, golem.FunctionArgs.give_rich, golem.FunctionCall, golem.fetch_function, golem.fetch_function_with,
+])
+pub trait Function {}
+
+// ---- reading the service
+
+/// What fills a parameter of a command.
+///
+/// Only a middleware has the last two: the client of the function below, and the
+/// parameters of its installation.
+enum FunctionSource { Argument, Caller, Stdin, Stdout, Stderr, Next, Installed }
+
+/// A parameter of a command.
+struct FunctionParam {
+    /// How the value is read. Only for an argument and the caller.
+    value: ActorParam,
+    source: FunctionSource,
+    kind: ArgKind,
+    /// The type of one value.
+    item: std.meta.Ty,
+    required: bool,
+    /// The group that has the parameter, for a global one.
+    group: Option<str>,
+    /// What becomes `golem.ArgOptions`.
+    options: Vec<std.meta.AttrArg>,
+}
+
+/// An operation of the service.
+struct FunctionCommand {
+    name: str,
+    /// Such as `index add`, or empty for the function itself.
+    path: str,
+    doc: str,
+    waits: bool,
+    params: Vec<FunctionParam>,
+    result: std.meta.Ty,
+    failures: Vec<ActorFailure>,
+    /// Which of `golem.InvalidInput` and `golem.ConstraintViolation` it declares.
+    refusals: Vec<str>,
+    /// `golem.RemoteError`, when a middleware lets it through.
+    below: Option<ActorFailure>,
+    attrs: Vec<std.meta.Attr>,
+}
+
+/// The places of `T.describe` and `T.Client` among the written items.
+const DESCRIBE_ITEM: u64 = 0
+const FUNCTION_CLIENT_ITEM: u64 = 1
+
+/// The options that `@golem.arg.<option>(<name>: ..)` give to one parameter.
+fn arg_options(s: std.meta.Schema, op: std.meta.OpSig, name: str) -> Vec<std.meta.AttrArg> {
+    let out: Vec<std.meta.AttrArg> = []
+    for a in op.attrs {
+        let path = path_of(s, a.by)
+        if !path.starts_with("golem.arg.") { continue }
+        for x in a.args {
+            if x.key == name { out.push(std.meta.AttrArg { key: path[10..].clone(), value: x.value.clone() }) }
+        }
+    }
+    out
+}
+
+/// Refuses `@golem.arg` and `@golem.param` for something that is no parameter.
+fn check_arg_names(s: std.meta.Schema, op: std.meta.OpSig) fails { std.meta.Refused } {
+    let names = [q.name.clone() for q in op.sig.params]
+    for a in op.attrs {
+        let path = path_of(s, a.by)
+        if !path.starts_with("golem.arg.") && !path.starts_with("golem.param.") { continue }
+        for x in a.args {
+            if !names.contains(x.key) {
+                fail golem.derive.refuse(op.sig.name, "`@${path}` names `${x.key}`, which is no parameter")
+            }
+        }
+    }
+}
+
+/// Without the options that only say what a parameter becomes. A default can be
+/// written as a number or `true`, but goes on as text. An empty one is written in
+/// quotes, because `ArgOptions` has an empty text when there is no default.
+fn written_options(attrs: Vec<std.meta.AttrArg>) -> Vec<std.meta.AttrArg> {
+    let markers = ["option", "positional", "tail", "count", "global", "mime", "required"].to_vec()
+    let out: Vec<std.meta.AttrArg> = []
+    for a in attrs {
+        if markers.contains(a.key) { continue }
+        let value = if a.key != "default" { a.value.clone() } else {
+            match a.value {
+                .Int { value } => std.meta.AttrValue.Str { value: "${value}" },
+                .Bool { value } => std.meta.AttrValue.Str { value: "${value}" },
+                .Str { value } if value.is_empty() => std.meta.AttrValue.Str { value: "\"\"" },
+                _ => a.value.clone(),
+            }
+        }
+        out.push(std.meta.AttrArg { key: a.key.clone(), value })
+    }
+    out
+}
+
+/// The options that fit to a kind of parameter.
+fn fitting_options(kind: ArgKind) -> str {
+    match kind {
+        .Positional => "doc positional default value_name accepts_stdio",
+        .Tail => "doc tail least most separator verbatim value_name accepts_stdio",
+        .Single => "doc option default bare short aliases value_name env global",
+        .Repeated => "doc option default short aliases value_name env delimiter only_delimited global",
+        .Pairs => "doc option default short aliases value_name env delimiter only_delimited last_wins global",
+        .Flag => "doc default short aliases env negatable global",
+        .Count => "doc count most short aliases env global",
+    }
+}
+
+/// `T` of an `Option<T>` or `Vec<T>`.
+fn inner_type(s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Ty {
+    if std.meta.ty_node(s, ty) is .Named { args, .. } && args.len() > 0 { args[0] } else { ty }
+}
+
+fn is_scalar(s: std.meta.Schema, ty: std.meta.Ty, want: std.meta.Scalar) -> bool {
+    if std.meta.ty_node(s, ty) is .Scalar { kind } { kind == want } else { false }
+}
+
+/// What a parameter becomes, and the type of one value.
+fn arg_kind(
+    s: std.meta.Schema,
+    ty: std.meta.Ty,
+    attrs: Vec<std.meta.AttrArg>,
+    field: str,
+) -> (ArgKind, std.meta.Ty) fails { std.meta.Refused } {
+    let has = (std.meta.attr_bool(attrs, "tail")?, std.meta.attr_bool(attrs, "count")?)
+    let path = type_path(s, ty)
+    if has.0 && path != "std.Vec" { fail golem.derive.refuse(field, "only a `Vec` can be the tail") }
+    if has.1 && !is_scalar(s, ty, .U32) { fail golem.derive.refuse(field, "only a `u32` can count a flag") }
+    if has.1 { return (.Count, ty) }
+
+    if path == "std.Vec" { return (if has.0 { .Tail } else { .Repeated }, inner_type(s, ty)) }
+    if path == "std.Map" { return (.Pairs, ty) }
+    if std.meta.ty_node(s, ty) is .Bool { return (.Flag, ty) }
+
+    let is_option = path == "std.Option"
+    let single = is_option || std.meta.attr_bool(attrs, "option")? || std.meta.has_attr(attrs, "default")?
+        || std.meta.has_attr(attrs, "global")?
+    let kind = if single && !std.meta.attr_bool(attrs, "positional")? { ArgKind.Single } else { ArgKind.Positional }
+    (kind, if is_option { inner_type(s, ty) } else { ty })
+}
+
+/// Reads a standard stream, or returns `.None` for any other parameter.
+fn stream_source(
+    s: std.meta.Schema,
+    q: std.meta.ParamSig,
+    op: str,
+) -> Option<FunctionSource> fails { std.meta.Refused } {
+    let input = is_named(s, q.ty, "golem.Input")
+    if !input && !is_named(s, q.ty, "golem.Output") { return .None }
+
+    let source: Option<FunctionSource> = match q.name {
+        "stdin" => if input { .Some(.Stdin) } else { .None },
+        "stdout" => if input { .None } else { .Some(.Stdout) },
+        "stderr" => if input { .None } else { .Some(.Stderr) },
+        _ => .None,
+    }
+    if source.is_none() || !std.meta.is_inout(q.convention) {
+        fail golem.derive.refuse(
+            op,
+            "write the standard streams as `mut stdin: golem.Input`, `mut stdout: golem.Output` and `mut stderr: golem.Output`",
+        )
+    }
+    source
+}
+
+fn ActorPlan.function_param(
+    mut p: ActorPlan,
+    op: std.meta.OpSig,
+    i: u64,
+) -> FunctionParam fails { std.meta.Refused } {
+    let q = op.sig.params[i]
+    let field = "${op.sig.name}: ${q.name}"
+    let attrs = arg_options(p.s, op, q.name)
+
+    let source = stream_source(p.s, q, op.sig.name)?
+    if source.is_some() { only_keys(attrs, "doc mime required", field)? }
+    if p.middleware && source.is_none() {
+        source = p.middleware_source(q, op.sig.name)?
+        if source.is_some() { only_keys(attrs, "", field)? }
+    }
+    if source is .Some(source) {
+        return FunctionParam {
+            value: ActorParam {
+                name: q.name.clone(), ty: q.ty, wire: q.ty, refined: .None, slice: false,
+                convention: q.convention, principal: false, settings: .None, answer: .None,
+                options: [], rich: false, length: 0, key: "",
+            },
+            source: source.clone(), kind: .Flag, item: q.ty,
+            required: std.meta.attr_bool(attrs, "required")?, group: .None, options: attrs,
+        }
+    }
+
+    let value = p.param(op, i)?
+    if value.answer.is_some() { fail golem.derive.refuse(op.sig.name, "a command cannot take a `golem.Answer`") }
+    if value.principal {
+        only_keys(attrs, "", field)?
+        return FunctionParam {
+            value, source: .Caller, kind: .Flag, item: q.ty, required: false, group: .None, options: [],
+        }
+    }
+
+    let (kind, item) = arg_kind(p.s, value.wire, attrs, field)?
+    only_keys(attrs, fitting_options(kind), field)?
+    let is_option = type_path(p.s, value.wire) == "std.Option"
+    let has_default = std.meta.has_attr(attrs, "default")?
+    if is_option && has_default {
+        fail golem.derive.refuse(field, "a parameter with a default always has a value, so it needs no `Option`")
+    }
+    if value.given() && has_default {
+        fail golem.derive.refuse(field, "a parameter with a default cannot be `move`")
+    }
+    if mentions(p.s, value.wire, "golem.Stream") {
+        fail golem.derive.refuse(field, "a command has no streams but the standard ones")
+    }
+
+    let group: Option<str> = if std.meta.has_attr(attrs, "global")? {
+        .Some(std.meta.attr_str(attrs, "global", "")?)
+    } else {
+        .None
+    }
+    value.key = kebab(q.name)
+    let required = (kind is .Positional || kind is .Single) && !is_option && !has_default
+    FunctionParam { value, source: .Argument, kind, item, required, group, options: written_options(attrs) }
+}
+
+fn ActorPlan.function_command(
+    mut p: ActorPlan,
+    op: std.meta.OpSig,
+) -> FunctionCommand fails { std.meta.Refused } {
+    let sig = op.sig
+    check_arg_names(p.s, op)?
+    let waits = !sig.params.is_empty() && is_named(p.s, sig.params[0].ty, "golem.Io")
+    let cancels = false
+    let refusals: Vec<str> = []
+    let below: Option<ActorFailure> = .None
+    for f in sig.fails {
+        let path = std.meta.def_info(p.s, f).path
+        if path == "golem.Cancelled" { cancels = true }
+        if path == "golem.InvalidInput" || path == "golem.ConstraintViolation" { refusals.push(path.clone()) }
+        if p.middleware && path == "golem.RemoteError" {
+            below = .Some(ActorFailure { def: f, ty: golem.derive.named(mut p.b, f, []), name: "RemoteError" })
+        }
+    }
+    if waits && !cancels {
+        fail golem.derive.refuse(sig.name, "a command that can wait can be cancelled: add `fails { golem.Cancelled }`")
+    }
+
+    if sig.name == "main" {
+        fail golem.derive.refuse("main", "Blood does not let clients call a `main`; the function itself is the operation `run`")
+    }
+    check_callable(sig.name, "; `@golem.command(path: \"copy\")` can still give the command this name")?
+
+    let params: Vec<FunctionParam> = []
+    for i in (if waits { 1u64 } else { 0u64 })..sig.params.len() { params.push(p.function_param(op, i)?) }
+
+    let args = match attr_of(p.s, op.attrs, "command") { .Some(a) => a.args.clone(), .None => [] }
+    known_keys(
+        args,
+        "golem.command",
+        [
+            "path", "aliases", "read_only", "destructive", "idempotent", "open_world",
+            "result", "formatter", "examples",
+        ],
+    )?
+    let path = std.meta.attr_str(args, "path", if sig.name == "run" { "" } else { kebab(sig.name) })?
+    for word in path.split(" ") {
+        if !path.is_empty() && !is_function_name(word) {
+            fail golem.derive.refuse(sig.name, "`${word}` cannot be the name of a command: use small letters and digits, with `-` between words")
+        }
+    }
+
+    refuse_quantity(p.s, sig.return_type, sig.name)?
+    check_form(p.s, sig.return_type, sig.name)?
+    if mentions(p.s, sig.return_type, "golem.Stream") {
+        fail golem.derive.refuse(sig.name, "a command cannot return a stream; write to `mut stdout: golem.Output`")
+    }
+
+    FunctionCommand {
+        name: sig.name.clone(),
+        path,
+        doc: op.doc.clone(),
+        waits,
+        params,
+        result: sig.return_type,
+        failures: p.failures(sig)?,
+        refusals,
+        below,
+        attrs: op.attrs.clone(),
+    }
+}
+
+// ---- describe
+//
+//     fn Search.describe() -> golem.FunctionInfo {
+//         let info_ = FunctionInfo.new("search", "1.0.0", "Searches files.", false)
+//         info_.command("", "", "Prints the lines that match.")
+//         info_.arg<str>("pattern", ArgKind.Positional, true, "", SchemaOptions.new(), ArgOptions.new())
+//         info_.failure<BadPattern>("bad-pattern", true, 2, true)
+//         info_.returns<Vec<str>>("", "", "")
+//         info_
+//     }
+
+/// `ArgKind.<kind>`
+fn ActorPlan.kind_code(mut p: ActorPlan, kind: ArgKind) -> std.meta.CallArg fails { std.meta.Refused } {
+    let name = match kind {
+        .Positional => "Positional", .Tail => "Tail", .Single => "Single", .Repeated => "Repeated",
+        .Pairs => "Pairs", .Flag => "Flag", .Count => "Count",
+    }
+    let of = p.def("golem.ArgKind")?
+    golem.derive.read(golem.derive.build(mut p.b, of, [], .Some(name), []))
+}
+
+fn ActorPlan.about_function_param(
+    mut p: ActorPlan,
+    q: FunctionParam,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let info = p.info()
+    let stream = match q.source { .Stdin => "stdin", .Stdout => "stdout", .Stderr => "stderr", _ => "" }
+    if !stream.is_empty() {
+        let args = [
+            info,
+            p.str(stream),
+            p.str(std.meta.attr_str(q.options, "doc", "")?),
+            p.str(std.meta.attr_str(q.options, "mime", "")?),
+            p.flag(q.required),
+        ]
+        steps.push(p.call("FunctionInfo.stream", [], args.to_vec())?)
+        return
+    }
+    if !(q.source is .Argument) { return }
+
+    let args = [info].to_vec()
+    if q.group is .Some(path) { args.push(p.str(path)) }
+    args.push(p.str(q.value.key))
+    args.push(p.kind_code(q.kind)?)
+    args.push(p.flag(q.required))
+    args.push(p.str(match q.value.refined { .Some(r) => r.1.rule.clone(), .None => "" }))
+    args.push(golem.derive.read(options_code(mut p.b, p.s, q.value.options)?))
+    args.push(golem.derive.read(settings_code(mut p.b, p.s, "golem.ArgOptions", q.options)?))
+    steps.push(p.call(if q.group.is_some() { "FunctionInfo.global" } else { "FunctionInfo.arg" }, [q.item], move args)?)
+}
+
+/// Refuses a rule that names something else than a parameter of the command.
+fn check_rule_names(c: FunctionCommand, rule: str) fails { std.meta.Refused } {
+    for group in split_outside(rule, ",") {
+        for ref in split_rule(group).0 {
+            let known = false
+            for q in c.params { if q.source is .Argument && q.value.key == ref_name(ref) { known = true } }
+            if !known { fail golem.derive.refuse(c.name, "a rule names `${ref_name(ref)}`, which is no parameter of the command") }
+        }
+    }
+}
+
+fn ActorPlan.about_rules(
+    mut p: ActorPlan,
+    c: FunctionCommand,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let kinds = ["must", "together", "exclusive", "implies", "forbids"]
+    let args = match attr_of(p.s, c.attrs, "rules") { .Some(a) => a.args.clone(), .None => return }
+    known_keys(args, "golem.rules", kinds)?
+
+    for kind in kinds {
+        for rule in split_outside(std.meta.attr_str(args, kind, "")?, ";") {
+            if rule.is_empty() { continue }
+            let sides = split_outside(rule, "->")
+            let two = kind == "implies" || kind == "forbids"
+            if sides.len() != (if two { 2 } else { 1 }) {
+                fail golem.derive.refuse(c.name, "write `${kind}: \"${if two { "a -> b" } else { "a & b" }}\"`, not `${rule}`")
+            }
+            for side in sides { check_rule_names(c, side)? }
+
+            let info = p.info()
+            // `requires` is a keyword in Blood.
+            let name = if kind == "must" { "requires" } else { kind }
+            let step = [info, p.str(name), p.str(sides[0]), p.str(if two { sides[1].clone() } else { "" })]
+            steps.push(p.call("FunctionInfo.rule", [], step.to_vec())?)
+        }
+    }
+}
+
+/// The name of a failure in Golem: `BadPattern` is `bad-pattern`.
+fn failure_name(name: str) -> str {
+    let out = ""
+    let after_small = false
+    for c in std.bytes.of_str(name) {
+        let large = c >= 65 && c <= 90
+        if large && after_small { out = "${out}-" }
+        let letter = [if large { c + 32 } else { c }]
+        out = "${out}${std.text.from_utf8_slice(letter) catch { _ => "" }}"
+        after_small = !large
+    }
+    kebab(out)
+}
+
+/// Whether a failure has something to say besides its name.
+fn has_payload(s: std.meta.Schema, f: ActorFailure) -> bool {
+    match std.meta.def_info(s, f.def).shape { .Struct { fields, .. } => !fields.is_empty(), _ => true }
+}
+
+fn ActorPlan.about_failures(
+    mut p: ActorPlan,
+    c: FunctionCommand,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let codes = match attr_of(p.s, c.attrs, "exit_codes") { .Some(a) => a.args.clone(), .None => [] }
+    let usages = match attr_of(p.s, c.attrs, "usage_errors") { .Some(a) => a.args.clone(), .None => [] }
+    let names = [f.name.clone() for f in c.failures]
+    known_keys(codes, "golem.exit_codes", names[..])?
+    known_keys(usages, "golem.usage_errors", names[..])?
+
+    for f in c.failures {
+        let usage = std.meta.attr_bool(usages, f.name)?
+        let code = std.meta.attr_int(codes, f.name, if usage { 2 } else { 1 })?
+        if code < 0 || code > 255 { fail golem.derive.refuse(c.name, "an exit code is a number from 0 to 255") }
+
+        let info = p.info()
+        let args = [
+            info,
+            p.str(failure_name(f.name)),
+            p.flag(usage),
+            golem.derive.read(golem.derive.num32(mut p.b, code.to_u32())),
+            p.flag(has_payload(p.s, f)),
+        ]
+        steps.push(p.call("FunctionInfo.failure", [f.ty], args.to_vec())?)
+    }
+}
+
+/// The formatters and the examples.
+fn ActorPlan.about_texts(
+    mut p: ActorPlan,
+    c: FunctionCommand,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let formatters = match attr_of(p.s, c.attrs, "formatters") { .Some(a) => a.args.clone(), .None => [] }
+    if !formatters.is_empty() && std.meta.ty_node(p.s, c.result) is .Unit {
+        fail golem.derive.refuse(c.name, "it returns nothing, so there is nothing to format")
+    }
+    for f in formatters {
+        let args = [p.info(), p.str(kebab(f.key)), p.str(std.meta.attr_str(formatters, f.key, "")?)]
+        steps.push(p.call("FunctionInfo.formatter", [], args.to_vec())?)
+    }
+
+    for line in text_of(p.s, c.attrs, "command", "examples")?.split("\n") {
+        if line.trim().is_empty() { continue }
+        let parts = line.split(": ")
+        if parts.len() < 2 { fail golem.derive.refuse(c.name, "write an example as `What it does: the command`, not `${line}`") }
+        let body = std.text.join([parts[i].clone() for i in 1..parts.len()], ": ")
+        let args = [p.info(), p.str(parts[0].trim()), p.str(body.trim())]
+        steps.push(p.call("FunctionInfo.example", [], args.to_vec())?)
+    }
+}
+
+fn ActorPlan.about_command(
+    mut p: ActorPlan,
+    c: FunctionCommand,
+    mut steps: Vec<std.meta.Expr>,
+) fails { std.meta.Refused } {
+    let info = p.info()
+    let begin = [info, p.str(c.path), p.str(text_of(p.s, c.attrs, "command", "aliases")?), p.str(c.doc)]
+    steps.push(p.call("FunctionInfo.command", [], begin.to_vec())?)
+
+    for q in c.params { p.about_function_param(q, mut steps)? }
+    p.about_rules(c, mut steps)?
+    p.about_failures(c, mut steps)?
+
+    let info = p.info()
+    let returns = [
+        info,
+        p.str(text_of(p.s, c.attrs, "command", "result")?),
+        p.str(text_of(p.s, c.attrs, "command", "formatter")?),
+    ]
+    steps.push(p.call("FunctionInfo.returns", [c.result], returns.to_vec())?)
+    p.about_texts(c, mut steps)?
+
+    let args = match attr_of(p.s, c.attrs, "command") { .Some(a) => a.args.clone(), .None => return }
+    let hints: Vec<std.meta.CallArg> = [p.info()]
+    let said = false
+    for hint in [("read_only", false), ("destructive", true), ("idempotent", false), ("open_world", true)] {
+        let has = std.meta.has_attr(args, hint.0)?
+        if has { said = true }
+        hints.push(p.flag(if has { std.meta.attr_bool(args, hint.0)? } else { hint.1 }))
+    }
+    if said { steps.push(p.call("FunctionInfo.hints", [], move hints)?) }
+}
+
+/// Reads a line of `FunctionOptions.groups`: the path, the aliases and the text.
+fn split_group(line: str) -> (str, str, str) fails { std.meta.Refused } {
+    let parts = line.split(":")
+    if parts.len() < 2 { fail golem.derive.refuse("groups", "write `index (ix): What it is for.`, not `${line}`") }
+    let doc = std.text.join([parts[i].clone() for i in 1..parts.len()], ":")
+    let names = parts[0].split("(")
+    let aliases = if names.len() > 1 { names[1].split(")")[0].trim() } else { "" }
+    (names[0].trim(), aliases, doc.trim())
+}
+
+/// `let info_ = FunctionInfo.new(..); ..; then`, where the lines between describe the
+/// commands.
+fn ActorPlan.with_function_info(
+    mut p: ActorPlan,
+    name: str,
+    version: str,
+    commands: Vec<FunctionCommand>,
+    then: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let steps: Vec<std.meta.Expr> = []
+    for line in std.meta.attr_str(p.options, "groups", "")?.split("\n") {
+        if line.trim().is_empty() { continue }
+        let (path, aliases, doc) = split_group(line)?
+        let info = p.info()
+        let args = [info, p.str(path), p.str(aliases), p.str(doc)]
+        steps.push(p.call("FunctionInfo.group", [], args.to_vec())?)
+    }
+    for c in commands { p.about_command(c, mut steps)? }
+
+    let body = golem.derive.block(mut p.b, move steps, then)
+    let args = [
+        p.str(name),
+        p.str(version),
+        p.str(match p.info.shape { .Service { doc, .. } => doc.clone(), _ => "" }),
+        p.flag(std.meta.attr_bool(p.options, "needs_files")?),
+    ]
+    let begin = p.call("FunctionInfo.new", [], args.to_vec())?
+    golem.derive.bind(mut p.b, "info_", p.ty("golem.FunctionInfo", [])?, begin, body)
+}
+
+fn ActorPlan.describe_function(
+    mut p: ActorPlan,
+    name: str,
+    commands: Vec<FunctionCommand>,
+) -> std.meta.Item fails { std.meta.Refused } {
+    let version = std.meta.attr_str(p.options, "version", "")?
+    if version.trim().is_empty() { fail golem.derive.refuse("version", "a function needs a version: `@golem.Function(version: \"1.0.0\")`") }
+
+    let whole = std.meta.push_expr(mut p.b, .Move { value: golem.derive.local(mut p.b, "info_") })
+    let body = p.with_function_info(name, version, commands, whole)?
+    .Fn {
+        name: "${p.info.name}.describe",
+        params: [],
+        return_type: p.ty("golem.FunctionInfo", [])?,
+        needs: [],
+        overflow: .Default,
+        body,
+    }
+}
+
+// ---- serve
+//
+//     match call.function_step("search")? {
+//         0 => call.describe_function(Search.describe()),
+//         1 => match call.command(Search.describe()) {
+//             "" => ..,
+//             "index add" => ..,
+//             _ => call.unknown_command(),
+//         },
+//         _ => (),
+//     }
+//
+// A command runs like this:
+//
+//     try {
+//         let arg_pattern = call.named<str>("pattern")?
+//         let stdout_ = call.take_output(false)
+//         defer call.put_output(false, move stdout_)
+//         let cx_ = Cx.new<()>(0)
+//         defer Cx.end(move cx_)
+//         let out_ = Search.run(mut cx_.io, arg_pattern, mut stdout_)?
+//         call.returned(move out_)
+//     } catch { .. }
+
+/// `let <name>_ = take; defer put(move <name>_); body`
+fn ActorPlan.with_stream(
+    mut p: ActorPlan,
+    source: FunctionSource,
+    body: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let input = source is .Stdin
+    let name = match source { .Stdin => "stdin_", .Stdout => "stdout_", _ => "stderr_" }
+
+    let take = [p.here()].to_vec()
+    let put = [p.here()].to_vec()
+    if !input {
+        take.push(p.flag(source is .Stderr))
+        put.push(p.flag(source is .Stderr))
+    }
+    put.push(golem.derive.moved(golem.derive.local(mut p.b, name)))
+
+    let open = p.call(if input { "Call.take_input" } else { "Call.take_output" }, [], move take)?
+    let shut = p.call(if input { "Call.put_input" } else { "Call.put_output" }, [], move put)?
+    let ty = p.ty(if input { "golem.Input" } else { "golem.Output" }, [])?
+    let held = std.meta.push_expr(mut p.b, .Defer { action: shut, body })
+    golem.derive.bind(mut p.b, name, ty, open, held)
+}
+
+/// `golem.InvalidInput { reason: why_ } => call.bad_input(why_)`
+fn ActorPlan.catch_refusal(mut p: ActorPlan, path: str) -> std.meta.MatchArm fails { std.meta.Refused } {
+    let helper = if path == "golem.InvalidInput" { "Call.bad_input" } else { "Call.broken_rule" }
+    let why = golem.derive.read(golem.derive.local(mut p.b, "why_"))
+    let reply = p.call(helper, [], [p.here(), why])?
+    let bind = std.meta.push_pat(mut p.b, .Bind { name: "why_" })
+    let of = p.def(path)?
+    let pat = std.meta.push_pat(
+        mut p.b,
+        .Struct { ty: of, fields: [std.meta.PatField { name: "reason", pat: bind }] },
+    )
+    golem.derive.arm(mut p.b, pat, reply)
+}
+
+/// Catch arms that turn each failure into the one that the function declares.
+fn ActorPlan.catch_function_failures(
+    mut p: ActorPlan,
+    c: FunctionCommand,
+) -> Vec<std.meta.MatchArm> fails { std.meta.Refused } {
+    let arms: Vec<std.meta.MatchArm> = []
+    for f in c.failures {
+        for shape in p.shapes(f)? {
+            let args = [
+                p.here(),
+                p.str(failure_name(f.name)),
+                golem.derive.read(golem.derive.local(mut p.b, "failure_")),
+                p.flag(has_payload(p.s, f)),
+            ]
+            let reply = p.call("Call.failed", [f.ty], args.to_vec())?
+            let body = golem.derive.bind(mut p.b, "failure_", f.ty, shape.1, reply)
+            arms.push(golem.derive.arm(mut p.b, shape.0, body))
+        }
+    }
+    for path in c.refusals { arms.push(p.catch_refusal(path)?) }
+    // The arm for arguments that cannot be read. Blood refuses it when there are none.
+    let reads = false
+    for q in c.params { if q.source is .Argument || q.source is .Installed { reads = true } }
+    if c.below is .Some(f) { for arm in p.catch_below(f)? { arms.push(arm.clone()) } }
+    if reads { for arm in p.catch_failures([])? { arms.push(arm.clone()) } }
+    arms
+}
+
+/// `let cx_ = Cx.new<()>(0); defer Cx.end(move cx_); body`
+fn ActorPlan.with_cx(mut p: ActorPlan, body: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let ty = p.ty("golem.Cx", [p.unit])?
+    let zero = golem.derive.read(golem.derive.num64(mut p.b, 0))
+    let open = p.call("Cx.new", [p.unit], [zero])?
+    let shut = p.call("Cx.end", [p.unit], [golem.derive.moved(golem.derive.local(mut p.b, "cx_"))])?
+    let held = std.meta.push_expr(mut p.b, .Defer { action: shut, body })
+    golem.derive.bind(mut p.b, "cx_", ty, open, held)
+}
+
+/// Checks what Golem only checks on a command line, so that a call from code or
+/// with JSON cannot get around it:
+///
+///     call.check_tail("files", 1, 3)?; call.check_keys("weight")?; body
+fn ActorPlan.with_counts(
+    mut p: ActorPlan,
+    c: FunctionCommand,
+    body: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    // The function below a middleware does it itself.
+    if !p.describes { return body }
+
+    let steps: Vec<std.meta.Expr> = []
+    for q in c.params {
+        if !(q.source is .Argument) { continue }
+        let args = [p.asked(), p.str(q.value.key)].to_vec()
+
+        let helper = ""
+        if q.kind is .Tail {
+            let least = std.meta.attr_int(q.options, "least", 0)?
+            let most = std.meta.attr_int(q.options, "most", 0)?
+            if least > 0 || most > 0 { helper = "Call.check_tail" }
+            for n in [least, most] { args.push(golem.derive.read(golem.derive.num32(mut p.b, n.to_u32()))) }
+        }
+        if q.kind is .Pairs && !std.meta.attr_bool(q.options, "last_wins")? { helper = "Call.check_keys" }
+        if helper.is_empty() { continue }
+        let check = p.call(helper, [], move args)?
+        steps.push(golem.derive.ask(mut p.b, check))
+    }
+    if steps.is_empty() { body } else { golem.derive.block(mut p.b, move steps, body) }
+}
+
+fn ActorPlan.serve_command(mut p: ActorPlan, c: FunctionCommand) -> std.meta.Expr fails { std.meta.Refused } {
+    let args: Vec<std.meta.CallArg> = []
+    let cx = golem.derive.local(mut p.b, "cx_")
+    if c.waits { args.push(golem.derive.inout(std.meta.field_expr(mut p.b, cx, "io"))) }
+    for q in c.params {
+        let name = match q.source {
+            .Stdin => "stdin_",
+            .Stdout => "stdout_",
+            .Stderr => "stderr_",
+            .Next => "next_",
+            .Installed => "installed_",
+            _ => "arg_${q.value.name}",
+        }
+        args.push(std.meta.CallArg { convention: q.value.convention, value: golem.derive.local(mut p.b, name) })
+    }
+
+    let run = golem.derive.member(mut p.b, p.s.target, c.name, [], move args)
+    let can_fail = !c.failures.is_empty() || !c.refusals.is_empty() || c.below.is_some()
+    if c.waits || can_fail { run = golem.derive.ask(mut p.b, run) }
+    let here = p.here()
+    let out = golem.derive.moved(golem.derive.local(mut p.b, "out_"))
+    let reply = p.call("Call.returned", [c.result], [here, out])?
+    let body = golem.derive.bind(mut p.b, "out_", c.result, run, reply)
+
+    if c.waits { body = p.with_cx(body)? }
+    for q in c.params {
+        match q.source {
+            .Stdin | .Stdout | .Stderr => { body = p.with_stream(q.source, body)? },
+            .Next | .Installed => { body = p.with_layer(q, body)? },
+            _ => (),
+        }
+    }
+
+    let values = [q.value.clone() for q in c.params if q.source is .Argument || q.source is .Caller]
+    let whole = p.with_args(values, can_fail, body)?
+    whole = p.with_counts(c, whole)?
+    let arms = p.catch_function_failures(c)?
+    if arms.is_empty() { return whole }
+    std.meta.push_expr(mut p.b, .Try { body: whole, arms: move arms, pass_on: c.waits })
+}
+
+/// `let command_ = call.command(..); match command_ { "index add" => .., _ => .. }`
+fn ActorPlan.pick_function_command(
+    mut p: ActorPlan,
+    commands: Vec<FunctionCommand>,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let picks: Vec<std.meta.MatchArm> = []
+    for c in commands {
+        let body = p.serve_command(c)?
+        let pat = std.meta.push_pat(mut p.b, .Lit { lit: .Str { value: c.path.clone() } })
+        picks.push(golem.derive.arm(mut p.b, pat, body))
+    }
+    let here = p.here()
+    let unknown = p.call("Call.unknown_command", [], [here])?
+    let any = std.meta.push_pat(mut p.b, .Wildcard)
+    picks.push(golem.derive.arm(mut p.b, any, unknown))
+
+    let info = golem.derive.call(mut p.b, std.meta.emitted_def(DESCRIBE_ITEM), [], [])
+    let asked = p.asked()
+    let command = p.call("Call.command", [], [asked, golem.derive.read(info)])?
+    let pick = golem.derive.choose(mut p.b, golem.derive.local(mut p.b, "command_"), move picks)
+    golem.derive.bind(mut p.b, "command_", p.text, command, pick)
+}
+
+/// `T.serve`, which asks `step` what to do: describe itself with `tell`, or `run`.
+fn ActorPlan.serve_steps(
+    mut p: ActorPlan,
+    name: str,
+    step: str,
+    tell: str,
+    run: std.meta.Expr,
+) -> std.meta.Item fails { std.meta.Refused } {
+    let info = golem.derive.call(mut p.b, std.meta.emitted_def(DESCRIBE_ITEM), [], [])
+    let here = p.here()
+    let tell = p.call(tell, [], [here, golem.derive.read(info)])?
+
+    let zero = std.meta.push_pat(mut p.b, .Lit { lit: .U32 { value: 0 } })
+    let one = std.meta.push_pat(mut p.b, .Lit { lit: .U32 { value: 1 } })
+    let any = std.meta.push_pat(mut p.b, .Wildcard)
+    let nothing = std.meta.unit(mut p.b)
+    let arms = [
+        golem.derive.arm(mut p.b, zero, tell),
+        golem.derive.arm(mut p.b, one, run),
+        golem.derive.arm(mut p.b, any, nothing),
+    ]
+    let asked = p.asked()
+    let who = p.str(name)
+    let step = p.call(step, [], [asked, who])?
+    let step = golem.derive.ask(mut p.b, step)
+    let choice = golem.derive.choose(mut p.b, golem.derive.local(mut p.b, "step_"), arms.to_vec())
+
+    let call = p.ty("golem.Call", [])?
+    let needs = p.needs.clone()
+    needs.push(golem.derive.named(mut p.b, p.s.target, []))
+    .Fn {
+        name: "${p.info.name}.serve",
+        params: [param_sig("call", call, .Inout)],
+        return_type: p.unit,
+        needs,
+        overflow: .Default,
+        body: golem.derive.bind(mut p.b, "step_", p.u32_ty, step, choice),
+    }
+}
+
+// ---- client
+//
+//     fn Grep.Client.count(client_: Grep.Client, mut io_: golem.Io, pattern: str, limit: Option<u32>) -> u32 {
+//         let args_ = FunctionArgs.new(Grep.describe(), "count")
+//         args_.push("pattern", pattern)
+//         args_.push_some("limit", limit)
+//         fetch_function<u32>(client_.remote, mut io_, move args_)?
+//     }
+
+/// `let args_ = FunctionArgs.new(..); args_.push(..)..; then`. The parameters start at
+/// `from`.
+fn ActorPlan.collect_function_args(
+    mut p: ActorPlan,
+    c: FunctionCommand,
+    from: u32,
+    then: std.meta.Expr,
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let steps: Vec<std.meta.Expr> = []
+    let at = from
+    for q in c.params {
+        if !(q.source is .Argument) { continue }
+        let args = golem.derive.inout(golem.derive.local(mut p.b, "args_"))
+        let key = p.str(q.value.key)
+        let value = std.meta.param(mut p.b, at)
+        let rich = q.value.rich
+        let helper = if q.value.given() {
+            if rich { "FunctionArgs.give_rich" } else { "FunctionArgs.give" }
+        } else if q.has_default() {
+            if rich { "FunctionArgs.push_some_rich" } else { "FunctionArgs.push_some" }
+        } else {
+            if rich { "FunctionArgs.push_rich" } else { "FunctionArgs.push" }
+        }
+        let passed = if q.value.given() { golem.derive.moved(value) } else { golem.derive.read(value) }
+        steps.push(p.call(helper, [q.value.wire], [args, key, passed])?)
+        at = at + 1
+    }
+    let body = golem.derive.block(mut p.b, move steps, then)
+
+    let info = golem.derive.call(mut p.b, std.meta.emitted_def(DESCRIBE_ITEM), [], [])
+    let path = p.str(c.path)
+    let begin = p.call("FunctionArgs.new", [], [golem.derive.read(info), path])?
+    let ty = p.ty("golem.FunctionArgs", [])?
+    golem.derive.bind(mut p.b, "args_", ty, begin, body)
+}
+
+fn FunctionParam.has_default(q: FunctionParam) -> bool {
+    for a in q.options { if a.key == "default" { return true } }
+    false
+}
+
+/// Declares the parameters that a caller passes.
+fn ActorPlan.add_function_params(
+    mut p: ActorPlan,
+    c: FunctionCommand,
+    mut sigs: Vec<std.meta.ParamSig>,
+) fails { std.meta.Refused } {
+    for q in c.params {
+        if !(q.source is .Argument) { continue }
+        let ty = if q.has_default() { p.ty("std.Option", [q.value.ty])? } else { q.value.ty }
+        sigs.push(param_sig(q.value.name, ty, if q.value.given() { .Move } else { .Read }))
+    }
+}
+
+/// `impl golem.FunctionClient for T.Client`, so that a middleware can use the client.
+fn ActorPlan.client_impl(
+    mut p: ActorPlan,
+    client_def: std.meta.Def,
+    client: std.meta.Ty,
+) -> std.meta.Item fails { std.meta.Refused } {
+    let info = golem.derive.call(mut p.b, std.meta.emitted_def(DESCRIBE_ITEM), [], [])
+
+    let given = std.meta.push_expr(mut p.b, .Move { value: std.meta.param(mut p.b, 0) })
+    let over = golem.derive.build(
+        mut p.b,
+        client_def,
+        [],
+        .None,
+        [std.meta.FieldInit { name: "remote", value: given }],
+    )
+
+    let bind = std.meta.push_pat(mut p.b, .Bind { name: "remote_" })
+    let pat = std.meta.push_pat(
+        mut p.b,
+        .Struct { ty: client_def, fields: [std.meta.PatField { name: "remote", pat: bind }] },
+    )
+    let taken = std.meta.push_expr(mut p.b, .Move { value: std.meta.param(mut p.b, 0) })
+    let remote = std.meta.push_expr(mut p.b, .Move { value: golem.derive.local(mut p.b, "remote_") })
+    let under = golem.derive.choose(mut p.b, taken, [golem.derive.arm(mut p.b, pat, remote)])
+
+    .Impl {
+        trait_def: p.def("golem.FunctionClient")?,
+        self_type: client,
+        fns: [
+            std.meta.ImplFn { name: "info", overflow: .Default, body: info },
+            std.meta.ImplFn { name: "over", overflow: .Default, body: over },
+            std.meta.ImplFn { name: "under", overflow: .Default, body: under },
+        ],
+    }
+}
+
+fn ActorPlan.function_client(
+    mut p: ActorPlan,
+    name: str,
+    commands: Vec<FunctionCommand>,
+) -> Vec<std.meta.Item> fails { std.meta.Refused } {
+    let client_def = std.meta.emitted_def(FUNCTION_CLIENT_ITEM)
+    let client = golem.derive.named(mut p.b, client_def, [])
+    let remote = p.ty("golem.FunctionRemote", [])?
+    let out: Vec<std.meta.Item> = [
+        .Struct {
+            name: "${p.info.name}.Client",
+            linear: true,
+            fields: [std.meta.StructField { name: "remote", ty: remote }],
+        },
+    ]
+
+    // `new`, and `named` for another name.
+    for other in [false, true] {
+        let word = if other { golem.derive.read(std.meta.param(mut p.b, 0)) } else { p.str(name) }
+        let open = p.call("FunctionRemote.open", [], [word])?
+        let opened = golem.derive.ask(mut p.b, open)
+        let field = std.meta.FieldInit { name: "remote", value: opened }
+        let made = golem.derive.build(mut p.b, client_def, [], .None, [field])
+        let sigs: Vec<std.meta.ParamSig> = if other { [param_sig("name_", p.text, .Read)] } else { [] }
+        out.push(p.client_fn(if other { "named" } else { "new" }, move sigs, client, made))
+    }
+    out.push(p.client_close(client_def, "FunctionRemote.close")?)
+
+    out.push(p.client_impl(client_def, client)?)
+
+    let io = p.ty("golem.Io", [])?
+    for c in commands {
+        let answer = p.answer_with(c.result, c.failures)?
+        let me = std.meta.param(mut p.b, 0)
+        let remote = golem.derive.read(std.meta.field_expr(mut p.b, me, "remote"))
+        let args = golem.derive.moved(golem.derive.local(mut p.b, "args_"))
+        let mine = param_sig("client_", client, .Read)
+
+        // `m(mut io, ..)`. A command that needs an input takes its bytes first.
+        let needs_input = false
+        for q in c.params { if q.source is .Stdin && q.required { needs_input = true } }
+        let sigs = [mine.clone(), param_sig("io_", io, .Inout)].to_vec()
+        let wait = golem.derive.inout(std.meta.param(mut p.b, 1))
+        let fetch = [remote, wait, args].to_vec()
+        if needs_input {
+            let byte = golem.derive.scalar(mut p.b, .U8)
+            sigs.push(param_sig("stdin_", std.meta.push_ty(mut p.b, .Slice { elem: byte }), .Read))
+            fetch.push(golem.derive.read(std.meta.param(mut p.b, 2)))
+        }
+        p.add_function_params(c, mut sigs)?
+        let call = p.call(if needs_input { "fetch_function_with" } else { "fetch_function" }, [answer], move fetch)?
+        let got = golem.derive.ask(mut p.b, call)
+        let result = if c.failures.is_empty() { got } else { p.unpack(c.failures, answer, got)? }
+        let body = p.collect_function_args(c, if needs_input { 3 } else { 2 }, result)?
+        out.push(p.client_fn(c.name, move sigs, c.result, body))
+
+        // `m_call(..)`
+        let sigs = [mine.clone()].to_vec()
+        p.add_function_params(c, mut sigs)?
+        let prepare = p.call("FunctionRemote.prepare", [answer], [remote, args])?
+        let body = p.collect_function_args(c, 1, prepare)?
+        let prepared = p.ty("golem.FunctionCall", [answer])?
+        out.push(p.client_fn("${c.name}_call", move sigs, prepared, body))
+    }
+    out
+}
+
+// ---- the deriver
+
+fn plan_function(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Service { ops, attrs, .. } = info.shape else {
+        fail golem.derive.refuse("", "golem.Function can be derived for a service")
+    }
+    let options = match attr_of(s, attrs, "Function") { .Some(a) => a.args.clone(), .None => [] }
+    known_keys(options, "golem.Function", ["name", "version", "needs_files", "groups"])?
+
+    let p = new_plan(s, info, options, .None, false)?
+    p.function = true
+    p.describes = true
+    let name = std.meta.attr_str(options, "name", failure_name(info.name))?
+    if !is_function_name(name) {
+        fail golem.derive.refuse("name", "`${name}` cannot be the name of a function: use small letters and digits, with `-` between words")
+    }
+
+    let commands: Vec<FunctionCommand> = []
+    for op in ops {
+        let c = p.function_command(op)?
+        for known in commands {
+            if known.path == c.path { fail golem.derive.refuse(c.name, "`${known.name}` is the command `${c.path}` already") }
+        }
+        commands.push(c)
+    }
+    if commands.is_empty() { fail golem.derive.refuse("", "a function needs a command") }
+
+    let items = [p.describe_function(name, commands)?].to_vec()
+    for item in p.function_client(name, commands)? { items.push(item.clone()) }
+    let run = p.pick_function_command(commands)?
+    items.push(p.serve_steps(name, "Call.function_step", "Call.describe_function", run)?)
+    std.meta.items(p.b, items)
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_function(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        plan_function(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}

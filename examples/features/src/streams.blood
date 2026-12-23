@@ -6,7 +6,7 @@ namespace features;
 pub linear struct Batch { pub label: str, pub numbers: golem.Stream<u32> }
 
 /// Works with streams. The state counts the items that it has sent.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Streamer {
     fn new(name: str) -> u64
 
@@ -177,7 +177,7 @@ pub layer Streamer.Live: Streamer needs { golem.Api } {
 }
 
 /// Calls a `Streamer`, and tells what came of it.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Listener {
     fn new(name: str) -> str
 

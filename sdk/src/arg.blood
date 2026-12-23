@@ -9,8 +9,8 @@
 /// fn run(pattern: str, ignore_case: bool, max_count: u32, files: Vec<str>) -> Vec<str>
 /// ```
 ///
-/// `golem.Tool` tells what a parameter becomes without them. The attributes in
-/// `golem.param` limit its value, as they do for agents.
+/// `golem.Function` tells what a parameter becomes without them. The attributes in
+/// `golem.param` limit its value, as they do for actors.
 namespace golem.arg;
 
 /// What the parameter is for.
@@ -31,7 +31,7 @@ pub trait tail {}
 pub trait count {}
 
 /// An option or flag that a whole group of commands has. The value is the path of
-/// the group, or `""` for the whole tool. Every command that wants to see it takes
+/// the group, or `""` for the whole function. Every command that wants to see it takes
 /// a parameter with the same name, type and options.
 pub trait global {}
 

@@ -23,7 +23,7 @@ pub fn initialize(
         .Started(state) => {
             cx.with_state { mut s =>
                 s.running = .Some(
-                    golem.Running { agent: agent_type.clone(), state, principal: principal.clone() },
+                    golem.Running { actor: agent_type.clone(), state, principal: principal.clone() },
                 )
             };
             .Ok(())
@@ -56,14 +56,14 @@ pub fn invoke(
     }
 
     let (reply, _) = golem.answer(
-        golem.Call.new(.Invoke { method: method_name.clone() }, r.agent, move input, principal, r.state, []),
+        golem.Call.new(.Invoke { method: method_name.clone() }, r.actor, move input, principal, r.state, []),
     )?
 
     match move reply {
         .Value(v) => .Ok(move v),
         .Error(e) => .Err(move e),
         .Nothing | .Started(_) | .Saved { .. } | .BadSnapshot(_) | .NotProcessed(_) | .LogProcessors(_) => {
-            .Err(agent_failure("this component has no agent ${r.agent}"))
+            .Err(agent_failure("this component has no agent ${r.actor}"))
         },
     }
 }
@@ -72,8 +72,8 @@ pub fn invoke(
 pub fn get_definition(mut state: golem.user.State) -> golem.agent.common.AgentType
     needs { golem.Api, golem.Component }
 {
-    let name = match state.running { .Some(r) => r.agent.clone(), .None => "" }
-    for t in move golem.all_agents() { if t.type_name == name { return t } }
+    let name = match state.running { .Some(r) => r.actor.clone(), .None => "" }
+    for t in move golem.all_actors() { if t.type_name == name { return t } }
     golem.api.host.trap("the agent has not been started")
 
     // Never reached. Blood needs a result here, and `golem.trap` has none.
@@ -85,5 +85,5 @@ pub fn get_definition(mut state: golem.user.State) -> golem.agent.common.AgentTy
 pub fn discover_agent_types(mut state: golem.user.State) -> Result<Vec<golem.agent.common.AgentType>, golem.agent.common.AgentError>
     needs { golem.Api, golem.Component }
 {
-    .Ok(golem.all_agents())
+    .Ok(golem.all_actors())
 }

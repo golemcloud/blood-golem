@@ -1,5 +1,5 @@
 // snippet: main
-/// The entry point of the component. For another agent, add it to `needs` and `serve` of
+/// The entry point of the component. For another actor, add it to `needs` and `serve` of
 /// `App`, and its layer to the last `provide`.
 namespace docs_cli.main;
 

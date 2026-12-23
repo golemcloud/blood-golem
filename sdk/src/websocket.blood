@@ -9,7 +9,7 @@ pub enum SocketMessage { Text(str), Binary(Vec<u8>) }
 pub enum SocketError {
     /// The other side closed it, usually with a code and a reason.
     Closed { code: u16, reason: str },
-    /// The agent recovered from a crash, and the connection could not follow.
+    /// The actor recovered from a crash, and the connection could not follow.
     /// This only happens with `report_loss`.
     SessionLost,
     Failed(str),
@@ -36,7 +36,7 @@ fn socket_error(e: golem.websocket.client.Error) -> SocketError {
     }
 }
 
-/// Connects to a server. When the agent recovers from a crash, it connects
+/// Connects to a server. When the actor recovers from a crash, it connects
 /// again, unless `report_loss` asks for `SocketError.SessionLost` instead.
 pub fn Socket.connect(
     url: str,

@@ -16,9 +16,9 @@ pub struct NoTask { pub id: u32 }
 // end: types
 
 // snippet: board
-/// A list of tasks. Each board name is an agent of its own.
-@derive(golem.Agent)
-@golem.Agent(mount: "/boards/{name}")
+/// A list of tasks. Each board name is an actor of its own.
+@derive(golem.Actor)
+@golem.Actor(mount: "/boards/{name}")
 pub service Board {
     /// `{name}` in the mount path is this parameter.
     fn new(name: str) -> Vec<Task>
@@ -80,10 +80,10 @@ pub layer Board.Live: Board {
 // end: live
 
 // snippet: phantom
-/// Every request gets a new agent of its own, so requests run in parallel, and Golem
+/// Every request gets a new actor of its own, so requests run in parallel, and Golem
 /// keeps nothing of it afterwards. Its state starts fresh each time.
-@derive(golem.Agent)
-@golem.Agent(mount: "/previews/{page}", ephemeral: true)
+@derive(golem.Actor)
+@golem.Actor(mount: "/previews/{page}", ephemeral: true)
 pub service Preview {
     fn new(page: str) -> u32
 
@@ -105,8 +105,8 @@ pub layer Preview.Live: Preview {
 /// The desks of one office. `?desk=<uuid>` chooses a phantom of its own for that
 /// desk, which stays and keeps its count. A request without `desk` goes to the
 /// office itself. The value has to be a UUID.
-@derive(golem.Agent)
-@golem.Agent(mount: "/offices/{office}", phantom_id: "?desk", phantom_id_optional: true)
+@derive(golem.Actor)
+@golem.Actor(mount: "/offices/{office}", phantom_id: "?desk", phantom_id_optional: true)
 pub service Desk {
     fn new(office: str) -> u64
 

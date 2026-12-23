@@ -50,7 +50,7 @@ test "the first header with a name counts, in any case" {
 }
 
 test "a router describes itself as Golem wants it" {
-    let d = golem.AgentInfo.new("Site", "", true, 0)
+    let d = golem.ActorInfo.new("Site", "", true, 0)
     d.router()
     d.constructor("", "")
     d.mount("/site", true, "*", false, "")
@@ -65,7 +65,7 @@ test "a router describes itself as Golem wants it" {
     d.method("openapi", "", "")
     d.returns<str>()
     d.openapi()
-    let about = golem.AgentInfo.finish(move d)
+    let about = golem.ActorInfo.finish(move d)
 
     assert about.kind is .HttpRouter && about.mode is .Ephemeral && about.snapshotting is .Disabled
     let .Some(mount) = about.http_mount else { assert false; return }

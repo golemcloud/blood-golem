@@ -1,14 +1,14 @@
 # MySQL
 
-`golem.sql.MysqlDb(address)` connects an agent to MySQL through Golem. It is a `sql.Db` for Blood's `sql` package, and `golem.sql.Mysql` adds exact values such as decimals, answers in parts and the codes of MySQL's errors. [Databases](databases.md) explains what the three databases have in common.
+`golem.sql.MysqlDb(address)` connects an actor to MySQL through Golem. It is a `sql.Db` for Blood's `sql` package, and `golem.sql.Mysql` adds exact values such as decimals, answers in parts and the codes of MySQL's errors. [Databases](databases.md) explains what the three databases have in common.
 
 ## Accounts with exact amounts
 
 After `./golem-blood add sql`:
 
-<!-- snippet: docs/snippets/tools/ledger/src/ledger.blood#ledger -->
+<!-- snippet: docs/snippets/functions/ledger/src/ledger.blood#ledger -->
 ```blood
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Ledger {
     fn new(name: str) -> u64
 
@@ -63,9 +63,9 @@ pub layer Ledger.Live: Ledger needs { golem.Api, sql.Db, golem.sql.Mysql } {
 }
 ```
 
-The layer goes into `dispatch`, in one `provide` with the agent:
+The layer goes into `dispatch`, in one `provide` with the actor:
 
-<!-- snippet: docs/snippets/tools/ledger/src/main.blood#main -->
+<!-- snippet: docs/snippets/functions/ledger/src/main.blood#main -->
 ```blood
 /// The entry point of the component.
 namespace docs_ledger.main;
@@ -75,7 +75,7 @@ layer App: golem.Component needs { golem.Api, docs_ledger.Ledger } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_ledger.Ledger.serve(mut call)? }
 }
 
-/// The address of the database, from a variable that `golem.yaml` sets for the agent.
+/// The address of the database, from a variable that `golem.yaml` sets for the actor.
 fn address() -> str needs { std.sys.Env } {
     match std.sys.Env.var("LEDGER_DATABASE") { .Some(url) => url, .None => "" }
 }
@@ -94,14 +94,14 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 }
 ```
 
-`golem.yaml` sets the variable for the agent. Plain statements need nothing else. Golem cannot read `count(*)` and `coalesce(sum(..))` on MySQL, so this agent needs a card: the default lines, because a card replaces the default one, and one line for what Golem cannot read ([Databases](databases.md#plain-statements-need-no-card) explains it). The agent goes under `agents:` in `golem.yaml`:
+`golem.yaml` sets the variable for the actor. Plain statements need nothing else. Golem cannot read `count(*)` and `coalesce(sum(..))` on MySQL, so this actor needs a card: the default lines, because a card replaces the default one, and one line for what Golem cannot read ([Databases](databases.md#plain-statements-need-no-card) explains it). The actor goes under `agents:` in `golem.yaml`:
 
-<!-- snippet: docs/snippets/tools/golem.yaml#ledger-agent -->
+<!-- snippet: docs/snippets/functions/golem.yaml#ledger-agent -->
 ```yaml
 # Golem fills `{{ NAME }}` from the environment of the shell that deploys, so the
-# password stays out of this file. The agent still gets an ordinary variable.
+# password stays out of this file. The actor still gets an ordinary variable.
 # A card replaces the default one, so it repeats the default lines. The last line
-# lets the agent run what Golem cannot read, such as savepoints and `count(*)`.
+# lets the actor run what Golem cannot read, such as savepoints and `count(*)`.
 Ledger:
   env:
     LEDGER_DATABASE: "{{ LEDGER_DATABASE }}"
@@ -127,15 +127,15 @@ Ledger:
     upperBound: {positive: [], negative: []}
 ```
 
-Golem fills `{{ LEDGER_DATABASE }}` from the shell that deploys: `LEDGER_DATABASE=mysql://user:secret@127.0.0.1:3306/ledger golem deploy`. The agent still gets an ordinary environment variable.
+Golem fills `{{ LEDGER_DATABASE }}` from the shell that deploys: `LEDGER_DATABASE=mysql://user:secret@127.0.0.1:3306/ledger golem deploy`. The actor still gets an ordinary environment variable.
 
 ```shell
-$ golem agent invoke 'Ledger("main")' open
-$ golem agent invoke 'Ledger("main")' transfer '"alice"' '"bob"' '"12.50"'
-$ golem agent invoke 'Ledger("main")' transfer '"alice"' '"bob"' '"0.05"'
-$ golem agent invoke 'Ledger("main")' balance '"bob"'
+$ golem actor invoke 'Ledger("main")' open
+$ golem actor invoke 'Ledger("main")' transfer '"alice"' '"bob"' '"12.50"'
+$ golem actor invoke 'Ledger("main")' transfer '"alice"' '"bob"' '"0.05"'
+$ golem actor invoke 'Ledger("main")' balance '"bob"'
 { ok: "12.55" }
-$ golem agent invoke 'Ledger("main")' balance '"alice"'
+$ golem actor invoke 'Ledger("main")' balance '"alice"'
 { ok: "-12.55" }
 ```
 
@@ -150,8 +150,8 @@ Blood's `sql` package has no decimal type, so `book_both` sends the amounts as `
 - `exec_script` does not undo its first statements when a later one fails.
 - Golem keeps a table `golem_transactions` in the database, to find out after a crash whether a commit happened.
 
-::: warning A crash during a commit can stop the agent
-When a crash of Golem interrupts a commit before MySQL has seen it, Golem asks for its outcome again and again, and the agent does not go on.
+::: warning A crash during a commit can stop the actor
+When a crash of Golem interrupts a commit before MySQL has seen it, Golem asks for its outcome again and again, and the actor does not go on.
 :::
 
 ## Errors have MySQL's codes

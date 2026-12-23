@@ -10,10 +10,10 @@
 /// are closed and open transactions are rolled back.
 ///
 /// Golem records the answers, so a statement that has ended does not run again when
-/// the agent recovers from a crash. One that a crash interrupts outside of a
+/// the actor recovers from a crash. One that a crash interrupts outside of a
 /// transaction may run twice. Use a transaction or a unique key where that matters.
 ///
-/// A statement stops the whole agent until the database answers.
+/// A statement stops the whole actor until the database answers.
 namespace golem.sql;
 
 /// `sql.Db` for Blood's `sql` package, and `Postgres` for what it leaves out.
@@ -25,19 +25,19 @@ namespace golem.sql;
 ///   cannot begin or end transactions itself.
 /// - A `str` is bound as `text`. See `PgValue` for other types.
 /// - Golem reads each statement, to see whether the permission cards of the
-///   agent allow it. Where it cannot, the statement fails with
+///   actor allow it. Where it cannot, the statement fails with
 ///   `Problem.Denied`, unless a card says `rdbms(?env) @ ?agent : unanalyzed :
 ///   database(shop)`. Savepoints, `TxMode.ReadOnly`, `create type` and most
 ///   casts need that.
 ///
-/// A transaction does not survive a crash of the agent in the middle of it. The
+/// A transaction does not survive a crash of the actor in the middle of it. The
 /// database undoes it, and the next statement or the commit fails with
 /// `sql.Error.Busy`. Use `sql.tx_retry` where that can happen, which is mostly
 /// where a transaction waits for something else.
 ///
-/// Golem 1.6 handles the calls of an agent one after another. Once they can overlap,
+/// Golem 1.6 handles the calls of an actor one after another. Once they can overlap,
 /// a call that waits in a transaction can lock a row that another call of the same
-/// agent asks for, and then neither goes on. Do not wait while a transaction holds
+/// actor asks for, and then neither goes on. Do not wait while a transaction holds
 /// locks, or give the connection a `lock_timeout`.
 ///
 /// Golem cannot read `infinity` as a date or time, and nothing here can hold the

@@ -1,8 +1,8 @@
-/// Looking at agent types that are only known by their description.
+/// Looking at actor types that are only known by their description.
 namespace golem.tests;
 
-fn described() -> golem.AgentType {
-    let d = golem.AgentInfo.new("Shop", "Sells things.", false, 0)
+fn described() -> golem.ActorType {
+    let d = golem.ActorInfo.new("Shop", "Sells things.", false, 0)
     d.param<str>("name", "", golem.SchemaOptions.new())
     d.constructor("", "")
 
@@ -16,7 +16,7 @@ fn described() -> golem.AgentType {
     d.method("reset", "", "")
     d.returns<()>()
 
-    golem.AgentType.from_raw(
+    golem.ActorType.from_raw(
         golem.agent.common.RegisteredAgentType {
             agent_type: d.finish(),
             implemented_by: golem.core.types.ComponentId { uuid: golem.core.types.Uuid { high_bits: 1, low_bits: 2 } },
@@ -33,7 +33,7 @@ fn params(g: golem.core.types.SchemaGraph, text: str) -> str {
     back.encode()
 }
 
-test "a described agent shows its methods" {
+test "a described actor shows its methods" {
     let shop = described()
     assert shop.name() == "Shop" && shop.doc() == "Sells things." && !shop.is_ephemeral()
     assert shop.method_names() == ["order", "reset"]

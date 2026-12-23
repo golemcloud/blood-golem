@@ -16,8 +16,8 @@ pub enum Shelf { Fiction, Science, History }
 // end: shelf
 
 // snippet: library
-@derive(golem.Agent)
-@golem.Agent(mount: "/libraries/{city}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/libraries/{city}")
 pub service Library {
     fn new(city: str) -> Vec<Book>
 
@@ -66,8 +66,8 @@ pub layer Library.Live: Library {
 // snippet: press
 /// Texts and pictures as they are, not in JSON. It also serves two files: one that
 /// comes with the component, and one that `edition` writes.
-@derive(golem.Agent)
-@golem.Agent(
+@derive(golem.Actor)
+@golem.Actor(
     mount: "/press/{name}",
     cors: "*",
     files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt",

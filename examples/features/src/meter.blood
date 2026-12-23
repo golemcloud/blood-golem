@@ -1,8 +1,8 @@
 /// Quotas: `golem.yaml` allows a few units of each resource.
 namespace features;
 
-/// Uses resources that all agents share.
-@derive(golem.Agent)
+/// Uses resources that all actors share.
+@derive(golem.Actor)
 pub service Meter {
     fn new(name: str) -> str
 

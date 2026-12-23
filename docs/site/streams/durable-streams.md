@@ -1,14 +1,14 @@
 # Durable Streams
 
-Durable Streams is an HTTP protocol for streams that can be read again from any place, and written without gaps or repeats. The streams of an endpoint speak it, so browsers and services read and write them over plain HTTP, and agents read and write such streams at any URL.
+Durable Streams is an HTTP protocol for streams that can be read again from any place, and written without gaps or repeats. The streams of an endpoint speak it, so browsers and services read and write them over plain HTTP, and actors read and write such streams at any URL.
 
 ## Streams with URLs
 
 <!-- snippet: docs/snippets/web/src/pipes.blood#translator -->
 ```blood
 /// Its streams have URLs: clients write words to `inbox` and read them back from `outbox`.
-@derive(golem.Agent)
-@golem.Agent(mount: "/translators/{name}")
+@derive(golem.Actor)
+@golem.Actor(mount: "/translators/{name}")
 pub service Translator {
     fn new(name: str) -> u64
 
@@ -53,7 +53,7 @@ A method that takes or returns streams is an endpoint like any other, with `@gol
 | `GET .../invocations/<call>/streams/<stream>?offset=-1` | reads a stream from its start |
 | `DELETE` on a call or a stream | gives it up |
 
-The names of all calls of an agent share one space. Parameters that are no streams come from the path and the query, as `count` in `/ticks/{count}`, since nothing else can carry them.
+The names of all calls of an actor share one space. Parameters that are no streams come from the path and the query, as `count` in `/ticks/{count}`, since nothing else can carry them.
 
 ## A stream is known by its parameter
 
@@ -92,25 +92,25 @@ data: {"streamClosed":true,"streamNextOffset":"0100...","upToDate":true}
 
 - `names`: the names of the streams in URLs.
 - `types`: the media types of streams of bytes, `"image/png=data, image/png=result"`. Text and JSON are not allowed there. Such a stream is a `golem.Stream<u8>`, and its bytes go through as they are, as `pictures` shows.
-- `write: false`: clients cannot write to the input streams; only agents can.
+- `write: false`: clients cannot write to the input streams; only actors can.
 - `delete: false`: clients cannot give up a stream. `delete_call: false`: nor the whole call.
 - `max_readers`: how many readers can wait at one stream, up to 16.
 - `max_writes`: how many `POST`s a second one stream takes.
 
-## One call at a time holds the agent
+## One call at a time holds the actor
 
-A call goes on until its streams have ended, and until then Golem starts no other call of the same agent. Give each client an agent of its own, for example one `Translator` for each user, or use a phantom agent.
+A call goes on until its streams have ended, and until then Golem starts no other call of the same actor. Give each client an actor of its own, for example one `Translator` for each user, or use a phantom actor.
 
 The items of a served stream cannot hold streams, secrets, quotas or permission cards, and each endpoint with streams adds 16 routes below its path. A route that clashes with another endpoint does not compile.
 
-## Agents read and write durable streams too
+## Actors read and write durable streams too
 
-`golem.DurableReader` and `golem.DurableWriter` use the same protocol from inside an agent, at any URL that speaks it: the streams of other agents, or of another service.
+`golem.DurableReader` and `golem.DurableWriter` use the same protocol from inside an actor, at any URL that speaks it: the streams of other actors, or of another service.
 
 <!-- snippet: docs/snippets/web/src/pipes.blood#archive -->
 ```blood
 /// Reads and writes durable streams at any URL that speaks the protocol.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Archive {
     fn new(name: str) -> Vec<str>
 
@@ -121,7 +121,7 @@ pub service Archive {
     /// waits for new items with server-sent events instead of long polls.
     fn collect(mut cx: golem.Cx<Vec<str>>, url: str, events: bool) -> Vec<str> fails { golem.Cancelled, FetchFailed }
 
-    /// Turns a durable stream of bytes into a stream of this agent.
+    /// Turns a durable stream of bytes into a stream of this actor.
     fn bytes(mut cx: golem.Cx<Vec<str>>, url: str, mut answer: golem.Answer<golem.Stream<u8>>)
         fails { golem.Cancelled, FetchFailed }
 }
@@ -180,7 +180,7 @@ pub layer Archive.Live: Archive needs { golem.Api } {
         let out = answer.open(mut cx.io)?
         errdefer golem.StreamWriter.abort(move out)
 
-        // After the answer a failure reaches nobody, so it stops the agent.
+        // After the answer a failure reaches nobody, so it stops the actor.
         let _ = input.forward_bytes(mut cx.io, mut out) catch {
             golem.Cancelled {} => fail golem.Cancelled {},
             e => fail stream_failed(e),
@@ -192,23 +192,23 @@ pub layer Archive.Live: Archive needs { golem.Api } {
 
 ```shell
 $ curl -X PUT http://docs-web.localhost:9006/translators/t1/shout/invocations/two
-$ golem agent invoke 'Archive("a")' publish \
+$ golem actor invoke 'Archive("a")' publish \
     '"http://docs-web.localhost:9006/translators/t1/shout/invocations/two/streams/inbox"' '["one", "two"]'
 { ok: 2 }
-$ golem agent invoke 'Archive("b")' collect \
+$ golem actor invoke 'Archive("b")' collect \
     '"http://docs-web.localhost:9006/translators/t1/shout/invocations/two/streams/outbox"'
 { ok: ["ONE", "TWO"] }
 ```
 
 ## Golem records every request
 
-An agent that recovers from a crash goes on reading and writing where it was: what the server had confirmed is taken from the log. A request that was in flight during the crash is sent again; an append keeps its producer and number then, so the server stores it only once. So do not put these calls into a `golem.durable` step.
+An actor that recovers from a crash goes on reading and writing where it was: what the server had confirmed is taken from the log. A request that was in flight during the crash is sent again; an append keeps its producer and number then, so the server stores it only once. So do not put these calls into a `golem.durable` step.
 
-- `DurableReader.json(url, options)` reads JSON values: `next` returns a `std.json.Value`, and `next_as<T>` a `T` in Golem's JSON form, which the streams of agents have. `DurableReader.bytes` reads bytes with `next_bytes`; they do not come in the parts in which they were written.
+- `DurableReader.json(url, options)` reads JSON values: `next` returns a `std.json.Value`, and `next_as<T>` a `T` in Golem's JSON form, which the streams of actors have. `DurableReader.bytes` reads bytes with `next_bytes`; they do not come in the parts in which they were written.
 - `next` waits until somebody writes or closes the stream, and returns `.None` only at its end.
 - `golem.DurableReadOptions { live: .Events }` waits for new items with server-sent events, one request for many items; the default, `.LongPoll`, asks again for each batch. `collect` above takes either.
 - `reader.place()` is the place to go on from later, with `golem.DurableReadOptions { from_: place }`. After a batch that was read in part, it is the place before that batch.
-- `reader.forward(mut cx.io, mut writer)` sends the rest into a stream of the agent, for a method that returns a durable stream as a `golem.Stream`.
+- `reader.forward(mut cx.io, mut writer)` sends the rest into a stream of the actor, for a method that returns a durable stream as a `golem.Stream`.
 - `reader.forward_bytes(mut cx.io, mut writer)` does the same for a reader of bytes and a `golem.StreamWriter<u8>`, as `bytes` above does.
 - `DurableWriter.json(url, options)` and `DurableWriter.bytes(url, type, options)` write; `append`, `append_all<T>` and `append_bytes` send one append each. `finish` ends the stream for everybody, and `close` only lets go of the writer.
 
@@ -222,4 +222,4 @@ An append that failed stays open, because the server may have it all the same. `
 A writer counts its appends from zero, under its `producer` name. A new writer that uses a name again needs a higher `epoch`; otherwise the server takes its appends for repeated ones, and they are lost without an error.
 :::
 
-`json_as` and `bytes_as` take a `golem.SecretHandle<str>`, from `secret.handle()`, and send it as `Authorization: Bearer ..` without the agent seeing the token. A reader waits at most `timeout` for one request, 60 seconds unless set; this has to be longer than the 30 seconds that Golem holds a request with nothing new.
+`json_as` and `bytes_as` take a `golem.SecretHandle<str>`, from `secret.handle()`, and send it as `Authorization: Bearer ..` without the actor seeing the token. A reader waits at most `timeout` for one request, 60 seconds unless set; this has to be longer than the 30 seconds that Golem holds a request with nothing new.

@@ -1,5 +1,5 @@
 /// A shop that keeps its goods in Postgres, with Blood's own `sql` package.
-/// Nothing in this file is about Golem, except for the agent itself.
+/// Nothing in this file is about Golem, except for the actor itself.
 namespace databases;
 
 @derive(golem.Schema, Eq, Show)
@@ -20,7 +20,7 @@ pub struct Goods {
     pub note: Option<str>,
 }
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Shop {
     fn new(name: str) -> u64
 

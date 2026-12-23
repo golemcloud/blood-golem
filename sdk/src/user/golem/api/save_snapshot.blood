@@ -13,7 +13,7 @@ pub fn save(mut cx: golem.Cx<golem.user.State>) -> golem.api.host.Snapshot
         return golem.api.host.Snapshot { payload: [], mime_type: "" }
     }
 
-    let (reply, _) = golem.answer(golem.Call.new(.Save, r.agent, golem.new_tree(), r.principal, r.state, []))?
+    let (reply, _) = golem.answer(golem.Call.new(.Save, r.actor, golem.new_tree(), r.principal, r.state, []))?
     if reply is .Saved { json, state } {
         let snapshot = golem.wrap_snapshot(json, r.principal, state)
         golem.Reply.close(move reply)
@@ -21,7 +21,7 @@ pub fn save(mut cx: golem.Cx<golem.user.State>) -> golem.api.host.Snapshot
     }
 
     // Golem writes a warning, keeps the last snapshot, and restarts the agent from it.
-    let why = if reply is .BadSnapshot(why) { why.clone() } else { "${if r.agent.is_empty() { "the log processor" } else { r.agent }} does not save snapshots" }
+    let why = if reply is .BadSnapshot(why) { why.clone() } else { "${if r.actor.is_empty() { "the log processor" } else { r.actor }} does not save snapshots" }
     golem.Reply.close(move reply)
     golem.api.host.trap(why)
     golem.api.host.Snapshot { payload: [], mime_type: "" }

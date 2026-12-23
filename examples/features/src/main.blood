@@ -2,7 +2,7 @@
 /// from one project to the next.
 namespace features.main;
 
-/// Everything this component offers. Each agent and each tool takes the calls that are meant
+/// Everything this component offers. Each actor and each function takes the calls that are meant
 /// for it and leaves the others alone.
 layer App: golem.Component needs {
     golem.Api,
@@ -141,7 +141,7 @@ bundle Everything = {
 }
 
 /// Golem enters the component here. A `provide` may only use what the ones around it
-/// provide, so the SDK's runtime comes first and the agents last.
+/// provide, so the SDK's runtime comes first and the actors last.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {

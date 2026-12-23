@@ -25,22 +25,22 @@ The script holds little itself. It asks Blood for the SDK version in `package.lo
 
 **What it costs:** you download a script instead of using the CLI that you have, and you update it with `./golem-blood update`.
 
-**What comes next:** Blood is meant to become a language of the official Golem CLI. Then the script, the `componentTemplates` section and the downloads go away. Your packages, agents and tests stay as they are.
+**What comes next:** Blood is meant to become a language of the official Golem CLI. Then the script, the `componentTemplates` section and the downloads go away. Your packages, actors and tests stay as they are.
 
 ## Asyncify stands in for async and await
 
-An agent waits a lot: for other agents, for HTTP answers, for timers and for people. While it waits, control has to go back to Golem. Rust and TypeScript have `async` and `await` for this: their compilers cut a function into the parts between its waits. Blood has no such thing. Its tasks run on a pool of threads, or one at a time in tests, and [neither works in WebAssembly](https://github.com/anomalyco/blood/issues/1018) yet.
+An actor waits a lot: for other actors, for HTTP answers, for timers and for people. While it waits, control has to go back to Golem. Rust and TypeScript have `async` and `await` for this: their compilers cut a function into the parts between its waits. Blood has no such thing. Its tasks run on a pool of threads, or one at a time in tests, and [neither works in WebAssembly](https://github.com/anomalyco/blood/issues/1018) yet.
 
 So the build changes the finished program instead. Binaryen's Asyncify pass rewrites every function that can be on the way to a wait. When a call has to wait, those functions store their local variables in a buffer and return, one after another, until Golem has control. When the answer is there, they are called again, load their variables, and jump back to the place of the wait. Your code sees an ordinary call that took a while. [How it works](./how-it-works.md#a-waiting-call-unwinds-the-blood-stack) has the details.
 
 **What it costs:**
 
-- The component gets larger: by 5 % for a small one, by 8 % for one with 32 agents.
+- The component gets larger: by 5 % for a small one, by 8 % for one with 32 actors.
 - Each waiting invocation needs 320 KiB for its stack and the buffer. A program that needs more than 256 KiB of stack in one invocation stops with `blood_task_stack_overflow`.
 - Rewritten functions run a little slower. We have not measured by how much.
 - A stack trace shows the rewritten program.
 
-**What comes next:** either of two things makes the pass unnecessary. Blood could learn to compile functions that suspend. Or WebAssembly engines could switch stacks themselves, which the stack switching proposal of WebAssembly is about. Neither has a date. The SDK hides the mechanism behind `golem.Cx` and `golem.Io`, so we can exchange it without changes to your agents.
+**What comes next:** either of two things makes the pass unnecessary. Blood could learn to compile functions that suspend. Or WebAssembly engines could switch stacks themselves, which the stack switching proposal of WebAssembly is about. Neither has a date. The SDK hides the mechanism behind `golem.Cx` and `golem.Io`, so we can exchange it without changes to your actors.
 
 ## C code stands in for component support in Blood
 
@@ -52,7 +52,7 @@ Golem runs WebAssembly components, and Blood produces core modules. The generate
 
 ## Stand-ins fill exports that a component does not have
 
-The SDK holds the code for agents and tools and the code for log processors, and Blood links the exports of both into every program. Golem would take the wrong ones for real. So the build merges a small module into the program that takes the place of the other kind. This is also why one component cannot hold agents and a log processor, and why a log processor has a build template of its own, `blood-log-processor`.
+The SDK holds the code for actors and Golem functions and the code for log processors, and Blood links the exports of both into every program. Golem would take the wrong ones for real. So the build merges a small module into the program that takes the place of the other kind. This is also why one component cannot hold actors and a log processor, and why a log processor has a build template of its own, `blood-log-processor`.
 
 ## Every application has the same entry point
 
@@ -61,7 +61,7 @@ This function is the same in every application, apart from the list of layers:
 <!-- snippet: examples/counter/src/main.blood#home-entry -->
 ```blood
 /// Golem enters the component here. Each `provide` may only use what the ones
-/// around it provide, so the SDK's runtime comes first and the agents last.
+/// around it provide, so the SDK's runtime comes first and the actors last.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {

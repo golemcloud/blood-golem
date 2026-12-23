@@ -1,12 +1,12 @@
 # Apache Ignite
 
-`golem.sql.IgniteDb(address)` connects an agent to an Apache Ignite 2 cluster through Golem's thin client. It is a `sql.Db` for Blood's `sql` package, and `golem.sql.Ignite` adds Ignite's own values, answers in parts and the words of Ignite's errors. [Databases](databases.md) explains what the three databases have in common.
+`golem.sql.IgniteDb(address)` connects an actor to an Apache Ignite 2 cluster through Golem's thin client. It is a `sql.Db` for Blood's `sql` package, and `golem.sql.Ignite` adds Ignite's own values, answers in parts and the words of Ignite's errors. [Databases](databases.md) explains what the three databases have in common.
 
 ## Sessions in Ignite
 
 After `./golem-blood add sql`:
 
-<!-- snippet: docs/snippets/tools/sessions/src/sessions.blood#sessions -->
+<!-- snippet: docs/snippets/functions/sessions/src/sessions.blood#sessions -->
 ```blood
 /// A row of `docs_sessions`. Ignite answers with the names of the columns in
 /// capital letters.
@@ -16,7 +16,7 @@ pub struct Session {
     @sql.Row(column: "USER_NAME") pub user_name: str,
 }
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Sessions {
     fn new(name: str) -> u64
 
@@ -62,9 +62,9 @@ pub layer Sessions.Live: Sessions needs { golem.Api, sql.Db, golem.sql.Ignite } 
 }
 ```
 
-The layer goes into `dispatch`, in one `provide` with the agent:
+The layer goes into `dispatch`, in one `provide` with the actor:
 
-<!-- snippet: docs/snippets/tools/sessions/src/main.blood#main -->
+<!-- snippet: docs/snippets/functions/sessions/src/main.blood#main -->
 ```blood
 /// The entry point of the component.
 namespace docs_sessions.main;
@@ -74,7 +74,7 @@ layer App: golem.Component needs { golem.Api, docs_sessions.Sessions } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_sessions.Sessions.serve(mut call)? }
 }
 
-/// The address of the database, from a variable that `golem.yaml` sets for the agent.
+/// The address of the database, from a variable that `golem.yaml` sets for the actor.
 fn address() -> str needs { std.sys.Env } {
     match std.sys.Env.var("SESSIONS_DATABASE") { .Some(url) => url, .None => "" }
 }
@@ -93,9 +93,9 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 }
 ```
 
-`golem.yaml` sets the variable for the agent. Plain statements need nothing else. Golem cannot read the `with "CACHE_NAME=.."` of `create table`, so this agent needs a card: the default lines, because a card replaces the default one, and one line for what Golem cannot read ([Databases](databases.md#plain-statements-need-no-card) explains it). The agent goes under `agents:` in `golem.yaml`:
+`golem.yaml` sets the variable for the actor. Plain statements need nothing else. Golem cannot read the `with "CACHE_NAME=.."` of `create table`, so this actor needs a card: the default lines, because a card replaces the default one, and one line for what Golem cannot read ([Databases](databases.md#plain-statements-need-no-card) explains it). The actor goes under `agents:` in `golem.yaml`:
 
-<!-- snippet: docs/snippets/tools/golem.yaml#sessions-agent -->
+<!-- snippet: docs/snippets/functions/golem.yaml#sessions-agent -->
 ```yaml
 Sessions:
   env:
@@ -122,14 +122,14 @@ Sessions:
     upperBound: {positive: [], negative: []}
 ```
 
-Golem fills `{{ SESSIONS_DATABASE }}` from the shell that deploys: `SESSIONS_DATABASE=ignite://127.0.0.1:10800 golem deploy`. The agent still gets an ordinary environment variable.
+Golem fills `{{ SESSIONS_DATABASE }}` from the shell that deploys: `SESSIONS_DATABASE=ignite://127.0.0.1:10800 golem deploy`. The actor still gets an ordinary environment variable.
 
 ```shell
-$ golem agent invoke 'Sessions("main")' open
-$ golem agent invoke 'Sessions("main")' start '"ann"' '"s-1"'
-$ golem agent invoke 'Sessions("main")' start '"bob"' '"s-1"'
+$ golem actor invoke 'Sessions("main")' open
+$ golem actor invoke 'Sessions("main")' start '"ann"' '"s-1"'
+$ golem actor invoke 'Sessions("main")' start '"bob"' '"s-1"'
 { error: { why: "server error (status 1): 23000: Duplicate key during INSERT [key=s-1]" } }
-$ golem agent invoke 'Sessions("main")' of '"ann"'
+$ golem actor invoke 'Sessions("main")' of '"ann"'
 { ok: [{ id: "s-1", userName: "ann" }] }
 ```
 
@@ -150,7 +150,7 @@ Only tables with `"ATOMICITY=TRANSACTIONAL"` take part in transactions. But Igni
 
 Savepoints, `TxMode.Exclusive` and `TxMode.ReadOnly` fail with `sql.Error.Usage`.
 
-::: warning A failed commit stops the agent
-- Golem remembers only in memory how an Ignite transaction ended. When the commit itself fails, or a crash of Golem interrupts it, Golem cannot find out, and the agent does not go on.
+::: warning A failed commit stops the actor
+- Golem remembers only in memory how an Ignite transaction ended. When the commit itself fails, or a crash of Golem interrupts it, Golem cannot find out, and the actor does not go on.
 - Dates shift by a day when the Ignite server does not run in UTC.
 :::

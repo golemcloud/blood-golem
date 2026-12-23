@@ -98,7 +98,7 @@ test "values/mixed content" {
     }
 }
 
-/// `relay` sends the parcel to another agent, and finds that everything arrived.
+/// `relay` sends the parcel to another actor, and finds that everything arrived.
 test "values/parcel goes through another office" {
     provide { std.sys.Host, Watched("values/parcel goes through another office") } {
         same("relay", at_office("/relay", "{\"parcel\":${parcel([])}}")?.pair(), "200 true")?
@@ -107,11 +107,11 @@ test "values/parcel goes through another office" {
     }
 }
 
-/// Boxes come in pairs, up to 1000. Golem has no words for pairs, so the agent refuses odd
+/// Boxes come in pairs, up to 1000. Golem has no words for pairs, so the actor refuses odd
 /// numbers.
 test "values/pairs" {
     provide { std.sys.Host, Watched("values/pairs") } {
-        let p = agent("Parcels")?
+        let p = actor("Parcels")?
         p.expect("pack", ["10", "50"], "5")?
         p.expect("pack", ["1000", "0"], "1000")?
         has(p.stops_with("pack", ["11", "0"])?, ["Pairs"])?
@@ -120,10 +120,10 @@ test "values/pairs" {
     }
 }
 
-/// An answer over its limit stops the agent until it is reverted.
+/// An answer over its limit stops the actor until it is reverted.
 test "values/limited answer" {
     provide { std.sys.Host, Watched("values/limited answer") } {
-        let p = agent("Parcels")?
+        let p = actor("Parcels")?
         same_json("1500 g", at(json(p.call("weigh", ["1500"])?)?, ["weight"])?.encode(), r#"{"mantissa": 1500, "scale": 3, "unit": "kg"}"#)?
         has(p.stops_with("weigh", ["30001"])?, ["above max"])?
         let _ = p.stops_with("weigh", ["1"])?
@@ -141,7 +141,7 @@ const SIZE: str = "[1, 2, 3]"
 /// A kilo costs 250 cents, says golem.yaml. The weight, the airport and the size have limits.
 test "values/clerk prices" {
     provide { std.sys.Host, Watched("values/clerk prices") } {
-        let c = agent("Clerk")?
+        let c = actor("Clerk")?
         for (weight, price) in [("1", "250"), ("1.5", "375"), ("0.1", "25"), ("30", "7500")] {
             c.expect("price", [kilos(weight), airport("BER"), SIZE], price)?
         }
@@ -153,10 +153,10 @@ test "values/clerk prices" {
     }
 }
 
-/// The same limits hold between agents.
+/// The same limits hold between actors.
 test "values/clerk asks with wrong values" {
     provide { std.sys.Host, Watched("values/clerk asks with wrong values") } {
-        let c = agent("Clerk")?
+        let c = actor("Clerk")?
         has(c.fails_with("ask_price", ["1500", text("Ber")])?, ["[A-Z]{3}"])?
         has(c.fails_with("ask_price", ["31000", text("BER")])?, ["above max"])?
     }
@@ -169,7 +169,7 @@ fn category(name: str, below: [str], more: bool) -> str {
 /// `count` counts a category and everything below it.
 test "values/recursive type" {
     provide { std.sys.Host, Watched("values/recursive type") } {
-        let c = agent("Clerk")?
+        let c = actor("Clerk")?
         c.expect("count", [category("x", [], false)], "1")?
         let inner = category("c", [category("d", [], false)], false)
         c.expect("count", [category("a", [category("b", [], false), inner], true)], "4")?
@@ -179,8 +179,8 @@ test "values/recursive type" {
 /// golem.yaml says 8 to 17. `hours_of` opens another clerk at another hour, if it is new.
 test "values/opening hours" {
     provide { std.sys.Host, Watched("values/opening hours") } {
-        let c = agent("Clerk")?
-        let other = text(agent("Clerk")?.id)
+        let c = actor("Clerk")?
+        let other = text(actor("Clerk")?.id)
         c.expect("hours", [], r#""8 to 17""#)?
         c.expect("hours_of", [other.clone(), "10"], r#""10 to 17""#)?
         // The hours of a clerk that exists do not change.

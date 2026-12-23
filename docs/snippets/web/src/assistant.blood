@@ -28,7 +28,7 @@ pub struct ChatRequest {
     pub stream: bool,
 }
 
-/// The parts of the answer that the agent reads. Unknown fields are skipped.
+/// The parts of the answer that the actor reads. Unknown fields are skipped.
 @derive(std.Json)
 pub struct ChatAnswer { pub choices: Vec<Choice> }
 
@@ -53,7 +53,7 @@ pub struct ModelFailed { pub why: str }
 
 // snippet: assistant
 /// A conversation with a model. The state is the conversation so far, so it survives restarts.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Assistant {
     /// Golem fills in `settings`; callers pass only the name.
     fn new(name: str, settings: golem.Settings<ModelConfig>) -> Vec<Message>
@@ -81,7 +81,7 @@ fn start_chat(
     stream: bool,
 ) -> golem.HttpResponse needs { golem.Api } fails { golem.Cancelled, ModelFailed } {
     let config = golem.settings<ModelConfig>() catch { _ => fail ModelFailed { why: "the model is not configured" } }
-    // Golem keeps the key; the agent asks for it right before it needs it.
+    // Golem keeps the key; the actor asks for it right before it needs it.
     let key = config.api_key.reveal() catch { _ => fail ModelFailed { why: "no API key" } }
 
     let body = ChatRequest { model: config.model.clone(), messages: history.clone(), stream }

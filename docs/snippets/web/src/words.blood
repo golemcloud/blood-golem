@@ -3,7 +3,7 @@ namespace docs_web;
 
 // snippet: words
 /// Works on texts that arrive word by word. The state counts the words it has seen.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Words {
     fn new(name: str) -> u64
 
@@ -34,7 +34,7 @@ pub service Words {
         mut answer: golem.Answer<golem.Stream<str>>,
     ) fails { golem.Cancelled }
 
-    /// Hands a stream on without reading it. Its items never pass through this agent.
+    /// Hands a stream on without reading it. Its items never pass through this actor.
     fn pass(seen: u64, move words: golem.Stream<str>) -> golem.Stream<str>
 }
 // end: words
@@ -173,7 +173,7 @@ pub layer Words.Live: Words needs { golem.Api } {
 
 // snippet: caller
 /// Calls `Words` with a stream, and reads the stream that comes back.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Editor {
     fn new(name: str) -> str
 

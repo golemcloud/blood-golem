@@ -26,7 +26,7 @@ pub fn load(
         },
         .Err(e) => {
             // A log processor has an id of Golem's own.
-            unknown = ": ${golem.agent_error(move e)}";
+            unknown = ": ${golem.actor_error(move e)}";
             ("", golem.new_tree())
         },
     }
@@ -42,7 +42,7 @@ pub fn load(
         ),
     )?
     if reply is .Started(state) {
-        let running = golem.Running { agent: agent.clone(), state, principal: opened.principal.clone() }
+        let running = golem.Running { actor: agent.clone(), state, principal: opened.principal.clone() }
         cx.with_state { mut s => s.running = .Some(running.clone()) }
         golem.Reply.close(move reply)
         return

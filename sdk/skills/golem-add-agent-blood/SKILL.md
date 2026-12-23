@@ -1,33 +1,33 @@
 ---
 name: golem-add-agent-blood
-description: Adds a new agent type to a Golem application written in Blood, with the Blood SDK `golem`. Use when the user asks to create, add or define an agent, a durable service, agent methods or agent state in a Blood Golem project, or when Blood code with `@derive(golem.Agent)` does not compile. Read it before writing any agent code, because Blood looks like Rust but is not.
+description: Adds a new actor (agent) type to a Golem application written in Blood, with the Blood SDK `golem`. Use when the user asks to create, add or define an actor, a durable service, actor methods or actor state in a Blood Golem project, or when Blood code with `@derive(golem.Actor)` does not compile. Read it before writing any actor code, because Blood looks like Rust but is not.
 ---
 
-# Adding an agent in Blood
+# Adding an actor in Blood
 
-An agent type is a Blood `service` with `@derive(golem.Agent)`. Its implementation is a `layer`, the component's `App` layer serves it, and `golem.yaml` lists it. Run `blood guide` once before you write Blood; do not guess its syntax.
+An actor type is a Blood `service` with `@derive(golem.Actor)`. Its implementation is a `layer`, the component's `App` layer serves it, and `golem.yaml` lists it. Run `blood guide` once before you write Blood; do not guess its syntax.
 
 ## Mistakes that come from writing Rust
 
 - There is no `impl Trait for Struct` and no `self`. The state is a plain value that each method takes as its first parameter: `state: S` reads it, `mut state: S` changes it, `mut cx: golem.Cx<S>` can wait.
 - Failures are not `Result` returns. Write `-> T fails { E1, E2 }` and `fail E1 { .. }`; `?` passes a failure on. Each failure type derives `golem.Schema`; at most 5 kinds per method.
 - There is no `async`/`.await`. A method that waits takes `mut cx: golem.Cx<S>`, passes `mut cx.io` to whatever waits, and must list `golem.Cancelled` after `fails`. Otherwise the deriver says: `a method that can wait can be cancelled: add fails { golem.Cancelled }`.
-- `std.time.sleep` blocks the whole agent. Use `golem.sleep(mut cx.io, d)?`.
+- `std.time.sleep` blocks the whole actor. Use `golem.sleep(mut cx.io, d)?`.
 - Paths use dots (`golem.Cx`, `.Some(x)`), `let` is mutable (`let mut` is an error), text is `str` with `"${x}"`, attributes are `@derive(..)`, and the last expression is the result.
 - Clients, pending calls and promises are linear handles. Close each one: `defer Stock.Client.close(move s)`.
 - A declared failure is an ordinary answer: changes to `mut state` made before `fail` stay. Check first, change afterwards.
-- `assert` or a trap fails the invocation, and Golem then refuses every further call to that agent until somebody takes the failed call back with `golem agent revert '<id>' --number-of-invocations 1`. Refuse bad input with `fail`.
+- `assert` or a trap fails the invocation, and Golem then refuses every further call to that actor until somebody takes the failed call back with `golem actor revert '<id>' --number-of-invocations 1`. Refuse bad input with `fail`.
 - `try f()` gives a `Result` only for one kind of failure; with two or more write `let x: Option<T> = try f()`.
 - Blood 0.0.19 refuses `cx.with_state { .. }` directly in a layer method whose result is exactly `str`, with `unsupported closure: a closure is second-class`. Move the body into a function with `needs { golem.Api }`, or return a struct.
 - Methods may not be called `close`, `bind` or `copy`: the client uses those names.
 
-## Golem 1.6 runs one call of an agent at a time
+## Golem 1.6 runs one call of an actor at a time
 
-While a method waits (sleep, remote call, promise), every other call to the same agent stays queued until it ends. Only a cached answer of a `@golem.read_only` method comes back at once. So a method must never wait for something that another method of the same agent provides: that is a deadlock. What ends a wait comes from outside: a timer, another agent, a promise completed through Golem's API, a webhook. Inside one call, several waits can run at once (started calls, `cx.io.any`). `cx.with_state` exists because Golem 2.0 will overlap calls; code that uses it stays right then.
+While a method waits (sleep, remote call, promise), every other call to the same actor stays queued until it ends. Only a cached answer of a `@golem.read_only` method comes back at once. So a method must never wait for something that another method of the same actor provides: that is a deadlock. What ends a wait comes from outside: a timer, another actor, a promise completed through Golem's API, a webhook. Inside one call, several waits can run at once (started calls, `cx.io.any`). `cx.with_state` exists because Golem 2.0 will overlap calls; code that uses it stays right then.
 
 ## The interface
 
-<!-- snippet: docs/snippets/agents/src/cart.blood#state -->
+<!-- snippet: docs/snippets/actors/src/cart.blood#state -->
 ```blood
 /// What a cart remembers. Golem keeps it through crashes and restarts, and
 /// `std.Json` lets the SDK save it in snapshots.
@@ -54,7 +54,7 @@ pub struct Line {
 }
 ```
 
-<!-- snippet: docs/snippets/agents/src/cart.blood#failures -->
+<!-- snippet: docs/snippets/actors/src/cart.blood#failures -->
 ```blood
 /// The cart has nothing to pay for.
 @derive(golem.Schema, Eq, Show)
@@ -68,11 +68,11 @@ pub enum Refused {
 }
 ```
 
-<!-- snippet: docs/snippets/agents/src/cart.blood#service -->
+<!-- snippet: docs/snippets/actors/src/cart.blood#service -->
 ```blood
 /// A customer's cart. Each owner has one: `Cart("ana")`.
-@derive(golem.Agent)
-@golem.Agent(snapshot: "every 5", mount: "/carts/{owner}")
+@derive(golem.Actor)
+@golem.Actor(snapshot: "every 5", mount: "/carts/{owner}")
 pub service Cart {
     /// Starts an empty cart.
     fn new(owner: str) -> CartState
@@ -103,11 +103,11 @@ pub service Cart {
 }
 ```
 
-`new` returns the state; its parameters are the agent's identity, so `Cart("ana")` is always the same agent. Doc comments become descriptions in Golem. `std.Json` on the state is needed only with `snapshot:` (see `golem-custom-snapshot-blood`). Parameter and result types: see `golem-describe-values-blood`.
+`new` returns the state; its parameters are the actor's identity, so `Cart("ana")` is always the same actor. Doc comments become descriptions in Golem. `std.Json` on the state is needed only with `snapshot:` (see `golem-custom-snapshot-blood`). Parameter and result types: see `golem-describe-values-blood`.
 
 ## The layer
 
-<!-- snippet: docs/snippets/agents/src/cart_live.blood#layer -->
+<!-- snippet: docs/snippets/actors/src/cart_live.blood#layer -->
 ```blood
 /// The most pieces of one product in a cart.
 const MOST_PIECES: u32 = 20
@@ -166,9 +166,9 @@ fn sum_of(lines: [Line]) -> u64 {
 }
 ```
 
-`hold` does not sleep: it plans a call of `expire` and returns, so the cart takes other calls in between (`golem-schedule-future-call-blood`). A method that waits for something, here another agent, takes `mut cx: golem.Cx<S>`, lists `golem.Cancelled`, and reaches the state through `cx.with_state`:
+`hold` does not sleep: it plans a call of `expire` and returns, so the cart takes other calls in between (`golem-schedule-future-call-blood`). A method that waits for something, here another actor, takes `mut cx: golem.Cx<S>`, lists `golem.Cancelled`, and reaches the state through `cx.with_state`:
 
-<!-- snippet: docs/snippets/agents/src/stock.blood#plain-call -->
+<!-- snippet: docs/snippets/actors/src/stock.blood#plain-call -->
 ```blood
 fn reserve(
     mut cx: golem.Cx<Vec<str>>,
@@ -190,11 +190,11 @@ fn reserve(
 
 ## Serving it
 
-`src/main.blood` of a new application serves one agent, `Shelf` in the one below. Each new agent goes into three places: `needs` and `serve` of `App`, and its layer into the last `provide`. For the cart: `docs_agents.Cart` in `needs`, `docs_agents.Cart.serve(mut call)?` in `serve`, `docs_agents.Cart.Live` in `provide`. A missing `serve` line compiles and passes the tests; only `golem deploy` then fails with `Manifest declares an agent that is not exported by any component`.
+`src/main.blood` of a new application serves one actor, `Shelf` in the one below. Each new actor goes into three places: `needs` and `serve` of `App`, and its layer into the last `provide`. For the cart: `docs_actors.Cart` in `needs`, `docs_actors.Cart.serve(mut call)?` in `serve`, `docs_actors.Cart.Live` in `provide`. A missing `serve` line compiles and passes the tests; only `golem deploy` then fails with `Manifest declares an agent that is not exported by any component`.
 
 <!-- snippet: docs/snippets/cli/src/main.blood#main -->
 ```blood
-/// The entry point of the component. For another agent, add it to `needs` and `serve` of
+/// The entry point of the component. For another actor, add it to `needs` and `serve` of
 /// `App`, and its layer to the last `provide`.
 namespace docs_cli.main;
 
@@ -216,7 +216,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 }
 ```
 
-Then list the type in `golem.yaml`, by its name in Golem (`@golem.Agent(name: ..)` or the service's name):
+Then list the type in `golem.yaml`, by its name in Golem (`@golem.Actor(name: ..)` or the service's name):
 
 ```yaml
 agents:
@@ -243,7 +243,7 @@ test "Golem takes this component" {
 }
 ```
 
-<!-- snippet: docs/snippets/agents/src/cart_tests.blood#test -->
+<!-- snippet: docs/snippets/actors/src/cart_tests.blood#test -->
 ```blood
 // `golem.Rt` and `golem.raw.Raw` stand for the host. Code that needs
 // `golem.Api` compiles, but a call that would reach Golem stops the test.
@@ -266,15 +266,15 @@ test "a cart adds lines and refuses too many pieces" {
 }
 ```
 
-Then `golem build`, `golem deploy --yes`, and try it: `golem agent invoke 'Cart("ana")' add '"tea"' 2 450` prints `{ ok: 1 }`; a failure prints `{ error: { tag: "TooMany", value: { most: 20 } } }`.
+Then `golem build`, `golem deploy --yes`, and try it: `golem actor invoke 'Cart("ana")' add '"tea"' 2 450` prints `{ ok: 1 }`; a failure prints `{ error: { tag: "TooMany", value: { most: 20 } } }`.
 
 ## After the next deploy
 
-A deploy makes a new revision of the component, but agents that exist keep running the revision they started with (`Component revision` in `golem agent get '<id>'`). Only new agents get the new code. Move existing ones explicitly:
+A deploy makes a new revision of the component, but actors that exist keep running the revision they started with (`Component revision` in `golem actor get '<id>'`). Only new actors get the new code. Move existing ones explicitly:
 
-- One agent: `golem agent update '<id>' --await`. It replays the agent's log with the new code; `golem agent update '<id>' manual --await` hands over a snapshot instead, which works only if the revision the agent runs already took snapshots (`golem-custom-snapshot-blood`).
-- All agents of the deployed components: `golem deploy --yes --update-agents automatic` (or `manual`).
-- State you can throw away: `golem deploy --yes --reset` deploys and then deletes the existing agents.
+- One actor: `golem actor update '<id>' --await`. It replays the actor's log with the new code; `golem actor update '<id>' manual --await` hands over a snapshot instead, which works only if the revision the actor runs already took snapshots (`golem-custom-snapshot-blood`).
+- All actors of the deployed components: `golem deploy --yes --update-actors automatic` (or `manual`).
+- State you can throw away: `golem deploy --yes --reset` deploys and then deletes the existing actors.
 
 See `golem-update-running-agents` for when an update fails.
 

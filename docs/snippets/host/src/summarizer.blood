@@ -1,4 +1,4 @@
-/// Quotas: `golem.yaml` gives all agents together a budget of model tokens,
+/// Quotas: `golem.yaml` gives all actors together a budget of model tokens,
 /// and each call reserves what it may need.
 namespace docs_host;
 
@@ -16,7 +16,7 @@ fn over_budget(e: golem.QuotaExceeded) -> OverBudget {
 }
 
 /// Summarizes texts with a language model that is paid by the token.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Summarizer {
     fn new(name: str) -> str
 
@@ -28,7 +28,7 @@ pub service Summarizer {
 }
 
 /// Hands part of its own budget to a summarizer.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Editor {
     fn new(name: str) -> str
 

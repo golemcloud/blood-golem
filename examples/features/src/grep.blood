@@ -1,4 +1,4 @@
-/// A tool: something that people, models and agents call like a program on a
+/// A function: something that people, models and actors call like a program on a
 /// command line. It has no state, and every call gets a fresh instance.
 ///
 /// ```
@@ -26,8 +26,8 @@ pub struct NoMatch {}
 
 /// Searches text.
 /// It finds words, not regular expressions.
-@golem.Tool(version: "1.0.0", groups: "text (t): Changes text.")
-@derive(golem.Tool)
+@golem.Function(version: "1.0.0", groups: "text (t): Changes text.")
+@derive(golem.Function)
 pub service Grep {
     /// Searches the standard input, and prints the lines that match.
     @golem.arg.doc(pattern: "What to look for.", max_count: "Stops after this many lines.")

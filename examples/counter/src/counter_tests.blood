@@ -38,7 +38,7 @@ test "the log shows the last steps" {
     }
 }
 
-test "an entry keeps its value on the way to another agent" {
+test "an entry keeps its value on the way to another actor" {
     let entry = Entry { note: "tea", by: 2, tags: ["a", "b"] }
 
     let sent = golem.pack(entry.clone())

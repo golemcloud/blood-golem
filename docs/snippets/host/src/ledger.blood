@@ -1,12 +1,12 @@
-/// The history of agents: reading and searching their logs, taking back
+/// The history of actors: reading and searching their logs, taking back
 /// invocations, and forks.
 namespace docs_host;
 
 // snippet: snapshot
 /// Keeps the balance of an account. Golem saves a snapshot of the state, as
 /// JSON, after every 5 invocations, and a recovery starts from the last one.
-@derive(golem.Agent)
-@golem.Agent(snapshot: "every 5")
+@derive(golem.Actor)
+@golem.Actor(snapshot: "every 5")
 pub service Ledger {
     fn new(account: str) -> u64
 
@@ -17,7 +17,7 @@ pub service Ledger {
     /// Adds to the balance, and answers only when the log holds it safely.
     fn deposit_safely(mut state: u64, cents: u64) -> u64
 
-    /// Copies this agent. Both copies go on from here, each with its own answer.
+    /// Copies this actor. Both copies go on from here, each with its own answer.
     fn branch(mut state: u64) -> str fails { Refused }
 }
 // end: snapshot
@@ -49,7 +49,7 @@ pub layer Ledger.Live: Ledger needs { golem.Api, std.Log } {
             golem.api.host.AgentOperationError.PermissionDenied => fail Refused { why: "not allowed" },
             golem.api.host.AgentOperationError.BackendError(why) => fail Refused { why: why.clone() },
         }
-        // The copy is a phantom of the same agent type and parameters.
+        // The copy is a phantom of the same actor type and parameters.
         match which {
             .Original(copy) => "original, the copy is ${copy}",
             .Copy(me) => {
@@ -62,7 +62,7 @@ pub layer Ledger.Live: Ledger needs { golem.Api, std.Log } {
 }
 
 /// Looks into the past of ledgers.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Auditor {
     fn new(name: str) -> str
 
@@ -83,9 +83,9 @@ pub service Auditor {
 }
 
 // snippet: id
-/// The id of a ledger, from the name of the component and the agent.
+/// The id of a ledger, from the name of the component and the actor.
 fn ledger_id(account: str) -> golem.core.types.AgentId needs { golem.Api } fails { Refused } {
-    match golem.agent_id("docs:host", "Ledger(${std.json.encode(account)})") {
+    match golem.actor_id("docs:host", "Ledger(${std.json.encode(account)})") {
         .Some(id) => id,
         .None => fail Refused { why: "no component docs:host" },
     }
@@ -146,7 +146,7 @@ pub layer Auditor.Live: Auditor needs { golem.Api } {
     // snippet: fork-at
     fn fork_at(state: str, ledger: str, new_ledger: str, entry: u64) fails { Refused } {
         let (from, to) = (ledger_id(ledger)?, ledger_id(new_ledger)?)
-        golem.fork_agent(from, to, entry) catch { e => fail operation_refused(e) }
+        golem.fork_actor(from, to, entry) catch { e => fail operation_refused(e) }
     }
     // end: fork-at
 }

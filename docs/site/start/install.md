@@ -1,19 +1,19 @@
 # Install
 
-To write Golem agents in Blood you need four tools: the Golem CLI, the Blood compiler, Clang with LLD, and curl. The script `golem-blood` then creates applications and builds them.
+To write Golem actors in Blood you need four tools: the Golem CLI, the Blood compiler, Clang with LLD, and curl. The script `golem-blood` then creates applications and builds them.
 
 ## The tools
 
 | Tool | Why | Where |
 |---|---|---|
-| `golem` 1.6.6 or a later 1.6 | deploys and calls agents, and runs a local server | [golem.cloud](https://golem.cloud) |
+| `golem` 1.6.6 or a later 1.6 | deploys and calls actors, and runs a local server | [golem.cloud](https://golem.cloud) |
 | `blood` 0.0.19 | compiles and tests the Blood code | [Blood: get started](https://github.com/anomalyco/blood#get-started) |
 | `clang` 16 or later, `wasm-ld` | Blood uses them to produce WebAssembly | your package manager (`clang`, `lld`); on macOS `brew install llvm lld` |
 | `curl` | the first build downloads two WebAssembly tools | your package manager |
 
 The first build downloads Binaryen (`wasm-opt`, `wasm-merge`) and `wasm-tools` once, in fixed versions with checked checksums, into `~/.cache/golem-blood`. To use installed copies instead, set `WASM_OPT` and `WASM_TOOLS` to their paths; `wasm-merge` must lie next to `wasm-opt`.
 
-Node.js and npm are only needed for `golem repl` and for TypeScript clients of your agents.
+Node.js and npm are only needed for `golem repl` and for TypeScript clients of your actors.
 
 ## Your first application
 
@@ -62,5 +62,5 @@ Continue with [your first application](./first-app.md).
 Everything else, such as the build, comes from the SDK release that `package.lock` names.
 
 ::: tip Coding agents
-`new` puts skills for coding agents into `.agents/skills` and links `.claude/skills` to them. An agent that was running already may need a restart to see them. `AGENTS.md` in the application tells agents where to start.
+`new` puts skills for coding agents into `.agents/skills` and links `.claude/skills` to them. A coding agent that was running already may need a restart to see them. `AGENTS.md` in the application tells coding agents where to start.
 :::

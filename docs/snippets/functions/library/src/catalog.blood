@@ -1,0 +1,50 @@
+// snippet: catalog
+/// A library for Blood's `sql` package. Nothing in this file knows Golem, so it
+/// runs on any `sql.Db`: SQLite on a laptop, or Postgres inside an actor.
+namespace docs_library;
+
+/// A book of the library.
+@derive(golem.Schema, sql.Table, Eq, Show)
+@sql.Table(name: "docs_books")
+pub struct Book {
+    pub id: i64,
+    @sql.Table(unique: true) pub title: str,
+    /// How many copies are on the shelf.
+    pub copies: i64,
+}
+
+/// The tables. `sql.migrate` runs each change once, in the order of `version`.
+pub const CHANGES: [sql.Migration; 2] = [
+    sql.Migration {
+        version: 1,
+        name: "books",
+        up: "create table docs_books (id bigint primary key, title text not null unique, copies bigint not null check (copies >= 0), price numeric)",
+    },
+    sql.Migration {
+        version: 2,
+        name: "loans",
+        up: "create table docs_loans (book bigint not null references docs_books (id), reader text not null, at timestamptz not null default now())",
+    },
+]
+
+/// Lends one copy, and returns how many are left. The check of the table refuses
+/// the last step below zero.
+pub fn lend_one(title: str, reader: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = sql"insert into docs_loans (book, reader) select id, ${reader} from docs_books where title = ${title}".exec()?
+    sql"update docs_books set copies = copies - 1 where title = ${title} returning copies".scalar<i64>()?
+}
+
+/// Lends what it can. Each book has a savepoint of its own, so a book that is out
+/// does not undo the others.
+pub fn lend_all(titles: Vec<str>, reader: str) -> Vec<bool> needs { sql.Db } {
+    let lent: Vec<bool> = []
+    for title in titles {
+        lent.push((try lend_in_savepoint(title, reader)).is_ok())
+    }
+    lent
+}
+
+fn lend_in_savepoint(title: str, reader: str) needs { sql.Db } fails { sql.Error } {
+    sql.savepoint() { let _ = lend_one(title, reader)? }?
+}
+// end: catalog

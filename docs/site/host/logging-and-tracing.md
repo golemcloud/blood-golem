@@ -1,6 +1,6 @@
 # Logging and tracing
 
-Agents log and trace with Blood's own `std.Log`. `golem.Log`, part of `golem.Machine`, writes each event to the agent's log and turns each span into a span of Golem's invocation context, so ordinary Blood libraries that log run unchanged. The OTLP plugin then sends both to a collector of your choice.
+Actors log and trace with Blood's own `std.Log`. `golem.Log`, part of `golem.Machine`, writes each event to the actor's log and turns each span into a span of Golem's invocation context, so ordinary Blood libraries that log run unchanged. The OTLP plugin then sends both to a collector of your choice.
 
 ## Logging from library code
 
@@ -19,7 +19,7 @@ pub fn report(room: str, celsius: i32) needs { std.Log } {
 }
 ```
 
-An agent calls it, and also writes to standard output and standard error:
+An actor calls it, and also writes to standard output and standard error:
 
 <!-- snippet: docs/snippets/host/src/thermostat.blood#stdio -->
 ```blood
@@ -30,10 +30,10 @@ fn measure(state: str, celsius: i32) {
 }
 ```
 
-`golem agent invoke` shows what an invocation writes while it runs:
+`golem actor invoke` shows what an invocation writes while it runs:
 
 ```shell
-golem agent invoke 'Thermostat("attic")' measure -- -50
+golem actor invoke 'Thermostat("attic")' measure -- -50
 ```
 
 ```text
@@ -52,9 +52,9 @@ golem agent invoke 'Thermostat("attic")' measure -- -50
 - The five levels of `std.Log`, from `trace` to `error`, become Golem's levels.
 - The target of an event, here `sensors`, becomes its context, which the CLI shows in brackets. `std.Log.info` and its siblings have an empty target.
 - Golem's log has no place for fields, so `golem.Log` writes them after the message as `key=value`. A value with a space or a quote is written as a JSON string.
-- Every event is an entry in the oplog. When the agent recovers, Golem does not write it again.
+- Every event is an entry in the oplog. When the actor recovers, Golem does not write it again.
 
-`golem agent stream 'Thermostat("attic")'` connects to an agent and shows its log, standard output and standard error, starting with what it wrote before.
+`golem actor stream 'Thermostat("attic")'` connects to an actor and shows its log, standard output and standard error, starting with what it wrote before.
 
 ## Spans
 
@@ -87,7 +87,7 @@ fn heat_up(room: str, from: i32, to: i32) -> str needs { golem.Api, std.Log } {
 
 ## Passing the trace on
 
-Golem adds the trace headers to the HTTP requests that an agent sends. `golem.trace_headers()` answers them for other uses, such as a message to a queue:
+Golem adds the trace headers to the HTTP requests that an actor sends. `golem.trace_headers()` answers them for other uses, such as a message to a queue:
 
 <!-- snippet: docs/snippets/host/src/thermostat.blood#headers -->
 ```blood
@@ -111,8 +111,8 @@ components:
           signals: "traces,logs"
 ```
 
-`signals` takes `traces`, `logs` and `metrics`, separated by commas. Agents created after the deployment send to the endpoint: `POST /v1/traces` with JSON that holds the spans of the example, `heat`, three times `step` and `check` with its attribute `steps`, and `POST /v1/logs` with lines such as `too cold celsius=12`.
+`signals` takes `traces`, `logs` and `metrics`, separated by commas. Actors created after the deployment send to the endpoint: `POST /v1/traces` with JSON that holds the spans of the example, `heat`, three times `step` and `check` with its attribute `steps`, and `POST /v1/logs` with lines such as `too cold celsius=12`.
 
 ::: warning A plugin breaks `golem.revert_last` in Golem 1.6.5
-The plugin adds its own entries to the oplog after each invocation. `golem.revert_last` from another agent then fails with `Stale count-based revert resolution: expected oplog index 26, found 28`. `golem agent revert --number-of-invocations 1` still works. See [History](./history.md).
+The plugin adds its own entries to the oplog after each invocation. `golem.revert_last` from another actor then fails with `Stale count-based revert resolution: expected oplog index 26, found 28`. `golem actor revert --number-of-invocations 1` still works. See [History](./history.md).
 :::

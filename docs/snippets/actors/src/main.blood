@@ -1,0 +1,69 @@
+/// The entry point of the component that holds the actors of the documentation.
+namespace docs_actors.main;
+
+// snippet: app
+/// Everything this component offers. Each actor takes the calls that are
+/// meant for it and leaves the others alone.
+layer App: golem.Component needs {
+    golem.Api,
+    docs_actors.Cart,
+    docs_actors.Stock,
+    docs_actors.Checkout,
+    docs_actors.Mailer,
+    docs_actors.Prices,
+    docs_actors.Draft,
+    docs_actors.Desk,
+    docs_actors.Restocker,
+    docs_actors.Batch,
+    docs_actors.Ledger,
+    docs_actors.Inspector,
+    docs_actors.Shelf,
+    docs_actors.Shipping,
+} {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        docs_actors.Cart.serve(mut call)?
+        docs_actors.Stock.serve(mut call)?
+        docs_actors.Checkout.serve(mut call)?
+        docs_actors.Mailer.serve(mut call)?
+        docs_actors.Prices.serve(mut call)?
+        docs_actors.Draft.serve(mut call)?
+        docs_actors.Desk.serve(mut call)?
+        docs_actors.Restocker.serve(mut call)?
+        docs_actors.Batch.serve(mut call)?
+        docs_actors.Ledger.serve(mut call)?
+        docs_actors.Inspector.serve(mut call)?
+        docs_actors.Shelf.serve(mut call)?
+        docs_actors.Shipping.serve(mut call)?
+    }
+}
+// end: app
+
+// snippet: dispatch
+/// Golem enters the component here. Each `provide` may only use what the ones
+/// around it provide, so the SDK's runtime comes first and the actors last.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, Actors, App } {
+            golem.entry.dispatch(export, state, args)
+        }
+    }
+}
+
+/// The layers of all actors.
+bundle Actors = {
+    docs_actors.Cart.Live,
+    docs_actors.Stock.Live,
+    docs_actors.Checkout.Live,
+    docs_actors.Mailer.Live,
+    docs_actors.Prices.Live,
+    docs_actors.Draft.Live,
+    docs_actors.Desk.Live,
+    docs_actors.Restocker.Live,
+    docs_actors.Batch.Live,
+    docs_actors.Ledger.Live,
+    docs_actors.Inspector.Live,
+    docs_actors.Shelf.Live,
+    docs_actors.Shipping.Live,
+}
+// end: dispatch

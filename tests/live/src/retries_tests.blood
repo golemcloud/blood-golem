@@ -1,7 +1,7 @@
 /// Trying again under a retry policy, rules, spans, ids and raw log entries: Stubborn.
 namespace live;
 
-fn stubborn() -> Agent needs { Machine } fails { Wrong } { agent("Stubborn")? }
+fn stubborn() -> Actor needs { Machine } fails { Wrong } { actor("Stubborn")? }
 
 fn attempts(made: u64, ended: str) -> str { "{\"made\": ${made}, \"ended\": ${text(ended)}}" }
 
@@ -62,7 +62,7 @@ test "retries/spans" {
     }
 }
 
-/// `look_up` tells whether there is a component, an id for the agent, and the agent.
+/// `look_up` tells whether there is a component, an id for the actor, and the actor.
 test "retries/look up" {
     provide { std.sys.Host, Watched("retries/look up") } {
         let s = stubborn()?

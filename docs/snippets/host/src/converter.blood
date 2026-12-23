@@ -3,13 +3,13 @@ namespace docs_host;
 
 // snippet: ephemeral
 /// Converts prices. It keeps nothing between calls: each call gets a fresh
-/// agent, so `calls` is always 1.
-@derive(golem.Agent)
-@golem.Agent(ephemeral: true)
+/// actor, so `calls` is always 1.
+@derive(golem.Actor)
+@golem.Actor(ephemeral: true)
 pub service Converter {
     fn new() -> u32
 
-    /// The price in another currency, and how many calls this agent has seen.
+    /// The price in another currency, and how many calls this actor has seen.
     fn convert(mut state: u32, cents: u64, rate_percent: u64) -> (u64, u32)
 }
 // end: ephemeral

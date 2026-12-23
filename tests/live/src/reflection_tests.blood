@@ -1,11 +1,11 @@
-/// Agents that are known only by their descriptions, and JSON calls: Explorer.
+/// Actors that are known only by their descriptions, and JSON calls: Explorer.
 namespace live;
 
-fn explorer() -> Agent needs { Machine } fails { Wrong } { agent("Explorer")? }
+fn explorer() -> Actor needs { Machine } fails { Wrong } { actor("Explorer")? }
 
 fn name_json(name: str) -> str { text("{\"name\": ${text(name)}}") }
 
-/// `kinds` names all agent types, at least those of golem.yaml.
+/// `kinds` names all actor types, at least those of golem.yaml.
 test "reflection/kinds" {
     provide { std.sys.Host, Watched("reflection/kinds") } {
         let kinds = items(explorer()?.call("kinds", [])?)?
@@ -19,7 +19,7 @@ test "reflection/kinds" {
                 count += 1
             }
         }
-        ok("golem.yaml names only ${count} agents", count > 20)?
+        ok("golem.yaml names only ${count} actors", count > 20)?
         for name in ["Pipe", "Plumber", "Tally"] { ok("`${name}` is missing", kinds.contains(text(name)))? }
     }
 }
@@ -55,9 +55,9 @@ test "reflection/calls with JSON" {
 
         has(why(x.fails_with("call", [text("Vault"), text("{}"), text("all"), text("{}")])?)?, ["name"])?
         has(why(x.fails_with("call", [text("Picky"), name_json(""), text("all"), text("{}")])?)?, ["`Picky` has no method `all`"])?
-        has(why(x.fails_with("call", [text("Nobody"), text("{}"), text("all"), text("{}")])?)?, ["no agent is called `Nobody`"])?
+        has(why(x.fails_with("call", [text("Nobody"), text("{}"), text("all"), text("{}")])?)?, ["no actor is called `Nobody`"])?
         has(why(x.fails_with("call", [text("Vault"), text("{"), text("all"), text("{}")])?)?, ["is no JSON"])?
-        has(why(x.fails_with("call_id", [text("Nobody()"), text("all"), text("{}")])?)?, ["there is no agent"])?
+        has(why(x.fails_with("call_id", [text("Nobody()"), text("all"), text("{}")])?)?, ["there is no actor"])?
     }
 }
 
@@ -77,7 +77,7 @@ test "reflection/ids" {
     provide { std.sys.Host, Watched("reflection/ids") } {
         let parts = items(explorer()?.call("ids", [text("Vault"), name_json("a b")])?)?
         same("the id", parts[0], text(r#"Vault("a b")"#))?
-        same("the agent", parts[1], r#""Vault""#)?
+        same("the actor", parts[1], r#""Vault""#)?
         same_json("the parameters", plain_text(json(parts[2])?), r#"{"name": "a b"}"#)?
     }
 }
@@ -94,7 +94,7 @@ test "reflection/settings in JSON" {
     }
 }
 
-/// `sent` uses the typed client for an agent that is only known by its id.
+/// `sent` uses the typed client for an actor that is only known by its id.
 test "reflection/typed client for an id" {
     provide { std.sys.Host, Watched("reflection/typed client for an id") } {
         let x = explorer()?
@@ -106,7 +106,7 @@ test "reflection/typed client for an id" {
     }
 }
 
-/// Values can have 64 levels. Deeper ones are refused, and do not end the agent.
+/// Values can have 64 levels. Deeper ones are refused, and do not end the actor.
 test "reflection/deep values" {
     provide { std.sys.Host, Watched("reflection/deep values") } {
         let x = explorer()?

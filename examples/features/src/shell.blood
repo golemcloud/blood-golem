@@ -1,8 +1,8 @@
-/// An agent that uses the tool `grep`. `golem.yaml` has to allow it.
+/// An actor that uses the function `grep`. `golem.yaml` has to allow it.
 namespace features;
 
 /// The state counts the finished calls.
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service Shell {
     fn new(name: str) -> u32
 
@@ -10,11 +10,11 @@ pub service Shell {
     fn count(mut cx: golem.Cx<u32>, pattern: str, lines: Vec<str>) -> u32
         fails { golem.Cancelled, golem.RemoteError }
 
-    /// A call that can fail in the ways that the tool declares.
+    /// A call that can fail in the ways that the function declares.
     fn search(mut cx: golem.Cx<u32>, text: str, pattern: str) -> Vec<Hit>
         fails { golem.Cancelled, golem.RemoteError, BadPattern, NoMatch, golem.InputFailed }
 
-    /// Everything that the tool prints: `out`, `err`, and whether it found something.
+    /// Everything that the function prints: `out`, `err`, and whether it found something.
     fn printed(mut cx: golem.Cx<u32>, text: str, pattern: str) -> (str, str, bool)
         fails { golem.Cancelled, golem.RemoteError }
 
@@ -37,7 +37,7 @@ pub service Shell {
 
     fn trigger(state: u32) fails { golem.RemoteError }
 
-    /// A tool that does not exist, or is not allowed.
+    /// A function that does not exist, or is not allowed.
     fn call_other(mut cx: golem.Cx<u32>, name: str) -> str fails { golem.Cancelled, golem.RemoteError }
 
     fn finished(state: u32) -> u32
@@ -95,7 +95,7 @@ layer Shell.Live: Shell needs { golem.Api } {
         let grep = Grep.Client.new()?
         defer Grep.Client.close(move grep)
         let run = grep.run_call(pattern, false, false, .None, .None).start_open()?
-        defer golem.ToolRun.close(move run)
+        defer golem.FunctionRun.close(move run)
 
         for piece in pieces { if !run.write(mut cx.io, std.bytes.of_str(piece))? { break } }
         run.end_stdin(mut cx.io)?
@@ -123,8 +123,8 @@ layer Shell.Live: Shell needs { golem.Api } {
         let grep = Grep.Client.new()?
         defer Grep.Client.close(move grep)
 
-        let runs = Vec.new_linear<golem.ToolRun<str>>()
-        defer Vec.drain_with(move runs) { move r => golem.ToolRun.close(move r) }
+        let runs = Vec.new_linear<golem.FunctionRun<str>>()
+        defer Vec.drain_with(move runs) { move r => golem.FunctionRun.close(move r) }
         for i in 0u32..calls { runs.push_linear(grep.shout_call("call ${i}").start()?) }
 
         let out: Vec<str> = []
@@ -137,7 +137,7 @@ layer Shell.Live: Shell needs { golem.Api } {
         let grep = Grep.Client.new()?
         defer Grep.Client.close(move grep)
         let run = grep.run_call("x", false, false, .None, .None).start_open()?
-        defer golem.ToolRun.close(move run)
+        defer golem.FunctionRun.close(move run)
         run.cancel()
         let why = try { let _ = run.wait(mut cx.io)?; "it finished" } catch {
             golem.Cancelled {} => fail golem.Cancelled {},

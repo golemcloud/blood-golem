@@ -19,15 +19,15 @@ The machines that `golem-blood` knows how to download tools for are Linux on x86
 
 | Feature | In the SDK | Where |
 | --- | --- | --- |
-| Agent types, constructors, methods, documentation and prompts | Yes | [Defining agents](../agents/define.md) |
-| Values: records, variants, flags, tuples, fixed lists, unions, multimodal input, text and binary with languages and MIME types, paths, URLs, quantities with units | Yes | [Values](../agents/values.md) |
-| Refined types as limits of the input | Yes | [Values](../agents/values.md) |
-| State, snapshots (default, every N calls, every interval, custom), updates of running agents | Yes | [State and updates](../agents/state-and-updates.md) |
-| Configuration and secrets | Yes | [Configuration](../agents/configuration.md) |
-| Ephemeral agents and phantom agents | Yes | [Instances](../agents/instances.md) |
-| Calls between agents: typed clients, calls in parallel, cancelling a pending call, call metadata | Yes | [Calling agents](../agents/calling.md) |
-| Scheduled calls and triggers | Yes | [Scheduling](../agents/scheduling.md) |
-| Reflection: list agent types, describe them, call with JSON, JSON Schema | Yes | [Reflection](../agents/reflection.md) |
+| Actor types, constructors, methods, documentation and prompts | Yes | [Defining actors](../actors/define.md) |
+| Values: records, variants, flags, tuples, fixed lists, unions, multimodal input, text and binary with languages and MIME types, paths, URLs, quantities with units | Yes | [Values](../actors/values.md) |
+| Refined types as limits of the input | Yes | [Values](../actors/values.md) |
+| State, snapshots (default, every N calls, every interval, custom), updates of running actors | Yes | [State and updates](../actors/state-and-updates.md) |
+| Configuration and secrets | Yes | [Configuration](../actors/configuration.md) |
+| Ephemeral actors and phantom actors | Yes | [Instances](../actors/instances.md) |
+| Calls between actors: typed clients, calls in parallel, cancelling a pending call, call metadata | Yes | [Calling actors](../actors/calling.md) |
+| Scheduled calls and triggers | Yes | [Scheduling](../actors/scheduling.md) |
+| Reflection: list actor types, describe them, call with JSON, JSON Schema | Yes | [Reflection](../actors/reflection.md) |
 | Durable steps, retry policies, and the oplog | Yes | [Durability](../reliability/durability.md), [Retries](../reliability/retries.md) |
 | Sagas with compensation | Yes | [Sagas](../reliability/sagas.md) |
 | Promises that people complete | Yes | [Waiting for people](../reliability/waiting-for-people.md) |
@@ -36,45 +36,45 @@ The machines that `golem-blood` knows how to download tools for are Linux on x86
 | Webhooks | Yes | [Webhooks](../web/webhooks.md) |
 | Outgoing HTTP, with streaming of request and response | Yes, also as Blood's `http.Client` | [HTTP client](../web/http-client.md) |
 | WebSockets | Yes | [WebSockets](../web/websockets.md) |
-| Streams as parameters and results of methods | Yes | [Agent streams](../streams/agent-streams.md) |
+| Streams as parameters and results of methods | Yes | [Actor streams](../streams/actor-streams.md) |
 | Durable streams, with outside readers and writers | Yes | [Durable streams](../streams/durable-streams.md) |
-| Tools, calls of tools, middleware | Yes | [Tools](../tools/define.md) |
+| Functions, calls of functions, middleware | Yes | [Functions](../functions/define.md) |
 | Postgres, MySQL and Ignite, also through Blood's `sql` package | Yes | [Databases](../data/databases.md) |
 | Files, initial files | Yes, also as Blood's `std.sys.Fs` | [Files](../host/files.md) |
 | Key-value store and blob store | Yes | [Storage](../host/storage.md) |
 | Logging and tracing, also through Blood's `std.Log` | Yes | [Logging and tracing](../host/logging-and-tracing.md) |
 | Quotas | Yes | [Quotas](../host/quotas.md) |
 | Permission cards | Yes | [Permission cards](../host/permission-cards.md) |
-| Reading and searching the oplog of an agent | Yes | [History](../host/history.md) |
+| Reading and searching the oplog of an actor | Yes | [History](../host/history.md) |
 | Log processor plugins | Yes | [Log processors](../plugins/log-processors.md) |
 | Unit tests without a server | Yes | [Testing](../start/testing.md) |
-| Embedded databases: SQLite, Turso | No | Blood's own SQLite does not compile to WebAssembly, and Turso is a Rust library. Use Postgres, or the state of the agent. |
+| Embedded databases: SQLite, Turso | No | Blood's own SQLite does not compile to WebAssembly, and Turso is a Rust library. Use Postgres, or the state of the actor. |
 | Golem's AI libraries (`golem-ai`) | No | Call the [API of the provider](../web/llm.md) over HTTP. |
-| Generated clients for programs outside of Golem | No | Golem generates them for TypeScript and Rust, and they can call agents in Blood. |
+| Generated clients for programs outside of Golem | No | Golem generates them for TypeScript and Rust, and they can call actors in Blood. |
 | WASI sockets (`std.sys.Net`, `Dns`, `Poll`) | No | Golem refuses them unless its operator turns them on. Use the database layers, the HTTP client and WebSockets. |
 
 ## Known limits
 
-### Golem runs one call of an agent at a time
+### Golem runs one call of an actor at a time
 
-Golem 1.6 runs the invocations of one agent strictly one after another. While a method waits, every other call to the same agent waits in the queue; only the cached answer of a `@golem.read_only` method comes back at once. Inside one invocation, a method can wait for several things at once. Golem 2.0 is going to overlap invocations, which is why a waiting method reaches its state only through `cx.with_state`.
+Golem 1.6 runs the invocations of one actor strictly one after another. While a method waits, every other call to the same actor waits in the queue; only the cached answer of a `@golem.read_only` method comes back at once. Inside one invocation, a method can wait for several things at once. Golem 2.0 is going to overlap invocations, which is why a waiting method reaches its state only through `cx.with_state`.
 
 - Golem 1.6 never cancels a running invocation, and it has not enabled the asynchronous cancel built-ins of the component model.
-- A call cannot outlive the invocation that started it. Do not keep a running call in the state of an agent.
+- A call cannot outlive the invocation that started it. Do not keep a running call in the state of an actor.
 - A method has 30 seconds of work after its answer, or after the end of its last stream. Then Golem interrupts it and starts it again. Use `trigger` for longer work.
 
 ### Answers are not checked against their own limits
 
-Golem checks the parameters of a method against their limits, but the SDK does not check the answer. When an answer breaks a limit, Golem refuses it, and the agent takes no more calls until it is reverted. `fail` before you return such a value.
+Golem checks the parameters of a method against their limits, but the SDK does not check the answer. When an answer breaks a limit, Golem refuses it, and the actor takes no more calls until it is reverted. `fail` before you return such a value.
 
 ### Streams
 
-These are bugs of Golem, found with 1.6.5. Their code is the same in 1.6.6, except for the replay behind the tool call through middleware, which we have not tried again. The SDK works around them where it can:
+These are bugs of Golem, found with 1.6.5. Their code is the same in 1.6.6, except for the replay of a call of a Golem function through middleware, which we have not tried again. The SDK works around them where it can:
 
-- Passing on a stream after reading from it fails inside Golem. The SDK stops the agent with the trap `blood_stream_passed_on_after_reading_from_it` instead.
+- Passing on a stream after reading from it fails inside Golem. The SDK stops the actor with the trap `blood_stream_passed_on_after_reading_from_it` instead.
 - Golem does not record whether a write into a stream was accepted, so the SDK records it. A write next to other waits needs `golem.first_of` instead of `Io.any`.
 - Reading or writing a stream inside `golem.durable` breaks replay, so the SDK refuses it.
-- A tool call with streams that runs through middleware, and is interrupted while it streams, never finishes after the restart. No workaround is known.
+- A call of a Golem function with streams that runs through middleware, and is interrupted while it streams, never finishes after the restart. No workaround is known.
 - About 32 writes succeed before the first one waits for the reader.
 - Streams cannot be parameters of a constructor, of `at` or of `trigger`.
 
@@ -94,7 +94,7 @@ These are bugs of Golem, found with 1.6.5. Their code is the same in 1.6.6, exce
 - Effects of a processor can happen twice.
 - Golem caches the settings of a plugin for each plugin version.
 - Entries from before an update are decoded with the new revision.
-- The Golem CLI refuses to deploy a component that only exports `oplog-processor`, so the SDK also exports an empty tool interface.
+- The Golem CLI refuses to deploy a component that only exports `oplog-processor`, so the SDK also exports an empty interface for Golem functions.
 
 ### Other
 

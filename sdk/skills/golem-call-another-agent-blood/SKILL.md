@@ -1,13 +1,13 @@
 ---
 name: golem-call-another-agent-blood
-description: Calls a method of another agent from a Blood Golem agent and waits for its result, with the generated `T.Client`, and handles `golem.RemoteError` and the callee's failures. Use when the user asks about agent-to-agent calls, RPC, calling a remote agent, using one agent from another, or a deadlock between agents in a Blood project.
+description: Calls a method of another actor (agent) from a Blood Golem actor and waits for its result, with the generated `T.Client`, and handles `golem.RemoteError` and the callee's failures. Use when the user asks about actor-to-actor calls, RPC, calling a remote actor, using one actor from another, or a deadlock between actors in a Blood project.
 ---
 
-# Calling another agent in Blood
+# Calling another actor in Blood
 
-`@derive(golem.Agent)` on a service `T` writes `T.Client`, a handle to one agent of that type. `T.Client.new(params..)` opens the agent with these parameters of `new`; it creates nothing, the agent comes to life with its first call. For each method `m`, `client.m(mut io, args..)` sends the call and waits for the result.
+`@derive(golem.Actor)` on a service `T` writes `T.Client`, a handle to one actor of that type. `T.Client.new(params..)` opens the actor with these parameters of `new`; it creates nothing, the actor comes to life with its first call. For each method `m`, `client.m(mut io, args..)` sends the call and waits for the result.
 
-<!-- snippet: docs/snippets/agents/src/stock.blood#plain-call -->
+<!-- snippet: docs/snippets/actors/src/stock.blood#plain-call -->
 ```blood
 fn reserve(
     mut cx: golem.Cx<Vec<str>>,
@@ -33,26 +33,26 @@ fn reserve(
 - The client is linear: close it with `defer T.Client.close(move c)` right after opening it.
 - `golem.RemoteError` says why no result came: `NotFound`, `Denied`, `Refused` (unknown method, bad arguments, an id of another type), `NotStarted` or `Internal` (its `new` failed; Golem 1.6 mostly reports `Internal`, with the failure in the text), `Protocol`, `Unexpected`. It is a `golem.Schema` type, so a method can pass it on to its own caller.
 - A failure of the callee's method arrives as itself: `stock.take(..)?` fails with `OutOfStock`. To decide instead, catch it: `try { .. } catch { golem.Cancelled {} => fail golem.Cancelled {}, OutOfStock { left } => .., _ => .. }`. Keep the `golem.Cancelled` arm first, so that a cancelled call stays cancelled.
-- Options: `T.Client.new_call(golem.NewOptions.new().set("sender", s), params..)` for settings, `.phantom(id)` for a phantom (`golem-multi-instance-agent-blood`). `T.Client.bind("Stock(\"tea\")")` opens an agent by its id.
+- Options: `T.Client.new_call(golem.NewOptions.new().set("sender", s), params..)` for settings, `.phantom(id)` for a phantom (`golem-multi-instance-agent-blood`). `T.Client.bind("Stock(\"tea\")")` opens an actor by its id.
 
-## Calls of one agent run one after another
+## Calls of one actor run one after another
 
-Golem 1.6 runs the calls of an agent one at a time; a call waits while the agent is busy, also with a call of its own. So:
+Golem 1.6 runs the calls of an actor one at a time; a call waits while the actor is busy, also with a call of its own. So:
 
-- Never let A wait for B while B waits for A, and never let an agent wait for a call to itself: both deadlock. Break such a cycle with `trigger` (see `golem-fire-and-forget-blood`).
-- A method that waits for a slow agent keeps its own agent busy for as long.
+- Never let A wait for B while B waits for A, and never let an actor wait for a call to itself: both deadlock. Break such a cycle with `trigger` (see `golem-fire-and-forget-blood`).
+- A method that waits for a slow actor keeps its own actor busy for as long.
 
 ## More
 
 - Several calls at once, timeouts and `Pending.cancel`: `golem-parallel-workers-blood`.
 - Without waiting: `golem-fire-and-forget-blood`; later: `golem-schedule-future-call-blood`.
-- An agent of another component or language: write a service with the methods you need, derive `golem.Agent` with `@golem.Agent(name: "Stock")`, and use only its client (`golem-agent-reflection-blood`).
+- An actor of another component or language: write a service with the methods you need, derive `golem.Actor` with `@golem.Actor(name: "Stock")`, and use only its client (`golem-agent-reflection-blood`).
 
 ## Check it
 
 ```shell
-golem agent invoke 'Checkout("o1")' reserve '"tea"' 3
-golem agent invoke 'Checkout("o1")' reserve '"tea"' 30
+golem actor invoke 'Checkout("o1")' reserve '"tea"' 3
+golem actor invoke 'Checkout("o1")' reserve '"tea"' 30
 ```
 
 The first prints `{ ok: 7 }`, the second `{ error: { tag: "OutOfStock", value: { left: 7 } } }`.

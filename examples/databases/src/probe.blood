@@ -2,7 +2,7 @@
 /// wrong, so an empty list is a success.
 namespace databases;
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service PostgresProbe {
     fn new(name: str, address: str) -> str
 
@@ -15,7 +15,7 @@ pub service PostgresProbe {
     fn left(state: str) -> str
 }
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service MysqlProbe {
     fn new(name: str, address: str) -> str
     fn values(state: str) -> Vec<str>
@@ -25,7 +25,7 @@ pub service MysqlProbe {
     fn locks(state: str) -> Vec<str>
 }
 
-@derive(golem.Agent)
+@derive(golem.Actor)
 pub service IgniteProbe {
     fn new(name: str, address: str) -> str
     fn values(state: str) -> Vec<str>

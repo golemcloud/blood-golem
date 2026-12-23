@@ -1,19 +1,19 @@
 ---
 name: golem-permission-card-blood
-description: "Manages permission cards from a Blood Golem agent: initialCard in golem.yaml, golem.Grant and golem.CardBounds, golem.new_card, Card.derive, scope cards lent to one call with start_with, Card.install, Card.revoke, Card.inspect and golem.wallet. Use when the user asks about permissions, delegated authority, letting one agent use the network or a secret for a while, wallets, scope cards, or revoking access, in a Blood Golem project."
+description: "Manages permission cards from a Blood Golem actor (agent): initialCard in golem.yaml, golem.Grant and golem.CardBounds, golem.new_card, Card.derive, scope cards lent to one call with start_with, Card.install, Card.revoke, Card.inspect and golem.wallet. Use when the user asks about permissions, delegated authority, letting one actor use the network or a secret for a while, wallets, scope cards, or revoking access, in a Blood Golem project."
 ---
 
 # Permission cards in Blood
 
-A card is the right to do some things. Golem keeps the cards and checks every action; the agent holds `golem.Card<K>` handles. `K` is `golem.Concrete`, `golem.Template` (has `?` places such as `?agent`; the card from `golem.yaml` is one) or `golem.Scope` (lent to one call).
+A card is the right to do some things. Golem keeps the cards and checks every action; the actor holds `golem.Card<K>` handles. `K` is `golem.Concrete`, `golem.Template` (has `?` places such as `?agent`; the card from `golem.yaml` is one) or `golem.Scope` (lent to one call).
 
 ## What models get wrong
 
 - Cards are linear handles. Close every card you do not use up: `golem.Card.close`, `golem.WalletCard.close` for each card of `golem.wallet()`, `golem.NewCard.close`. Closing changes nothing about the card itself.
 - `golem.new_card` and `card.derive` answer a `golem.NewCard`: match `.Concrete(card)` or `.Template(card)` before you install or send it.
-- `golem.Card.install(move card, agent_id)` and `golem.Card.revoke(move card)` use up the handle, also when Golem refuses. Keep the parent and install a derived child when you want to revoke later: revoking a parent ends its children.
+- `golem.Card.install(move card, actor_id)` and `golem.Card.revoke(move card)` use up the handle, also when Golem refuses. Keep the parent and install a derived child when you want to revoke later: revoking a parent ends its children.
 - A scope card cannot be installed, revoked or sent. It ends with the invocation that made it, and only reaches a call started with `client.m_call(..).start_with(card)`.
-- An agent can only pass on what its own cards allow to others: the grant needs recipient `*`, written `@ *` in `golem.yaml`.
+- An actor can only pass on what its own cards allow to others: the grant needs recipient `*`, written `@ *` in `golem.yaml`.
 - A card operation that spans a `fail` must still close every open handle. Use `errdefer golem.Card.close(move card)` or catch to a value.
 
 ## Cards from `golem.yaml`
@@ -95,7 +95,7 @@ fn give_and_take_back(mut io: golem.Io, fetcher: str, server: str, path: str) ->
     needs { golem.Api }
     fails { golem.Cancelled, CardProblem }
 {
-    let id = match golem.agent_id("docs:host", "Fetcher(${std.json.encode(fetcher)})") {
+    let id = match golem.actor_id("docs:host", "Fetcher(${std.json.encode(fetcher)})") {
         .Some(id) => id,
         .None => fail CardProblem { why: "no such component" },
     }

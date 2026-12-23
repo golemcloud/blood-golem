@@ -1,31 +1,31 @@
 ---
 name: golem-custom-snapshot-blood
-description: Turns on snapshots for a Blood Golem agent, as JSON with `@golem.Agent(snapshot: ..)` or in a format of its own with `custom_snapshot: true` and `impl golem.Snapshot`. Use when an agent's log grows long and recovery gets slow (recurring tasks, frequent changes), when agents must move to a new component revision by a manual update (turn snapshots on in the revision they run before that, since the old revision saves the snapshot), or when the user asks about snapshots or saving and loading state.
+description: Turns on snapshots for a Blood Golem actor (agent), as JSON with `@golem.Actor(snapshot: ..)` or in a format of its own with `custom_snapshot: true` and `impl golem.Snapshot`. Use when an actor's log grows long and recovery gets slow (recurring tasks, frequent changes), when actors must move to a new component revision by a manual update (turn snapshots on in the revision they run before that, since the old revision saves the snapshot), or when the user asks about snapshots or saving and loading state.
 ---
 
 # Snapshots in Blood
 
-Golem recovers a durable agent by replaying its log. A snapshot saves the state, so that recovery and a manual update start from there. It does not make the log shorter to write, and nothing turns the log off.
+Golem recovers a durable actor by replaying its log. A snapshot saves the state, so that recovery and a manual update start from there. It does not make the log shorter to write, and nothing turns the log off.
 
 ## Turning them on
 
-`snapshot:` in `@golem.Agent(..)`:
+`snapshot:` in `@golem.Actor(..)`:
 
 - `"every 5"`: after every 5 calls.
 - `"every 5m"`: at most every 5 minutes (`s`, `m`, `h`).
 - `"default"`: the server's choice, which may be none.
 
-Without `snapshot:` an agent takes no snapshots, and `golem agent update '<id>' manual` fails with `<Type> does not save snapshots`.
+Without `snapshot:` an actor takes no snapshots, and `golem actor update '<id>' manual` fails with `<Type> does not save snapshots`.
 
-In a manual update the old revision saves the snapshot and the new one loads it. So `snapshot:` must be in the revision that the agents run now; adding it only in the new revision is too late for them. Turn snapshots on before a manual update is needed.
+In a manual update the old revision saves the snapshot and the new one loads it. So `snapshot:` must be in the revision that the actors run now; adding it only in the new revision is too late for them. Turn snapshots on before a manual update is needed.
 
-An agent that wrote to its files also needs filesystem snapshots on the server, or a manual update fails with `UPDATE_NEEDS_FILESYSTEM_SNAPSHOTS`. The local server takes them by default only on macOS.
+An actor that wrote to its files also needs filesystem snapshots on the server, or a manual update fails with `UPDATE_NEEDS_FILESYSTEM_SNAPSHOTS`. The local server takes them by default only on macOS.
 
 ## JSON, the default
 
 With `snapshot:` alone, the state is saved as JSON, so it needs `@derive(std.Json)`:
 
-<!-- snippet: docs/snippets/agents/src/cart.blood#state -->
+<!-- snippet: docs/snippets/actors/src/cart.blood#state -->
 ```blood
 /// What a cart remembers. Golem keeps it through crashes and restarts, and
 /// `std.Json` lets the SDK save it in snapshots.
@@ -52,13 +52,13 @@ pub struct Line {
 }
 ```
 
-A field added in a later revision needs a default (`= .None`), so that older snapshots still load. Then `golem agent update 'Cart("ana")' manual --await` moves the agent to the new revision with its state, if the revision it ran already took snapshots.
+A field added in a later revision needs a default (`= .None`), so that older snapshots still load. Then `golem actor update 'Cart("ana")' manual --await` moves the actor to the new revision with its state, if the revision it ran already took snapshots.
 
 ## A format of its own
 
 `custom_snapshot: true` uses `impl golem.Snapshot` of the state instead. The state then needs no `std.Json`:
 
-<!-- snippet: docs/snippets/agents/src/ledger.blood#ledger -->
+<!-- snippet: docs/snippets/actors/src/ledger.blood#ledger -->
 ```blood
 /// Bookings in cents. The balance is kept as well, so that it costs nothing to read.
 pub struct Book {
@@ -67,8 +67,8 @@ pub struct Book {
 }
 
 /// Books money in and out: `Ledger("shop")`.
-@derive(golem.Agent)
-@golem.Agent(custom_snapshot: true, snapshot: "every 3")
+@derive(golem.Actor)
+@golem.Actor(custom_snapshot: true, snapshot: "every 3")
 pub service Ledger {
     fn new(name: str) -> Book
 
@@ -95,7 +95,7 @@ pub layer Ledger.Live: Ledger {
 }
 ```
 
-<!-- snippet: docs/snippets/agents/src/ledger.blood#snapshot -->
+<!-- snippet: docs/snippets/actors/src/ledger.blood#snapshot -->
 ```blood
 /// The first byte of a snapshot: the version of its format.
 const BOOK_FORMAT: u8 = 1
@@ -130,14 +130,14 @@ impl golem.Snapshot for Book {
 }
 ```
 
-- `save` returns the bytes; `load` returns a whole state or fails with `golem.BadValue` (`golem.expected("..")` makes one). `load` does not run `new`. The SDK keeps the agent's creator next to the bytes, so `load` does not deal with it.
+- `save` returns the bytes; `load` returns a whole state or fails with `golem.BadValue` (`golem.expected("..")` makes one). `load` does not run `new`. The SDK keeps the actor's creator next to the bytes, so `load` does not deal with it.
 - Start with a version byte, so that a later revision can still read old snapshots.
 
 ## The restored state has to behave like the live one
 
 After `load`, Golem replays the calls after the snapshot and compares their results with the log. A value that `load` rebuilds differently, such as a cached sum, a counter that `save` leaves out, or an order that changes, breaks recovery later. The ledger rebuilds `balance` with the same sum as `book`. Test that by behavior, with the methods, not by comparing bytes:
 
-<!-- snippet: docs/snippets/agents/src/ledger_tests.blood#snapshot-test -->
+<!-- snippet: docs/snippets/actors/src/ledger_tests.blood#snapshot-test -->
 ```blood
 // A restored book has to answer every later call as the live one does, so the
 // test compares the results of the methods, not the bytes.
@@ -160,4 +160,4 @@ test "a book from a snapshot behaves like the live one" {
 
 ## Check it live
 
-After `golem deploy --yes` and a few calls, `golem agent oplog 'Ledger("shop")'` shows `SNAPSHOT` entries. `golem agent simulate-crash 'Ledger("shop")'` and another call show that the state came back.
+After `golem deploy --yes` and a few calls, `golem actor oplog 'Ledger("shop")'` shows `SNAPSHOT` entries. `golem actor simulate-crash 'Ledger("shop")'` and another call show that the state came back.
