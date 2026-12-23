@@ -131,7 +131,7 @@ pub layer Relay.Live: Relay needs { golem.Api } {
         defer Streamer.Client.close(move source)
 
         let what = {
-            let numbers = source.count(mut cx.io, 5, 200)?
+            let numbers = source.count(mut cx.io, 5, 1000)?
             let input = golem.Stream.open(move numbers, mut cx.io)?
             defer golem.Reader.close(move input)
             let timer = golem.Timer.after(millis(patience))
@@ -140,7 +140,7 @@ pub layer Relay.Live: Relay needs { golem.Api } {
             let first = cx.io.any([timer.op(), input.op()])?
             if first == 0 {
                 // A number arrives in this time, and nobody asks for it.
-                golem.sleep(mut cx.io, millis(400))?
+                golem.sleep(mut cx.io, millis(1200))?
                 "nothing in time"
             } else {
                 "heard ${hear_one(mut cx.io, mut input)? ?? 0}"
