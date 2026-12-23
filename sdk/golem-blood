@@ -79,6 +79,7 @@ component() {
 skills() {
   sdk=$1
   for skill in "$sdk"/skills/*/; do
+    [ -d "$skill" ] || continue
     to=.agents/skills/$(basename "$skill")
     rm -rf "$to" && mkdir -p "$to" && cp -R "$skill." "$to" && chmod -R u+w "$to"
   done

@@ -7,6 +7,9 @@ import { defineConfig, type DefaultTheme } from 'vitepress'
 export const repository = 'https://github.com/golemcloud/blood-golem'
 const branch = 'main'
 
+// Where the site is on the internet. Pictures in link previews need a full address.
+const address = 'https://golemcloud.github.io/blood-golem/'
+
 // GitHub Pages serves the site below the name of the repository.
 const base = withSlashes(process.env.DOCS_BASE ?? '/blood-golem/')
 
@@ -21,7 +24,7 @@ const darkTheme = JSON.parse(readFileSync(new URL('./highlight/dark.json', impor
 
 /** The guide, section by section. Each name is a page below `docs/site`. */
 const sections: [string, string, string[]][] = [
-  ['Start', 'start', ['install', 'first-app', 'project-layout', 'testing', 'deploy-and-update', 'troubleshooting']],
+  ['Start', 'start', ['install', 'first-app', 'blood-in-ten-terms', 'project-layout', 'testing', 'deploy-and-update', 'troubleshooting']],
   ['Agents', 'agents', ['define', 'values', 'state-and-updates', 'configuration', 'instances', 'calling', 'scheduling', 'reflection']],
   ['Reliability', 'reliability', ['durability', 'sagas', 'retries', 'waiting-for-people']],
   ['Web', 'web', ['endpoints', 'parameters', 'auth-and-cors', 'routers', 'http-client', 'webhooks', 'websockets', 'llm']],
@@ -30,7 +33,7 @@ const sections: [string, string, string[]][] = [
   ['Data', 'data', ['databases', 'postgres', 'mysql', 'ignite']],
   ['Host', 'host', ['files', 'storage', 'logging-and-tracing', 'quotas', 'permission-cards', 'history']],
   ['Plugins', 'plugins', ['log-processors']],
-  ['Reference', 'reference', ['how-it-works', 'compatibility', 'agent-skills']],
+  ['Reference', 'reference', ['how-it-works', 'temporary-parts', 'compatibility', 'agent-skills']],
 ]
 
 const pages = sections.flatMap(([, dir, names]) => names.map((name) => `${dir}/${name}`))
@@ -81,6 +84,10 @@ export default defineConfig({
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}mark.svg` }],
     ['meta', { name: 'theme-color', content: '#7a1a1a' }],
+    ['meta', { property: 'og:title', content: 'Blood for Golem' }],
+    ['meta', { property: 'og:description', content: 'Write durable Golem agents in the Blood programming language.' }],
+    ['meta', { property: 'og:image', content: `${address}blood-golem.jpg` }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
   ],
   markdown: {
     languages: [{ ...blood, name: 'blood', aliases: ['Blood'] }],

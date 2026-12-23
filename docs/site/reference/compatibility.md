@@ -7,9 +7,9 @@ This page lists the versions that the SDK is built and tested with, the features
 | What | Version | Notes |
 | --- | --- | --- |
 | Blood | 0.0.19 | `blood --version` |
-| Golem | 1.6.5 | Server and CLI. `./golem-blood doctor` accepts a later 1.6 as well. |
+| Golem | 1.6.5 | Server and CLI. `./golem-blood doctor` shows the version, but does not check it. |
 | Clang and `wasm-ld` | Clang 16 or later | For the C part of the bindings. |
-| Binaryen | 134 | Downloaded by the build, or `WASM_OPT`. |
+| Binaryen | 134 | Downloaded by the build, or `WASM_OPT`, with `wasm-merge` in the same folder. |
 | wasm-tools | 1.248.0 | Downloaded by the build, or `WASM_TOOLS`. |
 | Golem's WIT | `golem:agent` 2.0.0, `golem:api` 1.5.0, `golem:durability` 1.6.0, `golem:tool` 0.1.0, `golem:rdbms` 1.5.0, `wasi:http` 0.3.0 | The interfaces that a component imports and exports. |
 
@@ -48,6 +48,9 @@ The machines that `golem-blood` knows how to download tools for are Linux on x86
 | Reading and searching the oplog of an agent | Yes | [History](../host/history.md) |
 | Log processor plugins | Yes | [Log processors](../plugins/log-processors.md) |
 | Unit tests without a server | Yes | [Testing](../start/testing.md) |
+| Embedded databases: SQLite, Turso | No | Blood's own SQLite does not compile to WebAssembly, and Turso is a Rust library. Use Postgres, or the state of the agent. |
+| Golem's AI libraries (`golem-ai`) | No | Call the [API of the provider](../web/llm.md) over HTTP. |
+| Generated clients for programs outside of Golem | No | Golem generates them for TypeScript and Rust, and they can call agents in Blood. |
 | WASI sockets (`std.sys.Net`, `Dns`, `Poll`) | No | Golem refuses them unless its operator turns them on. Use the database layers, the HTTP client and WebSockets. |
 
 ## Known limits
@@ -69,8 +72,7 @@ Golem checks the parameters of a method against their limits, but the SDK does n
 These are bugs of Golem 1.6.5. The SDK works around them where it can:
 
 - Passing on a stream after reading from it fails inside Golem. The SDK stops the agent with the trap `blood_stream_passed_on_after_reading_from_it` instead.
-- Golem does not record whether a write into a stream was accepted, so a replay can answer differently and the agent cannot recover.
-- Closing a reader whose item has arrived but was not taken breaks the agent. Call `Reader.stop` first.
+- Golem does not record whether a write into a stream was accepted, so the SDK records it. A write next to other waits needs `golem.first_of` instead of `Io.any`.
 - Reading or writing a stream inside `golem.durable` breaks replay, so the SDK refuses it.
 - A tool call with streams that runs through middleware, and is interrupted while it streams, never finishes after the restart. No workaround is known.
 - About 32 writes succeed before the first one waits for the reader.
@@ -82,7 +84,7 @@ These are bugs of Golem 1.6.5. The SDK works around them where it can:
 - Golem reports `timetz` offsets with the wrong sign and pads numerics with zeros. The SDK corrects both.
 - Ignite dates move by a day when the Ignite server does not run in UTC.
 - MySQL and Ignite savepoints, and every isolation level, cannot be used.
-- Ignite keeps the outcome of a transaction only in memory, so a crash during a commit can never be resolved.
+- Golem keeps the outcome of an Ignite transaction only in memory, so a crash during a commit can never be resolved.
 - A statement that was running when the server crashed can run again.
 
 ### Log processors

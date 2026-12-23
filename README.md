@@ -1,6 +1,8 @@
 # Blood SDK for Golem
 
-Write durable agents for [Golem](https://golem.cloud) in [Blood](https://blood-lang.org). An agent keeps its state and its place in the code through crashes, restarts and updates, and the compiler checks what it may fail with, what it may wait for, and what it has to close.
+![A stone golem covered in blood, next to the logos of Golem and Blood](docs/site/public/blood-golem.jpg)
+
+Write durable agents for [Golem](https://golem.cloud) in [Blood](https://blood-lang.org). An agent keeps its state and its place in the code through crashes and restarts, and the compiler checks what it may fail with, what it may wait for, and what it has to close.
 
 Here is an order that waits up to three days for its payment. This is all a caller needs to know:
 
@@ -69,11 +71,11 @@ pub layer Order.Live: Order needs { golem.Api } {
 }
 ```
 
-`POST /orders/o-1/checkout` answers when the payment service has called the webhook. The server can crash in between: Golem replays what the agent did, and the caller still gets the receipt.
+`POST /orders/o-1/checkout` answers when the payment service has called the webhook. The agent can crash in between: Golem replays what it did, and the caller still gets the receipt.
 
 ## Start an application
 
-You need [Golem](https://golem.cloud) 1.6.5, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 16 or later with `wasm-ld`, and `curl`, on Linux. macOS should work as well, but nobody has tried it yet.
+You need [Golem](https://golem.cloud) 1.6.5, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 16 or later with `wasm-ld`, and `curl`.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/v0.1.0/sdk/golem-blood
@@ -105,7 +107,7 @@ rejected linear_not_consumed: linear value `payment` must be consumed before sco
 
 ### Failures and cancellation are in the signature
 
-`fails { Refused, golem.Cancelled }` is the whole list. A caller in another agent gets `Refused` as a type to match on, and a method that waits has to say that it can be cancelled.
+`fails { Refused, golem.Cancelled }` is everything that the method can answer instead of a receipt. A caller in another agent gets `Refused` as a type to match on, next to the failures of the call itself, and a method that waits has to say that it can be cancelled.
 
 ### Tests need no server
 
@@ -132,9 +134,9 @@ test "an order counts its entries" {
 
 ## What it covers
 
-The SDK has the features of Golem's official SDKs: HTTP endpoints and routers, agent and durable streams, tools and tool middleware, sagas, retry policies, promises and webhooks, schedules, secrets, quotas, permission cards, files, key-value and blob storage, Postgres, MySQL and Ignite, WebSockets, tracing, snapshots and updates, reflection, and log processor plugins.
+The SDK covers what Golem's official SDKs do, apart from embedded databases and the AI libraries: HTTP endpoints and routers, agent and durable streams, tools and tool middleware, sagas, retry policies, promises and webhooks, schedules, secrets, quotas, permission cards, files, key-value and blob storage, Postgres, MySQL and Ignite, WebSockets, tracing, snapshots and updates, reflection, and log processor plugins.
 
-It is young, and so are the things below it: Blood is an alpha version. The [compatibility page](docs/site/reference/compatibility.md) lists the tested versions and the known limits.
+It is young, and so are the things below it: Blood is an early pre-alpha version. The [compatibility page](docs/site/reference/compatibility.md) lists the versions and the known limits, and [What is temporary](docs/site/reference/temporary-parts.md) explains the workarounds that we want to get rid of.
 
 ## Work on the SDK
 

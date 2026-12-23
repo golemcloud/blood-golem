@@ -51,8 +51,7 @@ pub fn read_log(
 /// Calls `f` for every entry that matches `text`, until it returns `false`.
 ///
 /// `text` is a search as in `golem agent oplog --query`: words that an entry
-/// contains, joined with `AND`, `OR` and `NOT`, or a field such as
-/// `level:error`.
+/// contains, joined with `AND`, `OR` and `NOT`, as in `log AND broken`.
 pub fn search_log(
     agent: golem.core.types.AgentId,
     text: str,

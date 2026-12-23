@@ -22,8 +22,8 @@ pub fn duration(nanoseconds: u64) -> std.time.Duration {
     std.time.Duration { ns: (if nanoseconds > most { most } else { nanoseconds }).to_i64() }
 }
 
-/// Waits. Other invocations of the agent can run in the meantime, and a long
-/// wait costs nothing: Golem puts the agent to rest.
+/// Waits. A long wait costs nothing, because Golem puts the agent to rest. Golem 1.6
+/// keeps other invocations of the agent in a queue meanwhile.
 pub fn sleep(mut io: golem.Io, time: std.time.Duration) needs { golem.Api } fails { golem.Cancelled } {
     golem.wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, nanoseconds(time))?
 }

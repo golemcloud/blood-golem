@@ -9,9 +9,11 @@ title: Durable Golem agents in Blood
 
 <div class="lede">
 
+<img class="banner" src="/blood-golem.jpg" width="1200" height="630" alt="A stone golem covered in blood, next to the logos of Golem and Blood">
+
 # Durable Golem agents, written in <em>Blood</em>
 
-<p class="sentence"><code>golem</code> is the SDK for writing Golem 1.6 agents in the Blood language: you describe an agent as a Blood service, and Golem keeps it running, with its state, through crashes, restarts and updates.</p>
+<p class="sentence"><code>golem</code> is the SDK for writing Golem 1.6 agents in the Blood language: you describe an agent as a Blood service, and Golem keeps it running, with its state, through crashes and restarts.</p>
 
 <div class="actions">
   <a class="primary" href="./start/install.html">Install</a>
@@ -140,30 +142,25 @@ fn fan_out(
 
 ### Refined types become limits of the input
 
-A Blood type with a `where` rule becomes part of the agent's interface. Golem checks the rules it can express before the method runs, and the SDK checks the rest:
+A Blood type with a `where` rule becomes part of the agent's interface. Golem refuses a value outside of it before the method runs:
 
 ```text
-$ golem agent invoke 'Parcels("site")' pack 4 130
-error: ... numeric value at .field("off") is out of range (above maximum 100)
-
-$ golem agent invoke 'Parcels("site")' pack 3 30
-Invalid input: expected boxes: Pairs (self % 2 == 0 && self <= 1000)
+$ golem agent invoke 'Order("o-1")' add lamp 101
+error: ... numeric value at .field("pieces") is out of range (above maximum 100)
 ```
 
 </div>
 <div class="code">
 
-<!-- snippet: examples/features/src/parcels.blood#home-refined -->
+<!-- snippet: docs/snippets/readme/src/order.blood#home-refined -->
 ```blood
-/// How much is taken off, in percent.
-pub type Percent = u8 where self <= 100;
+/// How many pieces somebody can order at once. Golem refuses other numbers.
+pub type Pieces = u32 where self >= 1 && self <= 100
 
-/// Boxes are packed in pairs. Golem has no words for this rule, so it is the
-/// agent that refuses odd numbers.
-pub type Pairs = u32 where self % 2 == 0 && self <= 1000;
-
-pub service Parcels {
-    fn pack(office: str, boxes: Pairs, off: Percent) -> u32
+pub service Order {
+    /// Puts something into the order, and returns how many entries it has.
+    @golem.post(path: "/items")
+    fn add(mut state: State, item: str, pieces: Pieces) -> u64
 }
 ```
 

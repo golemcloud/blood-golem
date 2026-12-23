@@ -390,6 +390,13 @@
   border-bottom: 1px solid var(--vp-c-divider);
 }
 
+.home .lede .banner {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 0 40px;
+}
+
 .home .lede h1 {
   margin: 0;
   max-width: 18ch;

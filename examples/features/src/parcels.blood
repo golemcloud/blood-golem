@@ -1,16 +1,12 @@
 /// Values that say more than their Blood type alone: limits, units, files,
 /// flags, unions and mixed content. Golem checks them before a method runs.
 namespace features;
-
-// snippet: home-refined
 /// How much is taken off, in percent.
 pub type Percent = u8 where self <= 100;
 
 /// Boxes are packed in pairs. Golem has no words for this rule, so it is the
 /// agent that refuses odd numbers.
 pub type Pairs = u32 where self % 2 == 0 && self <= 1000;
-
-// end: home-refined
 @derive(Copy, std.BitFlags, golem.Schema)
 pub enum Handling { Fragile, Cooled, Express }
 
@@ -53,17 +49,12 @@ pub enum Storage { Forever, Days(u16), Between(u64, u64) }
 /// Tells in words what arrived.
 @derive(golem.Agent)
 @golem.Agent(mount: "/parcels/{office}")
-// snippet: home-refined
 pub service Parcels {
-    // end: home-refined
     fn new(office: str) -> str
 
     @golem.post(path: "/send")
     fn send(office: str, parcel: Parcel) -> str
-
-    // snippet: home-refined
     fn pack(office: str, boxes: Pairs, off: Percent) -> u32
-    // end: home-refined
 
     @golem.post(path: "/origin")
     fn origin(office: str, from: Origin) -> str
@@ -83,9 +74,7 @@ pub service Parcels {
     /// refuses the answer, and this agent takes no more calls until it is reverted. A
     /// real agent should `fail` before that.
     fn weigh(office: str, grams: i64) -> Weighed
-// snippet: home-refined
 }
-// end: home-refined
 
 /// What a scale says.
 @derive(golem.Schema)

@@ -11,7 +11,7 @@
 3. `wasm-opt --asyncify -O2` rewrites the module so that a waiting invocation can step aside. The [section on waiting](#a-waiting-call-unwinds-the-blood-stack) explains why.
 4. `wasm-tools component embed` adds the WIT world of the SDK, and `wasm-tools component new` wraps the module into a component.
 
-The script downloads Binaryen 134 (for `wasm-merge` and `wasm-opt`) and wasm-tools 1.248.0 once, checks their SHA-256 sums, and keeps them in `~/.cache/golem-blood`. Set `WASM_OPT` or `WASM_TOOLS` to use your own. `./golem-blood doctor` lists the tools that you install yourself: Golem, Blood, Clang, `wasm-ld` and `curl`.
+The script downloads Binaryen 134 (for `wasm-merge` and `wasm-opt`) and wasm-tools 1.248.0 once, checks their SHA-256 sums, and keeps them in `~/.cache/golem-blood`. Set `WASM_OPT` or `WASM_TOOLS` to use your own; `wasm-merge` must be in the same folder as `wasm-opt`. `./golem-blood doctor` lists the tools that you install yourself: Golem, Blood, Clang, `wasm-ld` and `curl`.
 
 ::: tip
 `BLOOD_FLAGS=--symbols golem build` keeps the names of functions in the component, so that a trap shows a readable stack trace.
@@ -68,7 +68,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 
 A method that calls another agent, sleeps, reads a stream or waits for a person has to give control back to Golem while it waits. The component model does this with asynchronous exports: the export returns to the host with a set of things it waits for, and the host calls back when one of them is ready.
 
-Blood has no way to leave a function in the middle and come back to it later. So the build runs Binaryen's Asyncify pass, which rewrites the functions on the way to a wait. At a wait, `rt.c` unwinds the Blood stack into a buffer and returns to the host. When the host calls back, it rewinds the stack and the Blood code goes on after the wait, as if nothing had happened.
+Blood has no way to leave a function in the middle and come back to it later. The build [works around this](./temporary-parts.md#asyncify-stands-in-for-async-and-await) with Binaryen's Asyncify pass, which rewrites the functions on the way to a wait. At a wait, `rt.c` unwinds the Blood stack into a buffer and returns to the host. When the host calls back, it rewinds the stack and the Blood code goes on after the wait, as if nothing had happened.
 
 What follows from this:
 
