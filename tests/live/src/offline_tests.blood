@@ -1,0 +1,60 @@
+/// What needs no server: the compiler, the unit tests, and what the SDK has to refuse. All
+/// of it uses the same checkout, so it runs one after the other.
+namespace live;
+
+/// Runs a program in the root of the repository, which has to succeed.
+fn succeeds(args: [str]) -> str needs { Machine } fails { Wrong } {
+    let s = Suite.find()?
+    let e = run(".", 3600, args, s.env())?
+    if e.code != 0 {
+        let whole = e.out.concat(e.err)
+        let from = if whole.len() > 6000 { whole.floor_char_boundary(whole.len() - 6000) } else { 0 }
+        fail wrong("${std.text.join(args.to_vec(), " ")} ended with ${e.code}:\n${whole[from..]}")
+    }
+    e.out.concat(e.err)
+}
+
+/// Every package of the workspace compiles.
+test "offline/every package compiles" {
+    provide { std.sys.Host } { let _ = succeeds(["blood", "--all-errors", "check"])? }
+}
+
+/// All unit tests and property tests of the workspace, without those of this suite.
+test "offline/unit tests" {
+    provide { std.sys.Host } {
+        let s = Suite.find()?
+        let listed = run_ok(".", 900, [s.blood.clone(), "--json", "test", "--list"], s.env())?
+        same("what the compiler refuses", field(listed, ["refusals"])?, "[]")?
+        let args: Vec<str> = ["blood", "test"]
+        for t in items(field(listed, ["choices"])?)? {
+            let name = field(t, ["name"])?
+            if !name.starts_with("live.") { args.push(name) }
+        }
+        ok("only ${args.len() - 2} unit tests were found", args.len() > 100)?
+        has(succeeds(args)?, ["executed=${args.len() - 2} ", "failed=0"])?
+    }
+}
+
+/// The compiler refuses each case of sdk/refused/cases.txt with its message.
+test "offline/refused cases" {
+    provide { std.sys.Host } { let _ = succeeds(["blood", "run", "tools.refused.main"])? }
+}
+
+/// The documentation quotes the code as it is.
+test "offline/code in the documentation" {
+    provide { std.sys.Host } { let _ = succeeds(["blood", "run", "tools.snippets.main", "--", "--check"])? }
+}
+
+/// build-component.sh does not build agents as a log processor, nor the reverse.
+test "offline/wrong kind of component" {
+    provide { std.sys.Host } {
+        let s = Suite.find()?
+        let e = run(".", 900, ["sdk/build-component.sh", "examples/counter", "${WORK}/wrong.wasm", "log-processor"], s.env())?
+        same_number("the exit code", e.code, 1)?
+        has(e.err, ["this package has no golem.LogProcessor, but it is built as 'log-processor'"])?
+
+        let e = run(".", 900, ["sdk/build-component.sh", "examples/watcher", "${WORK}/wrong.wasm"], s.env())?
+        same_number("the exit code", e.code, 1)?
+        has(e.err, ["this package has a golem.LogProcessor, but it is built as 'agents'"])?
+    }
+}

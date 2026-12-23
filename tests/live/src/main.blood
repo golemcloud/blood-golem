@@ -20,6 +20,8 @@ const USAGE: str = """
 struct Group {
     name: str,
     apps: Vec<str>,
+    /// It needs the server, also without any of the examples.
+    server: bool = false,
     /// Its tests get in each other's way, so they run one after the other.
     alone: bool = false,
 }
@@ -44,7 +46,9 @@ fn groups() -> Vec<Group> {
         Group { name: "history", apps: ["features"], alone: true },
         Group { name: "libraries", apps: ["libraries"] },
         Group { name: "checks", apps: ["checks"] },
-        Group { name: "databases", apps: ["databases"] },
+        Group { name: "readme", apps: ["readme"], alone: true },
+        Group { name: "application", apps: [], server: true, alone: true },
+        Group { name: "databases", apps: ["databases"], alone: true },
         Group { name: "plugin", apps: ["watcher"], alone: true },
         Group { name: "crash", apps: ["features"], alone: true },
         Group { name: "database-crash", apps: ["databases"], alone: true },
@@ -178,7 +182,7 @@ fn run_chosen(mut s: Suite, chosen: Vec<str>) -> Vec<Verdict> needs { Machine } 
         let names = [n.clone() for n in chosen if n.starts_with("${g.name}/")]
         if names.is_empty() { continue }
 
-        if !g.apps.is_empty() && s.router == 0 {
+        if (g.server || !g.apps.is_empty()) && s.router == 0 {
             s.serve()?
             s.start_helper()?
         }

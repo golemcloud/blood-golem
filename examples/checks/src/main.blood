@@ -1,4 +1,4 @@
-/// Property tests of the parts that only work on Golem. `check.sh` runs them.
+/// Property tests of the parts that only work on Golem. tests/live runs them.
 namespace checks.main;
 
 layer App: golem.Component needs { golem.Api, checks.Checks } {

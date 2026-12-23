@@ -13,11 +13,15 @@ pub fn golem_ok(app: str, limit: u64, args: [str]) -> str needs { Machine } fail
     e.out
 }
 
+/// Where the command line finds the manifest of an application. An application outside of
+/// this repository is named by its absolute path, and gets the environment of a user.
+fn place_of(app: str) -> str { if app.starts_with("/") { app.clone() } else { "${WORK}/apps/${app}" } }
+
 fn begin_golem(app: str, limit: u64, args: [str]) -> Running needs { Machine } fails { Wrong } {
     let s = suite()?
     let all: Vec<str> = [s.golem.clone(), "--config-dir", absolute("${WORK}/config")?, "-Y"]
     for a in args { all.push(a.clone()) }
-    start("${WORK}/apps/${app}", limit, all, s.env())?
+    start(place_of(app), limit, all, if app.starts_with("/") { s.outside_env() } else { s.env() })?
 }
 
 // --- The server ---
@@ -90,12 +94,12 @@ pub fn agent_in(app: str, kind: str) -> Agent needs { Machine } fails { Wrong } 
 pub fn named(app: str, kind: str, name: str) -> Agent needs { Machine } fails { Wrong } { with_id(app, "${kind}(${text(name)})")? }
 
 pub fn with_id(app: str, id: str) -> Agent needs { Machine } fails { Wrong } {
-    if !suite()?.deployed.contains(app) { fail wrong("examples/${app} is not deployed") }
+    if !app.starts_with("/") && !suite()?.deployed.contains(app) { fail wrong("${folder(app)} is not deployed") }
     Agent { app: app.clone(), id: id.clone() }
 }
 
 /// An invocation that was started. Asking `again` after a crash is about the same one.
-pub struct Call { pub agent: Agent, words: Vec<str>, key: str, limit: u64, running: Running }
+pub struct Call { pub agent: Agent, words: Vec<str>, key: str, running: Running }
 
 /// Starts a method. The arguments are written as Golem's command line wants them.
 pub fn Agent.start(a: Agent, method: str, args: [str]) -> Call needs { Machine } fails { Wrong } {
@@ -103,7 +107,7 @@ pub fn Agent.start(a: Agent, method: str, args: [str]) -> Call needs { Machine }
     for x in args { words.push(x.clone()) }
     let key = unique()?
     let running = invoke(a, words, key, 120)?
-    Call { agent: a.clone(), words, key, limit: 120, running }
+    Call { agent: a.clone(), words, key, running }
 }
 
 fn invoke(a: Agent, words: Vec<str>, key: str, limit: u64) -> Running needs { Machine } fails { Wrong } {
@@ -132,11 +136,21 @@ pub fn Call.is_running(c: Call) -> bool needs { Machine } { !c.running.has_ended
 
 pub fn Call.stop(c: Call) needs { Machine } { c.running.stop() }
 
-/// Asks for the result of the same invocation, after a crash.
-pub fn Call.again(c: Call, limit: u64) -> str needs { Machine } fails { Wrong } {
+/// The failure that the method declares, as JSON.
+pub fn Call.failure(c: Call) -> str needs { Machine } fails { Wrong } {
+    let what = std.text.join(c.words, " ")
+    match c.outcome()? {
+        .Failed(why) => why.clone(),
+        .Returned(value) => fail wrong("${what} returned ${short(value, 2000)} instead of failing"),
+        .Stopped(why) => fail wrong("${what} stopped instead of failing: ${short(why, 3000)}"),
+    }
+}
+
+/// Asks for the result of the same invocation, after a crash. There are `limit` seconds.
+pub fn Call.again(c: Call, limit: u64) -> Call needs { Machine } fails { Wrong } {
     c.running.stop()
-    let next = Call { agent: c.agent.clone(), words: c.words.clone(), key: c.key.clone(), limit, running: invoke(c.agent, c.words, c.key, limit)? }
-    next.value()?
+    let running = invoke(c.agent, c.words, c.key, limit)?
+    Call { agent: c.agent.clone(), words: c.words.clone(), key: c.key.clone(), running }
 }
 
 /// Calls a method and returns the result as JSON.
@@ -144,11 +158,7 @@ pub fn Agent.call(a: Agent, method: str, args: [str]) -> str needs { Machine } f
 
 /// Calls a method that has to fail as it declares. Returns the failure as JSON.
 pub fn Agent.fails_with(a: Agent, method: str, args: [str]) -> str needs { Machine } fails { Wrong } {
-    match a.start(method, args)?.outcome()? {
-        .Failed(why) => why.clone(),
-        .Returned(value) => fail wrong("${a.id} ${method} returned ${short(value, 2000)} instead of failing"),
-        .Stopped(why) => fail wrong("${a.id} ${method} stopped instead of failing: ${short(why, 3000)}"),
-    }
+    a.start(method, args)?.failure()?
 }
 
 /// Calls a method that Golem has to refuse, or that has to stop the agent. Returns what

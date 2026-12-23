@@ -1,0 +1,117 @@
+/// Agents that are known only by their descriptions, and JSON calls: Explorer.
+namespace live;
+
+fn explorer() -> Agent needs { Machine } fails { Wrong } { agent("Explorer")? }
+
+fn name_json(name: str) -> str { text("{\"name\": ${text(name)}}") }
+
+/// `kinds` names all agent types, at least those of golem.yaml.
+test "reflection/kinds" {
+    provide { std.sys.Host } {
+        let kinds = items(explorer()?.call("kinds", [])?)?
+        let count = 0u64
+        let inside = false
+        for line in read_file("examples/features/golem.yaml")?.lines() {
+            if !line.starts_with(" ") { inside = line == "agents:" }
+            if inside && line.starts_with("  ") && !line.starts_with("   ") && !line.starts_with("  #") {
+                let name = line.split(":")[0].trim()
+                ok("`${name}` is not in ${std.text.join(kinds, " ")}", kinds.contains(text(name)))?
+                count += 1
+            }
+        }
+        ok("golem.yaml names only ${count} agents", count > 20)?
+        for name in ["Pipe", "Plumber", "Tally"] { ok("`${name}` is missing", kinds.contains(text(name)))? }
+    }
+}
+
+/// `explain` tells what a method takes and returns, as JSON Schemas.
+test "reflection/explain" {
+    provide { std.sys.Host } {
+        let x = explorer()?
+        let put = items(x.call("explain", [text("Vault"), text("put")])?)?
+        let takes = plain_text(json(put[0])?)
+        same("the parameters of `put`", at(json(takes)?, ["required"])?.encode(), r#"["item"]"#)?
+        same("a byte", field(takes, ["properties", "item", "maximum"])?, "255")?
+
+        let count = items(x.call("explain", [text("Streamer"), text("count")])?)?
+        same("the parameters of `count`", at(json(plain_text(json(count[0])?))?, ["required"])?.encode(), r#"["to","pause"]"#)?
+        let sent = items(x.call("explain", [text("Streamer"), text("sent")])?)?
+        same("the result of `sent`", field(plain_text(json(sent[1])?), ["type"])?, "string")?
+        has(why(x.fails_with("explain", [text("Streamer"), text("nope")])?)?, ["`Streamer` has no method `nope`"])?
+    }
+}
+
+/// `call` and `call_id` take JSON objects, and say what is wrong with them. An `u64` is a
+/// text in JSON.
+test "reflection/calls with JSON" {
+    provide { std.sys.Host } {
+        let x = explorer()?
+        let name = new_name()?
+        let v = name_json(name)
+        x.expect("call", [text("Vault"), v.clone(), text("put"), text(r#"{"item":7}"#)], text(text("1")))?
+        has(why(x.fails_with("call", [text("Vault"), v.clone(), text("put"), text(r#"{"item":300}"#)])?)?, ["item"])?
+        x.expect("call", [text("Vault"), v, text("all"), text("{}")], r#""[7]""#)?
+        x.expect("call_id", [text("Vault(${text(name)})"), text("all"), text("{}")], r#""[7]""#)?
+
+        has(why(x.fails_with("call", [text("Vault"), text("{}"), text("all"), text("{}")])?)?, ["name"])?
+        has(why(x.fails_with("call", [text("Picky"), name_json(""), text("all"), text("{}")])?)?, ["`Picky` has no method `all`"])?
+        has(why(x.fails_with("call", [text("Nobody"), text("{}"), text("all"), text("{}")])?)?, ["no agent is called `Nobody`"])?
+        has(why(x.fails_with("call", [text("Vault"), text("{"), text("all"), text("{}")])?)?, ["is no JSON"])?
+        has(why(x.fails_with("call_id", [text("Nobody()"), text("all"), text("{}")])?)?, ["there is no agent"])?
+    }
+}
+
+/// Streams have no JSON, so such a method is refused before it runs.
+test "reflection/streams have no JSON" {
+    provide { std.sys.Host } {
+        let x = explorer()?
+        let name = new_name()?
+        has(why(x.fails_with("call", [text("Streamer"), name_json(name), text("sum"), text(r#"{"numbers":[1]}"#)])?)?, ["numbers"])?
+        let _ = x.fails_with("call", [text("Streamer"), name_json(name), text("count"), text(r#"{"to":3,"pause":0}"#)])?
+        named("features", "Streamer", name)?.expect("sent", [], "0")?
+    }
+}
+
+/// `ids` makes an id and takes it apart again.
+test "reflection/ids" {
+    provide { std.sys.Host } {
+        let parts = items(explorer()?.call("ids", [text("Vault"), name_json("a b")])?)?
+        same("the id", parts[0], text(r#"Vault("a b")"#))?
+        same("the agent", parts[1], r#""Vault""#)?
+        same_json("the parameters", plain_text(json(parts[2])?), r#"{"name": "a b"}"#)?
+    }
+}
+
+/// `greet` opens a laboratory with a setting that is JSON. Unknown settings and secrets are
+/// refused. `read` can fail, so its result says `ok`.
+test "reflection/settings in JSON" {
+    provide { std.sys.Host } {
+        let x = explorer()?
+        let read = x.call("greet", [text(new_name()?), text("db.host"), text(text("elsewhere"))])?
+        same_json("the settings", plain_text(json(read)?), r#"{"ok": ["hello", null, "elsewhere"]}"#)?
+        has(why(x.fails_with("greet", [text(new_name()?), text("db.port"), text(text("elsewhere"))])?)?, ["db.port"])?
+        has(why(x.fails_with("greet", [text(new_name()?), text("db.password"), text(text("elsewhere"))])?)?, ["db.password"])?
+    }
+}
+
+/// `sent` uses the typed client for an agent that is only known by its id.
+test "reflection/typed client for an id" {
+    provide { std.sys.Host } {
+        let x = explorer()?
+        let name = new_name()?
+        named("features", "Listener", name)?.expect("hear", ["4", "0", "100"], "[1, 2, 3, 4]")?
+        x.expect("sent", [text("Streamer(${text(name)})")], "4")?
+        let _ = x.fails_with("sent", [text("Vault(${text(name)})")])?
+        let _ = x.fails_with("sent", [text("what is this")])?
+    }
+}
+
+/// Values can have 64 levels. Deeper ones are refused, and do not end the agent.
+test "reflection/deep values" {
+    provide { std.sys.Host } {
+        let x = explorer()?
+        for levels in ["1", "40", "63", "64"] { x.expect("deep", [levels.clone()], text("${levels} levels, the same"))? }
+        for levels in ["65", "300"] { has(why(x.fails_with("deep", [levels.clone()])?)?, ["nested too deeply"])? }
+        x.expect("deep", ["2"], r#""2 levels, the same""#)?
+    }
+}

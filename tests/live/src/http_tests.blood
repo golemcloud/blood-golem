@@ -1,0 +1,126 @@
+/// Requests and WebSockets from an agent: Courier, with the server in examples/checks/servers.
+namespace live;
+
+fn courier() -> Agent needs { Machine } fails { Wrong } { agent("Courier")? }
+
+fn address(path: str) -> str needs { Machine } fails { Wrong } { text(helper_url(path)?) }
+
+/// `parts` pieces of `size` bytes, as `upload` sends them: each one has its number in every
+/// byte.
+fn uploaded(parts: u64, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..parts { out.append_copy(Vec.filled(size, i.to_u8())) }
+    out
+}
+
+/// `visit` returns the status, the type and the size of a page.
+test "http/visits" {
+    provide { std.sys.Host } {
+        let c = courier()?
+        c.expect("visit", [address("/item")?], "[200, \"application/json\", ${r#"{"name":"lamp","price":30}"#.len()}]")?
+        c.expect("visit", [address("/nowhere")?], "[404, \"text/plain\", ${"not here".len()}]")?
+        has(why(c.fails_with("visit", [text("http://127.0.0.1:1/")])?)?, ["no connection"])?
+        has(why(c.fails_with("visit", [text("nonsense")])?)?, ["no good address", "nonsense"])?
+        has(why(c.fails_with("visit", [address("/breaks")?])?)?, ["bad answer"])?
+    }
+}
+
+/// `fetch_item` gets an item in JSON, and `send_item` sends one with PUT and a header.
+test "http/items in JSON" {
+    provide { std.sys.Host } {
+        let c = courier()?
+        c.expect("fetch_item", [address("/item")?], r#"{"name": "lamp", "price": 30}"#)?
+        has(why(c.fails_with("fetch_item", [address("/nowhere")?])?)?, ["status 404"])?
+
+        let seen = plain_text(json(c.call("send_item", [address("/echo")?, item("x", 3)])?)?)
+        same("the verb", field(seen, ["method"])?, "PUT")?
+        same_json("the body", field(seen, ["text"])?, r#"{"name": "x", "price": 3}"#)?
+        same("the header", field(seen, ["headers", "x-shop"])?, "depot")?
+        has(field(seen, ["headers", "content-type"])?, ["application/json"])?
+        // The size of a body that is known at once is known to the server, too.
+        same("the length", field(seen, ["headers", "content-length"])?, field(seen, ["size"])?)?
+    }
+}
+
+/// `download` reads bit by bit, and `reread` goes on asking after the end or a failure.
+test "http/reading" {
+    provide { std.sys.Host } {
+        let c = courier()?
+        let parts = items(c.call("download", [address("/big?300000")?])?)?
+        same("the size", parts[0], "300000")?
+        ok("${parts[1]} parts", std.text.parse_u64(parts[1])? >= 1)?
+
+        c.expect("reread", [address("/big?300000")?], r#"["300000 bytes", "0 bytes", "0 bytes"]"#)?
+        let broken = items(c.call("reread", [address("/breaks")?])?)?
+        for said in broken { has(said, ["bad answer"])? }
+        same("the second time", broken[1], broken[0])?
+        same("the third time", broken[2], broken[0])?
+    }
+}
+
+/// `hurry` gives up when the server does not answer in time. The server takes 3 seconds.
+test "http/time limits" {
+    provide { std.sys.Host } {
+        let c = courier()?
+        has(why(c.fails_with("hurry", [address("/slow")?, r#"Duration("PT1S")"#])?)?, ["too slow"])?
+        c.expect("hurry", [address("/slow")?, r#"Duration("PT20S")"#], "200")?
+    }
+}
+
+/// Bodies that are sent bit by bit arrive complete, a body that is given up does not look
+/// complete, and a server that answers early or reads nothing does no harm. The server
+/// remembers one upload only, so all of this is one test.
+test "http/uploads" {
+    provide { std.sys.Host } {
+        let c = courier()?
+        for (parts, size) in [(5u64, 40000u64), (0, 1)] {
+            let seen = plain_text(json(c.call("upload", [address("/echo")?, "${parts}", "${size}"])?)?)
+            same("the size", field(seen, ["size"])?, "${parts * size}")?
+            same("the digest", field(seen, ["digest"])?, std.enc.hex_32(std.crypto.sha256(uploaded(parts, size))))?
+        }
+
+        c.expect("upload", [address("/note")?, "3", "70000"], r#""complete, 210000 bytes""#)?
+        c.expect("upload", [address("/eager")?, "50", "60000"], r#""reading""#)?
+        settles("the end of an upload after the answer", 30, "complete, 3000000 bytes") { helper("/upload")? }?
+
+        for path in ["/eager", "/note"] {
+            let _ = c.call("upload", [address("/note")?, "1", "1"])?
+            let _ = c.call("abandon", [address(path)?])?
+            settles("an abandoned upload to ${path}", 30, "broken off") { helper("/upload")? }?
+        }
+
+        c.expect("upload", [address("/early")?, "50", "60000"], r#""too large""#)?
+        c.expect("upload", [address("/ignores")?, "50", "200000"], r#""no, thanks""#)?
+    }
+}
+
+fn socket_address() -> str needs { Machine } fails { Wrong } { address("/socket")?.replace("http:", "ws:") }
+
+/// `chat` sends its messages, and returns all answers until the server is silent for half a
+/// second. The server greets first, sends everything back, and does odd things after some
+/// words.
+test "http/web socket" {
+    provide { std.sys.Host } {
+        let c = courier()?
+        c.expect("chat", [socket_address()?, r#"["one", "two"]"#], r#"["hello blood", "one", "two"]"#)?
+        // The server thinks for a second, which is too long.
+        c.expect("chat", [socket_address()?, r#"["one", "wait", "two"]"#], r#"["hello blood", "one"]"#)?
+        c.expect("chat", [socket_address()?, r#"["one", "bye"]"#], r#"["hello blood", "one", "closed: 4001 see you"]"#)?
+        // Here the server is gone without a goodbye, so there is no code.
+        let dropped = items(c.call("chat", [socket_address()?, r#"["one", "drop"]"#])?)?
+        same("before the connection broke", std.text.join(dropped[..2].to_vec(), " "), r#""hello blood" "one""#)?
+        has(dropped[2], ["wrong protocol: ", "without closing handshake"])?
+        same_number("the lines", dropped.len(), 3)?
+        same_number("one line about a server that is not there", items(c.call("chat", [text("ws://127.0.0.1:1/"), "[]"])?)?.len(), 1)?
+    }
+}
+
+/// `race` waits for a promise and for messages at once. The first message completes the
+/// promise.
+test "http/race between a promise and a message" {
+    provide { std.sys.Host } {
+        let said = items(courier()?.call("race", [socket_address()?])?)?
+        has(said[0], ["message", "hello blood"])?
+        same("the end", said[said.len() - 1], r#""promise done""#)?
+    }
+}

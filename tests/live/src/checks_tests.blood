@@ -1,0 +1,47 @@
+/// Random operations on Golem, compared with a model: examples/checks.
+namespace live;
+
+/// Where the files of an agent and those of Linux differ after the same 200 operations.
+fn differences(seed: u64) -> Vec<str> needs { Machine } fails { Wrong } {
+    let s = suite()?
+    let model = absolute("${WORK}/model")?
+    if !exists(model) { let _ = run_ok(".", 600, [s.blood.clone(), "build", "checks.model.main", "-o", model.clone()], s.env())? }
+    let theirs = items(run_ok(".", 60, [model, "files", "${seed}", "200"], s.env())?)?
+    let ours = items(agent_in("checks", "Checks")?.call("files", ["${seed}", "200"])?)?
+    same_number("the operations of the model", theirs.len(), 200)?
+    same_number("the operations on Golem", ours.len(), 200)?
+    [text("${ours[i]}, but on Linux ${theirs[i]}") for i in 0..200 if ours[i] != theirs[i]]
+}
+
+/// The files of an agent behave like files on Linux. The same program does the same
+/// operations on both.
+test "checks/files" {
+    provide { std.sys.Host } {
+        for seed in 1..=20 { same("seed ${seed}", std.text.join(differences(seed)?, "\n"), "")? }
+    }
+}
+
+/// Reading a link that leads to a directory fails like reading the directory.
+test "checks/reading a link to a directory" {
+    provide { std.sys.Host } {
+        let wrong_ones = differences(179805457403)?
+        let known = wrong_ones.len() == 1 && wrong_ones[0].contains("Permission denied") && wrong_ones[0].contains("Is a directory")
+        ok("other differences: ${std.text.join(wrong_ones, "\n")}", wrong_ones.is_empty() || known)?
+        known_bug("no ticket", "reading a link to a directory says `Permission denied`, not `Is a directory`", try {
+            same("the differences", std.text.join(wrong_ones, "\n"), "")?
+        })
+    }
+}
+
+fn agrees(method: str) needs { Machine } fails { Wrong } {
+    for seed in 1..=5 { agent_in("checks", "Checks")?.expect(method, ["${seed}", "100"], "[]")? }
+}
+
+/// Buckets behave like a map.
+test "checks/buckets" { provide { std.sys.Host } { agrees("bucket")? } }
+
+/// Containers behave like a map.
+test "checks/containers" { provide { std.sys.Host } { agrees("container")? } }
+
+/// The cache behaves like a map.
+test "checks/cache" { provide { std.sys.Host } { agrees("cache")? } }

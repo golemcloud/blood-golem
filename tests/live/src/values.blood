@@ -82,6 +82,7 @@ fn show(node: std.json.Value, kind: std.json.Value, types: Map<str, std.json.Val
             let payload = value.get("payload") ?? std.json.Value.Null
             if payload.is_null() { name } else { "{${name}:${show(payload, at(case, ["payload"])?, types)?}}" }
         },
+        "enum" => at(info, ["cases", at(value, ["case"])?.encode()])?.encode(),
         "result" => {
             let way = plain_text(at(value, ["tag"])?)
             let spec = at(info, ["spec"])?
