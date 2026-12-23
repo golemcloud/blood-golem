@@ -1,0 +1,23 @@
+/// The service that collects the money. Here it is the test server of `examples/checks`.
+namespace shop;
+
+const PAYMENTS: str = "http://127.0.0.1:18080/watched"
+
+/// What the payment service has to know.
+@derive(std.Json)
+struct PaymentRequest { call_back: str }
+
+/// Asks for a payment. The service answers by calling `address`, whenever that is.
+fn request_payment(
+    mut io: golem.Io,
+    address: str,
+) needs { golem.Api } fails { Refused, golem.Cancelled } {
+    let request = golem.HttpRequest.post(PAYMENTS).json(PaymentRequest { call_back: address.clone() })
+    let answer = request.send(mut io) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        _ => fail Refused.NoPayments,
+    }
+    defer golem.HttpResponse.close(move answer)
+
+    if !answer.is_ok() { fail Refused.NoPayments }
+}

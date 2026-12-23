@@ -1,0 +1,35 @@
+/// How an order works.
+namespace shop;
+
+// snippet: layer
+pub layer Order.Live: Order needs { golem.Api } {
+    fn new(id: str) -> State { State { items: [] } }
+
+    fn add(mut state: State, item: str, pieces: Pieces) -> u64 {
+        let count: u32 = pieces
+        state.items.push("$count x $item")
+        state.items.len()
+    }
+
+    fn checkout(mut cx: golem.Cx<State>) -> Receipt fails { Refused, golem.Cancelled } {
+        let entries = cx.with_state { mut s => s.items.len() }
+        if entries == 0 { fail Refused.Empty }
+
+        // The payment service calls this address once the money has arrived.
+        let hook = golem.Webhook.new() catch { _ => fail Refused.NoPayments }
+        defer golem.Webhook.close(move hook)
+        request_payment(mut cx.io, hook.url())?
+
+        // Golem unloads the agent while it waits. A crash changes nothing.
+        let payment = hook.start()
+        defer golem.PromiseWait.close(move payment)
+        let deadline = golem.Timer.after(std.time.seconds(3 * 24 * 60 * 60))
+        defer golem.Timer.close(move deadline)
+
+        match cx.io.any([payment.op(), deadline.op()])? {
+            0 => Receipt { entries }
+            _ => fail Refused.NotPaidInTime
+        }
+    }
+}
+// end: layer

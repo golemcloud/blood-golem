@@ -1,0 +1,30 @@
+/// The example of the README: an order that waits for its payment.
+namespace shop;
+
+// snippet: agent
+/// How many pieces somebody can order at once. Golem refuses other numbers.
+pub type Pieces = u32 where self >= 1 && self <= 100
+
+pub struct State { items: Vec<str> }
+
+@derive(golem.Schema)
+pub enum Refused { Empty, NotPaidInTime, NoPayments }
+
+@derive(golem.Schema)
+pub struct Receipt { pub entries: u64 }
+
+/// One order. Golem keeps it for as long as it takes, through crashes and updates.
+@derive(golem.Agent)
+@golem.Agent(mount: "/orders/{id}")
+pub service Order {
+    fn new(id: str) -> State
+
+    /// Puts something into the order, and returns how many entries it has.
+    @golem.post(path: "/items")
+    fn add(mut state: State, item: str, pieces: Pieces) -> u64
+
+    /// Asks for the payment, and waits up to three days for it.
+    @golem.post(path: "/checkout")
+    fn checkout(mut cx: golem.Cx<State>) -> Receipt fails { Refused, golem.Cancelled }
+}
+// end: agent
