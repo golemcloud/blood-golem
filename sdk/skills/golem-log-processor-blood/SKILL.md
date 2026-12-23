@@ -14,7 +14,7 @@ A log processor is a plugin: Golem hands it the log (oplog) of every agent that 
 - `batch.read() { n, entry => .. }` empties the batch: it works once. `batch.setting("url")` reads the plugin parameters from `golem.yaml`; `batch.agent()` and `batch.first` name the agent and the number of its first entry.
 - Never trap (`assert`, an index out of range): after a trap Golem 1.6 does not use the processor again, and later logs are lost. Fail with `golem.NotProcessed { reason }` instead: Golem writes the reason into the log of the processor, goes on with the next batch, and does not send these entries again: a failed batch is lost.
 - Check the status of an HTTP answer (`answer.status`, or `answer.is_ok()`) and fail with `NotProcessed` outside 200 to 299, so that the reason reaches the log.
-- Effects can happen twice: after a crash a request that was under way can arrive again. Let the receiver recognize `agent` and `first`, or the header `idempotency-key` that Golem adds to HTTP requests.
+- Effects can happen twice: after a crash a request that was under way can arrive again. Let the receiver recognize it by `agent` and `first`, not by the header `idempotency-key` that Golem adds to HTTP requests: it can be another one the second time.
 - Golem 1.6 caches the plugin parameters per plugin version: agents with other parameters for the same version may get those of the first agent. Register a new version to change them.
 
 ## The processor

@@ -193,7 +193,7 @@ What the agent does while the plugin is off is never sent: after `activate-plugi
 Golem does not hand a batch over again when `process` fails with it.
 
 - A processor that fails with `golem.NotProcessed { reason }` loses that batch. Golem writes the reason into the log of the processor and goes on with the next one. What `process` changed in the state stays. The example fails when the server answers with a status outside 200 to 299, so that the reason is in the log, but the report of that batch is not sent again.
-- A crash of Golem in the middle of `process` goes on where it was, but a request that was under way can arrive twice. `agent` and `first` tell the receiver that it knows a report already, and so does the header `idempotency-key` that Golem adds to HTTP requests.
+- A crash of Golem in the middle of `process` goes on where it was, but a report can arrive twice. The second one is about the same entries, so `agent` and `first` tell the receiver that it knows it already. Do not use the header `idempotency-key` for this, which Golem adds to HTTP requests: when the processor and the agents belong to different applications, Golem 1.6 can process a batch twice after a crash, and the two requests have different keys.
 - The numbers of two batches of an agent can have a gap, where Golem has written entries only for itself.
 - A processor that starts to watch an old agent gets everything that the agent ever wrote, in one batch.
 

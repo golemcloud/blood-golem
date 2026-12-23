@@ -69,22 +69,27 @@ fn watched() -> str needs { Machine } fails { Wrong } {
 }
 
 /// What the watcher sent about one batch of an agent's log.
-struct Report { first: u64, entries: u64, batches: u64, finished: Vec<str>, key: str }
+struct Report { first: u64, entries: u64, batches: u64, finished: Vec<str> }
 
 /// All reports about an agent in the order of its log. A crash can repeat a report, but then
-/// it says the same, with the same key.
+/// it is about the same entries, and says the same.
+///
+/// Its `idempotency-key` can be another one: when the watched agents are in another
+/// environment than the processor, a crash can leave Golem with two instances of a processor
+/// that was busy, and both process the next batch.
 fn reports_about(a: Agent) -> Vec<Report> needs { Machine } fails { Wrong } {
     let out: Vec<Report> = []
     for r in items(helper("/watched")?)? {
         // Orders ask for payments at the same address.
         if !r.contains("\"finished\"") || !field(r, ["agent"])?.contains(a.id) { continue }
         let finished = [plain_text(json(m)?) for m in items(field(r, ["finished"])?)?]
-        let one = Report { first: number_at(r, "first")?, entries: number_at(r, "entries")?, batches: number_at(r, "batches")?, finished, key: field(r, ["key"])? }
+        let one = Report { first: number_at(r, "first")?, entries: number_at(r, "entries")?, batches: number_at(r, "batches")?, finished }
         let repeated = false
         for old in out {
             if old.first != one.first { continue }
             repeated = true
-            ok("a repeated report differs: ${r}", old.key == one.key && old.finished == one.finished)?
+            let before = "${old.entries} entries, finished ${std.text.join(old.finished, " ")}"
+            ok("a repeated report differs: ${r}\n  before: ${before}", old.entries == one.entries && old.finished == one.finished)?
         }
         if !repeated { out.push(one) }
     }
