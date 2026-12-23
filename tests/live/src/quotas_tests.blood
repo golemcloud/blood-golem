@@ -15,7 +15,12 @@ test "quotas/reservations" {
         actor("Meter")?.expect("work", [pages.clone(), "3", "3"], r#""used 3 of 3""#)?
         same_json("1 of 0", m.fails_with("work", [pages, "1", "1"])?, r#"{"why": "used up"}"#)?
 
-        has(why(m.fails_with("work", [text("calls"), "6", "0"])?)?, ["used up, wait "])?
+        // `calls` allows 5 a minute, so 6 at once can never work, and Golem names no time to wait.
+        // With one used, 5 can work again later. The other 4 are for "quotas/lender".
+        let calls = text("calls")
+        same_json("6 of 5", m.fails_with("work", [calls.clone(), "6", "0"])?, r#"{"why": "used up"}"#)?
+        m.expect("work", [calls.clone(), "1", "1"], r#""used 1 of 1""#)?
+        has(why(m.fails_with("work", [calls, "5", "0"])?)?, ["used up, wait "])?
     }
 }
 

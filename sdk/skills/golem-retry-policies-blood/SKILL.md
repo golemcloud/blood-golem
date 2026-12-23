@@ -13,7 +13,7 @@ There are two uses of a policy:
 ## What models get wrong
 
 - `golem.retry` tries again only after an answered `.Err`. A failure that leaves the block with `?` goes on at once. Make the block return `Result<T, X>`, and `fail golem.Cancelled {}` on.
-- A condition on a property that the block does not report ends the loop with `.Err(.BadPolicy { .. })`, here `Property not found: status-code`. Report it with `golem.retry_about`, whose `about` turns a failure into properties. `attempt` is always there.
+- A condition on a property that the block does not report does not hold, so the loop ends with `.Err(.GaveUp(..))` after the first attempt. Report it with `golem.retry_about`, whose `about` turns a failure into properties. `attempt` is always there.
 - Golem picks and records each delay, so do not sleep yourself. Golem 1.6 runs one invocation of an actor at a time, so other calls to the actor wait during the delays.
 - `golem.set_retry` changes the rules of this actor until `golem.remove_retry`. `golem.with_retry(rule) { .. }` restores the earlier rule afterwards; give it a name of its own.
 - Durations come from `std.time.millis(n)` and `std.time.seconds(n)`.

@@ -30,12 +30,10 @@ test "retries/while busy" {
     }
 }
 
-/// The policy asks for something that nobody told it, so there is no second attempt.
+/// The policy asks for something that nobody told it, so it does not apply, and there is no second attempt.
 test "retries/uninformed" {
     provide { std.sys.Host, Watched("retries/uninformed") } {
-        let told = stubborn()?.call("uninformed", [])?
-        same("the attempts", field(told, ["made"])?, "1")?
-        has(field(told, ["ended"])?, ["bad policy after 503", "status-code"])?
+        stubborn()?.expect("uninformed", [], attempts(1, "gave up: 503"))?
     }
 }
 

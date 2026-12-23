@@ -315,8 +315,8 @@ pub fn find_retry(
 pub enum RetryError<X> {
     /// The policy allows no further attempt.
     GaveUp(X),
-    /// Golem could not follow the policy. A condition may ask for something that
-    /// is not known about the failure.
+    /// Golem could not evaluate the policy. A condition may compare a text with a
+    /// number, for example.
     BadPolicy { failure: X, reason: str },
 }
 

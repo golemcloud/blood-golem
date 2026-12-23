@@ -70,7 +70,8 @@ A letter to `""` bounces with 550. The condition holds only for 503, so there is
 - Only an answered `.Err` is tried again. A failure that leaves the work with `?` goes on to the caller at once.
 - Golem picks and records each delay. An actor that crashes during a delay recovers in the same attempt, and goes on from there.
 - `golem.retry` is the same as `golem.retry_about` with nothing to tell. The property `attempt` is always there, and is 1 after the first attempt.
-- A condition that asks for a property that nobody told ends the retry with `.Err(.BadPolicy { .. })`. The same policy without `about` answers `bad policy after 503: Property not found: status-code`.
+- A policy whose condition asks for a property that nobody told does not apply, so the retry ends with `.Err(.GaveUp(..))` after the first attempt. The same policy without `about` answers `gave up after 503`. Golem 1.6.5 answered `.Err(.BadPolicy { .. })` here.
+- `.Err(.BadPolicy { .. })` means that Golem cannot evaluate a condition, for example because it compares a text with a number.
 
 In Golem 1.6, the invocations of an actor run one after another, so other calls to the actor wait in the queue during the delays.
 
