@@ -1,0 +1,15 @@
+namespace shop;
+
+// snippet: test
+test "an order counts its entries" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Order.Live } {
+            let state = Order.new("o-1")
+
+            assert Order.add(mut state, "lamp", 2) == 1
+            assert Order.add(mut state, "chair", 4) == 2
+            assert state.items == ["2 x lamp", "4 x chair"]
+        }
+    }
+}
+// end: test

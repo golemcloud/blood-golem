@@ -1,0 +1,8 @@
+namespace tools.refused;
+
+test "a case goes on until the next message, and text before the first is ignored" {
+    assert cases_of("note\n== a b\nx\n\ny == z\n== c\n") == [
+        Case { message: "a b", code: "x\n\ny == z\n" }
+        Case { message: "c", code: "" }
+    ]
+}

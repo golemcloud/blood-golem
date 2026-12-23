@@ -79,7 +79,8 @@ fn await_hook(mut cx: golem.Cx<Lab>) -> str needs { golem.Api } fails { golem.Ca
     }
     defer golem.Webhook.close(move hook)
 
-    // Other calls can read the address from the state while this one waits.
+    // Whoever has to know the address needs it from outside, such as from the log: Golem 1.6
+    // runs no other call of this agent while this one waits.
     let url = hook.url()
     cx.with_state { mut s => s.hook = url.clone() }
 
@@ -303,7 +304,7 @@ pub layer Laboratory.Live: Laboratory needs { golem.Api } {
         }
     }
 
-    fn answer(mut state: Lab, promise: golem.core.types.PromiseId) -> bool {
+    fn answer(mut state: Lab, promise: golem.PromiseId) -> bool {
         golem.complete_json(promise, "from ${state.name}")
     }
 

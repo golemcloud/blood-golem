@@ -118,7 +118,7 @@ pub service Laboratory {
     fn ask(mut cx: golem.Cx<Lab>, other: str) -> str fails { golem.Cancelled, golem.RemoteError, Broken }
 
     /// Completes a promise with the name of this agent.
-    fn answer(mut state: Lab, promise: golem.core.types.PromiseId) -> bool
+    fn answer(mut state: Lab, promise: golem.PromiseId) -> bool
 
     // --- Calling other agents ---
 

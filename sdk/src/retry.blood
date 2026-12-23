@@ -359,7 +359,7 @@ pub fn retry_about<T, X>(
     about: (X) -> Vec<(str, golem.api.retry.PredicateValue)>,
     work: (mut Io) -> Result<T, X> from {} fails E,
 ) -> Result<T, RetryError<X>> needs { golem.Api } fails { Cancelled, E } {
-    let started = wasi.clocks.monotonic_clock.v0_3_0.now()
+    let started = golem.wasi.clocks.monotonic_clock.v0_3_0.now()
     let state: Vec<u8> = []
     let attempt = 0i64
 
@@ -373,14 +373,14 @@ pub fn retry_about<T, X>(
         let properties: Vec<(str, golem.api.retry.PredicateValue)> = [("attempt", .Integer(attempt))]
         for known in about(failure) { properties.push(known.clone()) }
 
-        let elapsed = wasi.clocks.monotonic_clock.v0_3_0.now() - started
+        let elapsed = golem.wasi.clocks.monotonic_clock.v0_3_0.now() - started
         match move retry_step(policy, state, elapsed, properties) {
             .Err(reason) => return .Err(.BadPolicy { failure: move failure, reason: move reason }),
             .Ok(next) => match next.delay {
                 .None => return .Err(.GaveUp(move failure)),
                 .Some(delay) => {
                     state = next.state.clone()
-                    wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, delay)?
+                    golem.wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, delay)?
                 },
             },
         }

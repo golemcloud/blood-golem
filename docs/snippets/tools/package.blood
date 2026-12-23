@@ -1,0 +1,6 @@
+Package {
+    name: "docs_tools"
+    deps: [Dep { name: "golem", source: .Path { path: "../../../sdk" }, allow_ffi: true }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi { symbols: ["blood_dispatch"] }
+}

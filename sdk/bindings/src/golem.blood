@@ -462,25 +462,25 @@ pub fn UnitErrorCodeResultFuture.close(move s: UnitErrorCodeResultFuture) needs 
 /// A future whose value is known. It is sent in the background, and the
 /// invocation stays open until the reader is done or gone. Only an async
 /// export can do this; in a sync one it traps.
-pub fn UnitErrorCodeResultFuture.of(x: Result<(), wasi.filesystem.types.v0_3_0.ErrorCode>) -> UnitErrorCodeResultFuture needs { golem.Api } {
+pub fn UnitErrorCodeResultFuture.of(x: Result<(), golem.wasi.filesystem.types.v0_3_0.ErrorCode>) -> UnitErrorCodeResultFuture needs { golem.Api } {
     let r = [0u32]
     let w = golem.raw.Raw.s67_pair(mut r)
     let b = golem.Rt.write_reserve(w, 1)
     let i = 0u32
-    match x { .Ok(_) => golem.Rt.set_u8(b + i * 20, 0), .Err(x2_) => { golem.Rt.set_u8(b + i * 20, 1); wasi.filesystem.types.v0_3_0.ErrorCode.lower(x2_, b + i * 20 + 4) } }
+    match x { .Ok(_) => golem.Rt.set_u8(b + i * 20, 0), .Err(x2_) => { golem.Rt.set_u8(b + i * 20, 1); golem.wasi.filesystem.types.v0_3_0.ErrorCode.lower(x2_, b + i * 20 + 4) } }
     golem.Rt.write_background(w)
     UnitErrorCodeResultFuture { op: golem.Op.of(r[0]) }
 }
 
 /// Waits for the value. It can be taken once.
-pub fn UnitErrorCodeResultFuture.wait(mut s: UnitErrorCodeResultFuture, mut io: golem.Io) -> Result<(), wasi.filesystem.types.v0_3_0.ErrorCode> needs { golem.Api } fails { golem.Cancelled } {
+pub fn UnitErrorCodeResultFuture.wait(mut s: UnitErrorCodeResultFuture, mut io: golem.Io) -> Result<(), golem.wasi.filesystem.types.v0_3_0.ErrorCode> needs { golem.Api } fails { golem.Cancelled } {
     s.op.touch()
     golem.Rt.read_arm(s.op.id(), 1)
     io.wait(s.op)?
     assert golem.Rt.read_left(s.op.id()) == 1
     let p = golem.Rt.read_item(s.op.id())
     defer golem.Rt.item_free(s.op.id(), p)
-    if golem.Rt.get_u8(p) == 0 { .Ok(()) } else { .Err(wasi.filesystem.types.v0_3_0.ErrorCode.lift(p + 4)) }
+    if golem.Rt.get_u8(p) == 0 { .Ok(()) } else { .Err(golem.wasi.filesystem.types.v0_3_0.ErrorCode.lift(p + 4)) }
 }
 /// The writable end of a `future`. Its reader has to get a value, so the
 /// only way to be done with it is to `send` one.
@@ -491,12 +491,12 @@ pub fn UnitErrorCodeResultFuture.pair() -> (UnitErrorCodeResultFutureWriter, Uni
     (UnitErrorCodeResultFutureWriter { op: golem.Op.of(w) }, UnitErrorCodeResultFuture { op: golem.Op.of(r[0]) })
 }
 /// Sends the value in the background, as `UnitErrorCodeResultFuture.of` does.
-pub fn UnitErrorCodeResultFutureWriter.send(move w: UnitErrorCodeResultFutureWriter, x: Result<(), wasi.filesystem.types.v0_3_0.ErrorCode>) needs { golem.Api } {
+pub fn UnitErrorCodeResultFutureWriter.send(move w: UnitErrorCodeResultFutureWriter, x: Result<(), golem.wasi.filesystem.types.v0_3_0.ErrorCode>) needs { golem.Api } {
     let UnitErrorCodeResultFutureWriter { op } = move w
     let id = op.into_id()
     let b = golem.Rt.write_reserve(id, 1)
     let i = 0u32
-    match x { .Ok(_) => golem.Rt.set_u8(b + i * 20, 0), .Err(x2_) => { golem.Rt.set_u8(b + i * 20, 1); wasi.filesystem.types.v0_3_0.ErrorCode.lower(x2_, b + i * 20 + 4) } }
+    match x { .Ok(_) => golem.Rt.set_u8(b + i * 20, 0), .Err(x2_) => { golem.Rt.set_u8(b + i * 20, 1); golem.wasi.filesystem.types.v0_3_0.ErrorCode.lower(x2_, b + i * 20 + 4) } }
     golem.Rt.write_background(id)
 }
 
@@ -515,25 +515,25 @@ pub fn FieldsOptionErrorCodeResultFuture.close(move s: FieldsOptionErrorCodeResu
 /// A future whose value is known. It is sent in the background, and the
 /// invocation stays open until the reader is done or gone. Only an async
 /// export can do this; in a sync one it traps.
-pub fn FieldsOptionErrorCodeResultFuture.of(move x: Result<Option<wasi.http.types.v0_3_0.Fields>, wasi.http.types.v0_3_0.ErrorCode>) -> FieldsOptionErrorCodeResultFuture needs { golem.Api } {
+pub fn FieldsOptionErrorCodeResultFuture.of(move x: Result<Option<golem.wasi.http.types.v0_3_0.Fields>, golem.wasi.http.types.v0_3_0.ErrorCode>) -> FieldsOptionErrorCodeResultFuture needs { golem.Api } {
     let r = [0u32]
     let w = golem.raw.Raw.s69_pair(mut r)
     let b = golem.Rt.write_reserve(w, 1)
     let i = 0u32
-    match move x { .Ok(x1_) => { golem.Rt.set_u8(b + i * 40, 0); match move x1_ { .None => golem.Rt.set_u8(b + i * 40 + 8, 0), .Some(x2_) => { golem.Rt.set_u8(b + i * 40 + 8, 1); golem.Rt.set_u32(b + i * 40 + 12, wasi.http.types.v0_3_0.Fields.into_raw(move x2_)) } } }, .Err(x3_) => { golem.Rt.set_u8(b + i * 40, 1); wasi.http.types.v0_3_0.ErrorCode.lower(x3_, b + i * 40 + 8) } }
+    match move x { .Ok(x1_) => { golem.Rt.set_u8(b + i * 40, 0); match move x1_ { .None => golem.Rt.set_u8(b + i * 40 + 8, 0), .Some(x2_) => { golem.Rt.set_u8(b + i * 40 + 8, 1); golem.Rt.set_u32(b + i * 40 + 12, golem.wasi.http.types.v0_3_0.Fields.into_raw(move x2_)) } } }, .Err(x3_) => { golem.Rt.set_u8(b + i * 40, 1); golem.wasi.http.types.v0_3_0.ErrorCode.lower(x3_, b + i * 40 + 8) } }
     golem.Rt.write_background(w)
     FieldsOptionErrorCodeResultFuture { op: golem.Op.of(r[0]) }
 }
 
 /// Waits for the value. It can be taken once.
-pub fn FieldsOptionErrorCodeResultFuture.wait(mut s: FieldsOptionErrorCodeResultFuture, mut io: golem.Io) -> Result<Option<wasi.http.types.v0_3_0.Fields>, wasi.http.types.v0_3_0.ErrorCode> needs { golem.Api } fails { golem.Cancelled } {
+pub fn FieldsOptionErrorCodeResultFuture.wait(mut s: FieldsOptionErrorCodeResultFuture, mut io: golem.Io) -> Result<Option<golem.wasi.http.types.v0_3_0.Fields>, golem.wasi.http.types.v0_3_0.ErrorCode> needs { golem.Api } fails { golem.Cancelled } {
     s.op.touch()
     golem.Rt.read_arm(s.op.id(), 1)
     io.wait(s.op)?
     assert golem.Rt.read_left(s.op.id()) == 1
     let p = golem.Rt.read_item(s.op.id())
     defer golem.Rt.item_free(s.op.id(), p)
-    if golem.Rt.get_u8(p) == 0 { .Ok(if golem.Rt.get_u8(p + 8) == 0 { .None } else { .Some(wasi.http.types.v0_3_0.Fields.from_raw(golem.Rt.get_u32(p + 12))) }) } else { .Err(wasi.http.types.v0_3_0.ErrorCode.lift(p + 8)) }
+    if golem.Rt.get_u8(p) == 0 { .Ok(if golem.Rt.get_u8(p + 8) == 0 { .None } else { .Some(golem.wasi.http.types.v0_3_0.Fields.from_raw(golem.Rt.get_u32(p + 12))) }) } else { .Err(golem.wasi.http.types.v0_3_0.ErrorCode.lift(p + 8)) }
 }
 /// The writable end of a `future`. Its reader has to get a value, so the
 /// only way to be done with it is to `send` one.
@@ -544,12 +544,12 @@ pub fn FieldsOptionErrorCodeResultFuture.pair() -> (FieldsOptionErrorCodeResultF
     (FieldsOptionErrorCodeResultFutureWriter { op: golem.Op.of(w) }, FieldsOptionErrorCodeResultFuture { op: golem.Op.of(r[0]) })
 }
 /// Sends the value in the background, as `FieldsOptionErrorCodeResultFuture.of` does.
-pub fn FieldsOptionErrorCodeResultFutureWriter.send(move w: FieldsOptionErrorCodeResultFutureWriter, move x: Result<Option<wasi.http.types.v0_3_0.Fields>, wasi.http.types.v0_3_0.ErrorCode>) needs { golem.Api } {
+pub fn FieldsOptionErrorCodeResultFutureWriter.send(move w: FieldsOptionErrorCodeResultFutureWriter, move x: Result<Option<golem.wasi.http.types.v0_3_0.Fields>, golem.wasi.http.types.v0_3_0.ErrorCode>) needs { golem.Api } {
     let FieldsOptionErrorCodeResultFutureWriter { op } = move w
     let id = op.into_id()
     let b = golem.Rt.write_reserve(id, 1)
     let i = 0u32
-    match move x { .Ok(x1_) => { golem.Rt.set_u8(b + i * 40, 0); match move x1_ { .None => golem.Rt.set_u8(b + i * 40 + 8, 0), .Some(x2_) => { golem.Rt.set_u8(b + i * 40 + 8, 1); golem.Rt.set_u32(b + i * 40 + 12, wasi.http.types.v0_3_0.Fields.into_raw(move x2_)) } } }, .Err(x3_) => { golem.Rt.set_u8(b + i * 40, 1); wasi.http.types.v0_3_0.ErrorCode.lower(x3_, b + i * 40 + 8) } }
+    match move x { .Ok(x1_) => { golem.Rt.set_u8(b + i * 40, 0); match move x1_ { .None => golem.Rt.set_u8(b + i * 40 + 8, 0), .Some(x2_) => { golem.Rt.set_u8(b + i * 40 + 8, 1); golem.Rt.set_u32(b + i * 40 + 12, golem.wasi.http.types.v0_3_0.Fields.into_raw(move x2_)) } } }, .Err(x3_) => { golem.Rt.set_u8(b + i * 40, 1); golem.wasi.http.types.v0_3_0.ErrorCode.lower(x3_, b + i * 40 + 8) } }
     golem.Rt.write_background(id)
 }
 
@@ -568,25 +568,25 @@ pub fn UnitErrorCodeResultFuture_.close(move s: UnitErrorCodeResultFuture_) need
 /// A future whose value is known. It is sent in the background, and the
 /// invocation stays open until the reader is done or gone. Only an async
 /// export can do this; in a sync one it traps.
-pub fn UnitErrorCodeResultFuture_.of(x: Result<(), wasi.http.types.v0_3_0.ErrorCode>) -> UnitErrorCodeResultFuture_ needs { golem.Api } {
+pub fn UnitErrorCodeResultFuture_.of(x: Result<(), golem.wasi.http.types.v0_3_0.ErrorCode>) -> UnitErrorCodeResultFuture_ needs { golem.Api } {
     let r = [0u32]
     let w = golem.raw.Raw.s70_pair(mut r)
     let b = golem.Rt.write_reserve(w, 1)
     let i = 0u32
-    match x { .Ok(_) => golem.Rt.set_u8(b + i * 40, 0), .Err(x2_) => { golem.Rt.set_u8(b + i * 40, 1); wasi.http.types.v0_3_0.ErrorCode.lower(x2_, b + i * 40 + 8) } }
+    match x { .Ok(_) => golem.Rt.set_u8(b + i * 40, 0), .Err(x2_) => { golem.Rt.set_u8(b + i * 40, 1); golem.wasi.http.types.v0_3_0.ErrorCode.lower(x2_, b + i * 40 + 8) } }
     golem.Rt.write_background(w)
     UnitErrorCodeResultFuture_ { op: golem.Op.of(r[0]) }
 }
 
 /// Waits for the value. It can be taken once.
-pub fn UnitErrorCodeResultFuture_.wait(mut s: UnitErrorCodeResultFuture_, mut io: golem.Io) -> Result<(), wasi.http.types.v0_3_0.ErrorCode> needs { golem.Api } fails { golem.Cancelled } {
+pub fn UnitErrorCodeResultFuture_.wait(mut s: UnitErrorCodeResultFuture_, mut io: golem.Io) -> Result<(), golem.wasi.http.types.v0_3_0.ErrorCode> needs { golem.Api } fails { golem.Cancelled } {
     s.op.touch()
     golem.Rt.read_arm(s.op.id(), 1)
     io.wait(s.op)?
     assert golem.Rt.read_left(s.op.id()) == 1
     let p = golem.Rt.read_item(s.op.id())
     defer golem.Rt.item_free(s.op.id(), p)
-    if golem.Rt.get_u8(p) == 0 { .Ok(()) } else { .Err(wasi.http.types.v0_3_0.ErrorCode.lift(p + 8)) }
+    if golem.Rt.get_u8(p) == 0 { .Ok(()) } else { .Err(golem.wasi.http.types.v0_3_0.ErrorCode.lift(p + 8)) }
 }
 /// The writable end of a `future`. Its reader has to get a value, so the
 /// only way to be done with it is to `send` one.
@@ -597,12 +597,12 @@ pub fn UnitErrorCodeResultFuture_.pair() -> (UnitErrorCodeResultFuture_Writer, U
     (UnitErrorCodeResultFuture_Writer { op: golem.Op.of(w) }, UnitErrorCodeResultFuture_ { op: golem.Op.of(r[0]) })
 }
 /// Sends the value in the background, as `UnitErrorCodeResultFuture_.of` does.
-pub fn UnitErrorCodeResultFuture_Writer.send(move w: UnitErrorCodeResultFuture_Writer, x: Result<(), wasi.http.types.v0_3_0.ErrorCode>) needs { golem.Api } {
+pub fn UnitErrorCodeResultFuture_Writer.send(move w: UnitErrorCodeResultFuture_Writer, x: Result<(), golem.wasi.http.types.v0_3_0.ErrorCode>) needs { golem.Api } {
     let UnitErrorCodeResultFuture_Writer { op } = move w
     let id = op.into_id()
     let b = golem.Rt.write_reserve(id, 1)
     let i = 0u32
-    match x { .Ok(_) => golem.Rt.set_u8(b + i * 40, 0), .Err(x2_) => { golem.Rt.set_u8(b + i * 40, 1); wasi.http.types.v0_3_0.ErrorCode.lower(x2_, b + i * 40 + 8) } }
+    match x { .Ok(_) => golem.Rt.set_u8(b + i * 40, 0), .Err(x2_) => { golem.Rt.set_u8(b + i * 40, 1); golem.wasi.http.types.v0_3_0.ErrorCode.lower(x2_, b + i * 40 + 8) } }
     golem.Rt.write_background(id)
 }
 

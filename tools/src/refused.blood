@@ -1,0 +1,71 @@
+/// Checks that the compiler refuses mistakes in the use of the SDK, with a helpful message.
+///
+/// `sdk/refused/cases.txt` holds the cases: a line `== MESSAGE`, and then the code up to the
+/// next such line. The compiler has to refuse the code, and say MESSAGE.
+namespace tools.refused;
+
+const CASES: str = "sdk/refused/cases.txt"
+/// Each case takes this place in the SDK for a moment.
+const PROBE: str = "sdk/src/tests/refused_probe_tests.blood"
+
+/// Code that the compiler has to refuse.
+@derive(Eq, Show)
+pub struct Case { pub message: str, pub code: str }
+
+/// The cases in a text.
+pub fn cases_of(text: str) -> Vec<Case> {
+    let cases: Vec<Case> = []
+    let message: Option<str> = .None
+    let code = ""
+    for line in text.lines() {
+        if line.starts_with("== ") {
+            if message is .Some(said) { cases.push(Case { message: said.clone(), code: code.clone() }) }
+            message = .Some(line[3..line.len()].clone())
+            code = ""
+        } else {
+            code = "$code$line\n"
+        }
+    }
+    if message is .Some(said) { cases.push(Case { message: said.clone(), code }) }
+    cases
+}
+
+/// What the compiler says about the SDK, and whether it takes it.
+fn check_sdk() -> (bool, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("blood")
+    for word in ["--all-errors", "check", "sdk"] { std.sys.arg(mut command, word) }
+    let run = std.sys.Process.run_status(command)?
+    (run.status is .Code(0), "${run.stdout}${run.stderr}")
+}
+
+/// Tries each case, and returns how many the compiler does not refuse as it should.
+fn try_all(cases: Vec<Case>) -> u64
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let wrong = 0
+    for case in cases {
+        std.sys.write_text(PROBE, "namespace golem.refused;\n\n${case.code}")?
+        let (taken, said) = check_sdk()?
+        if taken || !said.contains(case.message) {
+            wrong = wrong + 1
+            std.sys.Stdio.eprintln("not refused as expected: ${case.message}\n$said")
+        }
+    }
+    wrong
+}
+
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    // Otherwise every case fails for the wrong reason.
+    let (taken, said) = check_sdk()?
+    if !taken {
+        std.sys.Stdio.eprintln(said)
+        return 1
+    }
+
+    let cases = cases_of(std.sys.Fs.read_text(CASES)?)
+    let result = try try_all(cases)
+    std.sys.Fs.remove(PROBE)?
+    let wrong = result?
+    std.sys.Stdio.eprintln("${cases.len() - wrong} of ${cases.len()} refused")
+    if wrong > 0 { 1 } else { 0 }
+}

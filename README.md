@@ -1,0 +1,156 @@
+# Blood SDK for Golem
+
+Write durable agents for [Golem](https://golem.cloud) in [Blood](https://blood-lang.org). An agent keeps its state and its place in the code through crashes, restarts and updates, and the compiler checks what it may fail with, what it may wait for, and what it has to close.
+
+Here is an order that waits up to three days for its payment. This is all a caller needs to know:
+
+<!-- snippet: docs/snippets/readme/src/order.blood#agent -->
+```blood
+/// How many pieces somebody can order at once. Golem refuses other numbers.
+pub type Pieces = u32 where self >= 1 && self <= 100
+
+pub struct State { items: Vec<str> }
+
+@derive(golem.Schema)
+pub enum Refused { Empty, NotPaidInTime, NoPayments }
+
+@derive(golem.Schema)
+pub struct Receipt { pub entries: u64 }
+
+/// One order. Golem keeps it for as long as it takes, through crashes and updates.
+@derive(golem.Agent)
+@golem.Agent(mount: "/orders/{id}")
+pub service Order {
+    fn new(id: str) -> State
+
+    /// Puts something into the order, and returns how many entries it has.
+    @golem.post(path: "/items")
+    fn add(mut state: State, item: str, pieces: Pieces) -> u64
+
+    /// Asks for the payment, and waits up to three days for it.
+    @golem.post(path: "/checkout")
+    fn checkout(mut cx: golem.Cx<State>) -> Receipt fails { Refused, golem.Cancelled }
+}
+```
+
+And this is how it works:
+
+<!-- snippet: docs/snippets/readme/src/live.blood#layer -->
+```blood
+pub layer Order.Live: Order needs { golem.Api } {
+    fn new(id: str) -> State { State { items: [] } }
+
+    fn add(mut state: State, item: str, pieces: Pieces) -> u64 {
+        let count: u32 = pieces
+        state.items.push("$count x $item")
+        state.items.len()
+    }
+
+    fn checkout(mut cx: golem.Cx<State>) -> Receipt fails { Refused, golem.Cancelled } {
+        let entries = cx.with_state { mut s => s.items.len() }
+        if entries == 0 { fail Refused.Empty }
+
+        // The payment service calls this address once the money has arrived.
+        let hook = golem.Webhook.new() catch { _ => fail Refused.NoPayments }
+        defer golem.Webhook.close(move hook)
+        request_payment(mut cx.io, hook.url())?
+
+        // Golem unloads the agent while it waits. A crash changes nothing.
+        let payment = hook.start()
+        defer golem.PromiseWait.close(move payment)
+        let deadline = golem.Timer.after(std.time.seconds(3 * 24 * 60 * 60))
+        defer golem.Timer.close(move deadline)
+
+        match cx.io.any([payment.op(), deadline.op()])? {
+            0 => Receipt { entries }
+            _ => fail Refused.NotPaidInTime
+        }
+    }
+}
+```
+
+`POST /orders/o-1/checkout` answers when the payment service has called the webhook. The server can crash in between: Golem replays what the agent did, and the caller still gets the receipt.
+
+## Start an application
+
+You need [Golem](https://golem.cloud) 1.6.5, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 16 or later with `wasm-ld`, and `curl`, on Linux. macOS should work as well, but nobody has tried it yet.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/vigoo/blood-golem/v0.1.0/sdk/golem-blood
+sh golem-blood new my-shop && cd my-shop
+
+./golem-blood doctor        # which tools are missing
+blood test                  # tests without a server
+golem server run &          # a local Golem
+golem deploy --yes
+golem agent invoke 'Counter("first")' add 2
+curl http://my-shop.localhost:9006/counters/first/total
+```
+
+The application has its own copy of the script `golem-blood`. It builds with the version of the SDK that `package.lock` names, adds components, databases and Blood's HTTP client, and moves to newer releases. It also installs skills for coding agents.
+
+## What Blood brings to agents
+
+### Types become limits that Golem checks
+
+`Pieces` above is a number from 1 to 100. Golem puts the limits into the agent's schema and refuses `101` before your code runs. The same works for lengths, patterns, units, languages and media types.
+
+### The compiler finds what you forgot to close
+
+Clients, streams, promises and calls are linear values. Without the line `defer golem.PromiseWait.close(move payment)` the order above does not compile:
+
+```text
+rejected linear_not_consumed: linear value `payment` must be consumed before scope exit
+```
+
+### Failures and cancellation are in the signature
+
+`fails { Refused, golem.Cancelled }` is the whole list. A caller in another agent gets `Refused` as a type to match on, and a method that waits has to say that it can be cancelled.
+
+### Tests need no server
+
+An agent is an ordinary Blood service, so `blood test` runs its logic in milliseconds:
+
+<!-- snippet: docs/snippets/readme/src/order_tests.blood#test -->
+```blood
+test "an order counts its entries" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Order.Live } {
+            let state = Order.new("o-1")
+
+            assert Order.add(mut state, "lamp", 2) == 1
+            assert Order.add(mut state, "chair", 4) == 2
+            assert state.items == ["2 x lamp", "4 x chair"]
+        }
+    }
+}
+```
+
+### Blood libraries run unchanged
+
+`golem.Machine` implements Blood's own interfaces for logs, files, environment, clock and random numbers on top of Golem. `golem.sql` does the same for databases, and `golem.http` for HTTP clients. A library that was written for `std.Log`, `sql.Db` or `http.Client` works in an agent, and Golem records what it does.
+
+## What it covers
+
+The SDK has the features of Golem's official SDKs: HTTP endpoints and routers, agent and durable streams, tools and tool middleware, sagas, retry policies, promises and webhooks, schedules, secrets, quotas, permission cards, files, key-value and blob storage, Postgres, MySQL and Ignite, WebSockets, tracing, snapshots and updates, reflection, and log processor plugins.
+
+It is young, and so are the things below it: Blood is an alpha version. The [compatibility page](docs/site/reference/compatibility.md) lists the tested versions and the known limits.
+
+## Work on the SDK
+
+| Folder | What it holds |
+| --- | --- |
+| `sdk` | The package `golem`, the script `golem-blood`, the template of a new application, and the skills |
+| `sdk-sql`, `sdk-http` | Golem behind Blood's own `sql.Db` and `http.Client` |
+| `examples` | Agents that use every feature. The live tests run them |
+| `docs` | The website, and the compiled code that it quotes |
+| `tests` | Tests against a local Golem server |
+| `tools` | Programs for the repository |
+
+```sh
+blood test sdk                               # unit and property tests
+blood run tools.refused.main                 # code that the compiler has to refuse
+blood run tools.snippets.main -- --check     # the code in this file and on the website
+```
+
+[tests/README.md](tests/README.md) tells how to run every example on a real server. The bindings in `sdk/bindings` come from the Blood generator in a [fork of wit-bindgen](https://github.com/golemcloud/wit-bindgen). Do not edit them by hand.

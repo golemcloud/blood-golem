@@ -30,7 +30,7 @@ layer Counting.Live: Counting needs { golem.Api } {
 fn log_entries(n: u64) -> Vec<golem.api.oplog.OplogEntry> {
     let out = Vec.new_linear<golem.api.oplog.OplogEntry>()
     for i in 0..n {
-        let at = wasi.clocks.system_clock.v0_3_0.Instant { seconds: i.to_i64(), nanoseconds: 0 }
+        let at = golem.wasi.clocks.system_clock.v0_3_0.Instant { seconds: i.to_i64(), nanoseconds: 0 }
         out.push_linear(.Suspend(golem.api.oplog.Timestamp { timestamp: at }))
     }
     out

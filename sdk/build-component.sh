@@ -4,16 +4,13 @@
 #   build-component.sh PACKAGE_DIR OUT.wasm                 agents, tools and middleware
 #   build-component.sh PACKAGE_DIR OUT.wasm log-processor   a `golem.LogProcessor`
 #
-# Needs blood, wasm-tools, and Binaryen's wasm-opt and wasm-merge. $WASM_OPT can hold
-# the path of wasm-opt; wasm-merge is then next to it.
+# Needs blood, clang and wasm-ld. `tools.sh` gets the other tools.
 set -e
 sdk=$(cd "$(dirname "$0")" && pwd)
 package=$(cd "$1" && pwd)
 mkdir -p "$(dirname "$2")"
 out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-opt=${WASM_OPT:-$(command -v wasm-opt || true)}
-[ -x "$opt" ] || { echo "$0: wasm-opt is missing; install Binaryen or set WASM_OPT" >&2; exit 1; }
-merge=$(dirname "$opt")/wasm-merge
+. "$sdk/tools.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -54,5 +51,5 @@ fi
 # Asyncify lets a waiting invocation step aside for others.
 "$opt" $features "$work/merged.wasm" --asyncify --pass-arg=asyncify-imports@none.none "--no-inline=blood_*" \
   -O2 ${BLOOD_FLAGS:+-g} -o "$work/async.wasm"
-wasm-tools component embed "$sdk/wit" -w "$world" "$work/async.wasm" -o "$work/embedded.wasm"
-wasm-tools component new "$work/embedded.wasm" -o "$out"
+"$tools" component embed "$sdk/wit" -w "$world" "$work/async.wasm" -o "$work/embedded.wasm"
+"$tools" component new "$work/embedded.wasm" -o "$out"

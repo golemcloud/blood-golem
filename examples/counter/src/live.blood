@@ -52,8 +52,9 @@ pub layer Counter.Live: Counter needs { golem.Api } {
         }
     }
 
-    // A method that waits takes `golem.Cx` instead of the state. Other calls can
-    // run while it waits, so it reaches the state only inside `with_state`.
+    // A method that waits takes `golem.Cx` instead of the state, and reaches the state
+    // only inside `with_state`. So the same code is right when Golem 2.0 lets other
+    // calls run meanwhile. Golem 1.6 runs one call after another.
     fn fan_out(
         mut cx: golem.Cx<State>,
         by: u64,

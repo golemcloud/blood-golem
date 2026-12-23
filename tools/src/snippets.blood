@@ -1,0 +1,234 @@
+/// Keeps the code in the documentation equal to code that is compiled and tested.
+///
+/// A snippet in Markdown names a region of a file, by its path from the root of the repository:
+///
+///     <!-- snippet: docs/snippets/web/src/orders.blood#mount -->
+///     ```blood
+///     (this program writes the code)
+///     ```
+///
+/// The region stands between two comments in that file. Regions may overlap. Without `#mount`
+/// the snippet is the whole file.
+///
+///     // snippet: mount
+///     ...
+///     // end: mount
+///
+/// Every block of Blood needs such a line. The exception is code that must not compile, or that
+/// is not a whole item. It says why:
+///
+///     <!-- not compiled: shows a mistake -->
+namespace tools.snippets;
+
+/// The code of a snippet cannot be found.
+@derive(Eq, Show)
+pub struct NoSnippet { pub why: str }
+
+/// A page after a pass over it.
+pub struct Page {
+    /// The text with the present code of each snippet.
+    pub text: str
+    /// What a person has to repair.
+    pub problems: Vec<str>
+}
+
+/// The start of a code block.
+struct Fence { indent: str, ticks: str, language: str }
+
+/// A comment that starts or ends a region.
+struct Mark { starts: bool, name: str }
+
+/// Where a snippet comes from. An empty region means the whole file.
+struct Source { path: str, part: str }
+
+// ---- reading single lines
+
+fn spaces_before(line: str) -> u64 {
+    let n = 0
+    for i in 0..line.len() {
+        if line.byte(i) != ' ' { break }
+        n = n + 1
+    }
+    n
+}
+
+fn fence_of(line: str) -> Option<Fence> {
+    let indent = spaces_before(line)
+    let end = indent
+    for i in indent..line.len() {
+        if line.byte(i) != '`' { break }
+        end = end + 1
+    }
+    if end - indent < 3 { return .None }
+
+    let words = std.text.split_whitespace(line[end..line.len()].clone())
+    .Some(Fence {
+        indent: line[0..indent].clone()
+        ticks: line[indent..end].clone()
+        language: words.get_cloned(0) ?? ""
+    })
+}
+
+fn mark_of(line: str) -> Option<Mark> {
+    let text = line.trim()
+    let comment = std.text.strip_prefix(text, "//") ?? std.text.strip_prefix(text, "#") ?? return .None
+    let words = std.text.split_whitespace(comment)
+    if words.len() != 2 { return .None }
+
+    match words[0] {
+        "snippet:" => .Some(Mark { starts: true, name: words[1].clone() })
+        "end:" => .Some(Mark { starts: false, name: words[1].clone() })
+        _ => .None
+    }
+}
+
+/// What stands in an HTML comment with this title.
+fn comment_of(line: str, title: str) -> Option<str> {
+    let start = std.text.strip_prefix(line.trim(), "<!-- $title: ") ?? return .None
+    let text = std.text.strip_suffix(start, "-->") ?? return .None
+    let text = text.trim()
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+fn source_of(line: str) -> Option<Source> {
+    let .Some(place) = comment_of(line, "snippet") else { return .None }
+    try {
+        let parts = std.text.split_once(place, "#")?
+        .Some(Source { path: parts.before.clone(), part: parts.after.clone() })
+    } catch {
+        std.NotFound { .. } => .Some(Source { path: place, part: "" })
+    }
+}
+
+// ---- code and pages
+
+/// Moves code to the left margin, and drops the empty lines around it.
+fn tidy(lines: Vec<str>) -> Vec<str> {
+    let first = lines.len()
+    let last = 0
+    let margin = 1000
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        if line.trim().is_empty() { continue }
+        if first > i { first = i }
+        last = i + 1
+        margin = std.num.min(margin, spaces_before(line))
+    }
+
+    let out: Vec<str> = []
+    for i in first..last {
+        out.push(if lines[i].trim().is_empty() { "" } else { lines[i][margin..lines[i].len()].clone() })
+    }
+    out
+}
+
+/// The code of a region, or all of it when the name is empty. The marks of regions are no part
+/// of it.
+pub fn part(text: str, name: str) -> Vec<str> fails { NoSnippet } {
+    let lines: Vec<str> = []
+    let inside = name.is_empty()
+    let found = inside
+    for line in text.lines() {
+        match mark_of(line) {
+            .Some(mark) => if mark.name == name {
+                inside = mark.starts
+                found = true
+            }
+            .None => if inside { lines.push(line.clone()) }
+        }
+    }
+
+    if !found { fail NoSnippet { why: "there is no region called $name" } }
+    if inside && !name.is_empty() { fail NoSnippet { why: "the region $name has no end" } }
+    tidy(lines)
+}
+
+/// Puts the present code into each snippet of a page. `read` gets the text of a
+/// file, if there is one.
+pub fn filled(page: str, read: str -> Option<str>) -> Page {
+    let lines = page.lines()
+    let out: Vec<str> = []
+    let problems: Vec<str> = []
+
+    let at = 0
+    while at < lines.len() {
+        let line = lines[at].clone()
+        at = at + 1
+        out.push(line.clone())
+        let .Some(fence) = fence_of(line) else { continue }
+
+        // The block goes on until the same number of backticks.
+        let start = at
+        while at < lines.len() && lines[at].trim() != fence.ticks { at = at + 1 }
+        if at == lines.len() {
+            problems.push("line $start: the code block has no end")
+            return Page { text: page.clone(), problems }
+        }
+
+        let before = if start >= 2 { lines[start - 2].clone() } else { "" }
+        let code: Vec<str> = lines.slice(start, at)
+        if source_of(before) is .Some(source) {
+            try {
+                let .Some(text) = read(source.path) else { fail NoSnippet { why: "cannot be read" } }
+                let fresh = part(text, source.part)?
+                code = [if l.is_empty() { "" } else { "${fence.indent}$l" } for l in fresh]
+            } catch {
+                NoSnippet { why } => problems.push("line $start: ${source.path}: $why")
+            }
+        } else if fence.language == "blood" && comment_of(before, "not compiled").is_none() {
+            problems.push("line $start: this Blood code does not come from a file")
+        }
+
+        for l in code { out.push(l.clone()) }
+        out.push(lines[at].clone())
+        at = at + 1
+    }
+
+    Page { text: "${std.text.join(out, "\n")}\n", problems }
+}
+
+// ---- the program
+
+/// Adds every Markdown file below a folder.
+fn find_pages(folder: str, mut pages: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? { return }
+    for entry in std.sys.Fs.list(folder)? {
+        let path = std.path.join(folder, entry.name)
+        if entry.kind is .Dir {
+            if !(entry.name == "node_modules" || entry.hidden) { find_pages(path, mut pages)? }
+        } else if entry.name.ends_with(".md") {
+            pages.push(path)
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let check = args == ["--check"]
+    if !check && args.len() > 0 {
+        std.sys.Stdio.eprintln("usage: blood run tools.snippets.main [-- --check]")
+        return 2
+    }
+
+    let pages: Vec<str> = ["README.md"]
+    for folder in ["docs", "sdk", "sdk-sql", "sdk-http"] { find_pages(folder.clone(), mut pages)? }
+    pages.sort()
+
+    let wrong: u64 = 0
+    for path in pages {
+        let old = std.sys.Fs.read_text(path)?
+        let page = filled(old) { file =>
+            (try std.sys.Fs.read_text(file)).ok()
+        }
+
+        if page.text != old {
+            if check { page.problems.push("out of date: run blood run tools.snippets.main") }
+            else { std.sys.write_text(path, page.text)? }
+        }
+        for problem in page.problems {
+            wrong = wrong + 1
+            std.sys.Stdio.eprintln("$path: $problem")
+        }
+    }
+    if wrong > 0 { 1 } else { 0 }
+}

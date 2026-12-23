@@ -1,0 +1,18 @@
+/// How the counter works. Its interface is in `counter.blood`.
+namespace @NAME@;
+
+/// The largest step that the counter accepts.
+const MAX_STEP: u64 = 1000
+
+pub layer @AGENT@.Live: @AGENT@ needs { golem.Api } {
+    fn new(name: str) -> State { State { total: 0 } }
+
+    fn add(mut state: State, by: u64) -> u64 fails { TooBig } {
+        if by > MAX_STEP { fail TooBig { limit: MAX_STEP } }
+
+        state.total = state.total + by
+        state.total
+    }
+
+    fn total(state: State) -> u64 { state.total }
+}

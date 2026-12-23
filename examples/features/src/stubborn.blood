@@ -103,7 +103,7 @@ fn span_report() -> (u64, Vec<(str, str)>, Option<str>, Option<str>, bool) needs
 
 fn readable_entries() -> Vec<(u64, str)> needs { golem.Api } fails { Broken } {
     let me = golem.self_metadata() catch { e => fail operation_broken(e) }
-    let at = wasi.clocks.system_clock.v0_3_0.now()
+    let at = golem.wasi.clocks.system_clock.v0_3_0.now()
 
     let raw = Vec.new_linear<(u64, golem.api.oplog.OplogEntry)>()
     raw.push_linear((7, .Suspend(golem.api.oplog.Timestamp { timestamp: at.clone() })))

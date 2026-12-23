@@ -93,13 +93,13 @@ pub fn allow_forwarding_trace_context_headers(allow: bool) -> bool needs { golem
 }
 
 /// Gets the starting time of the span
-pub fn Span.started_at(this: golem.api.context.Span) -> wasi.clocks.system_clock.v0_3_0.Instant needs { golem.Api } {
+pub fn Span.started_at(this: golem.api.context.Span) -> golem.wasi.clocks.system_clock.v0_3_0.Instant needs { golem.Api } {
     let args_ = golem.Rt.block(4)
     { golem.Rt.set_u32(args_, this.raw()) }
     let out_ = golem.Rt.block(16)
     golem.raw.Raw.f184(args_, out_)
     defer golem.raw.Raw.f184_free(out_)
-    wasi.clocks.system_clock.v0_3_0.Instant.lift(out_)
+    golem.wasi.clocks.system_clock.v0_3_0.Instant.lift(out_)
 }
 
 /// Set an attribute on the span

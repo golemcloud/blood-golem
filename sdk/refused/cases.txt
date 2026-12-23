@@ -1,4 +1,4 @@
-# Code that has to be refused while it compiles. `check.sh` tries each case:
+# Code that has to be refused while it compiles. `blood run tools.refused.main` tries each case:
 # a line `== words of the message`, and then the code.
 
 == weight: a quantity needs a unit

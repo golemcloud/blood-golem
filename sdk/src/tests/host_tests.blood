@@ -169,3 +169,23 @@ test "a step takes only the result that it recorded itself" {
         }
     }
 }
+
+test "a promise id is the same after JSON, after Golem's form, and as a value" {
+    verify.property(seed: 61, trials: 200) { mut t =>
+        let id = golem.PromiseId.from_raw(golem.core.types.PromiseId {
+            agent_id: golem.core.types.AgentId {
+                component_id: golem.core.types.ComponentId {
+                    uuid: golem.core.types.Uuid { high_bits: t.draw<u64>(), low_bits: t.draw<u64>() }
+                }
+                agent_id: "Order(${t.pick(1000)})"
+            }
+            oplog_idx: t.draw<u64>()
+        })
+
+        let sent = golem.pack(id.clone())
+        defer golem.forget_tree(move sent)
+        golem.PromiseId.from_raw(id.to_raw()) == id
+            && (try std.json.decode<golem.PromiseId>(std.json.encode(id))) is .Ok(json) && json == id
+            && (try golem.from_tree<golem.PromiseId>(sent)) is .Ok(tree) && tree == id
+    }
+}

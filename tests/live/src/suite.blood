@@ -8,7 +8,6 @@ const STATE: str = "tests/.work/suite.json"
 pub struct Suite {
     pub golem: str,
     pub blood: str,
-    pub wasm_opt: str,
     /// Put before `PATH`, so that scripts find the same tools.
     pub places: str,
     /// The ports of our Golem server: for the API, and for the HTTP routes of agents.
@@ -45,11 +44,10 @@ pub fn Suite.env(s: Suite) -> Vec<str> needs { std.sys.Env } {
     for (name, value) in std.sys.Env.vars() {
         if name == "PATH" {
             out.push("PATH=${s.places}:${value}")
-        } else if !name.starts_with("GOLEM") && name != "WASM_OPT" && name != QUIET {
+        } else if !name.starts_with("GOLEM") && name != QUIET {
             out.push("${name}=${value}")
         }
     }
-    out.push("WASM_OPT=${s.wasm_opt}")
     if s.router > 0 { out.push("GOLEM_BUILTIN_LOCAL_URL=http://localhost:${s.router}") }
     out
 }
@@ -57,15 +55,13 @@ pub fn Suite.env(s: Suite) -> Vec<str> needs { std.sys.Env } {
 /// A name that no agent had before, so that tests do not meet each other.
 pub fn new_name() -> str needs { std.sys.Random, std.sys.Stdio } fails { Wrong } { "n${unique()?.replace("-", "")[..12]}" }
 
-/// Finds the tools on `PATH`, or where `$GOLEM`, `$BLOOD`, `$WASM_TOOLS` and `$WASM_OPT` say.
+/// Finds Golem and Blood on `PATH`, or where `$GOLEM` and `$BLOOD` say.
 pub fn Suite.find() -> Suite needs { Machine } fails { Wrong } {
     let golem = tool("GOLEM", "golem")?
     let blood = tool("BLOOD", "blood")?
-    let wasm_tools = tool("WASM_TOOLS", "wasm-tools")?
-    let wasm_opt = tool("WASM_OPT", "wasm-opt")?
-    let places = "${std.path.parent(blood) ?? "."}:${std.path.parent(wasm_tools) ?? "."}"
+    let places = "${std.path.parent(golem) ?? "."}:${std.path.parent(blood) ?? "."}"
     Suite {
-        golem, blood, wasm_opt, places, router: 0, custom: 0, mcp: 0, pid: 0, helper: 0, helper_pid: 0, deployed: [],
+        golem, blood, places, router: 0, custom: 0, mcp: 0, pid: 0, helper: 0, helper_pid: 0, deployed: [],
         postgres: "", mysql: "", ignite: "", mysql_client: [], containers: [],
     }
 }
@@ -84,8 +80,12 @@ fn tool(variable: str, name: str) -> str needs { Machine } fails { Wrong } {
 
 pub fn Suite.versions(s: Suite) -> str needs { Machine } fails { Wrong } {
     let out: Vec<str> = []
-    for command in [s.golem.clone(), s.blood.clone(), "wasm-tools", s.wasm_opt.clone()] {
-        let shown = run_ok(".", 30, [command.clone(), "--version"], s.env())?
+    for command in [
+        "${s.golem} --version", "${s.blood} --version",
+        // The build takes the other two from here, and downloads them if it has to.
+        "set -e; . sdk/tools.sh; $$opt --version", "set -e; . sdk/tools.sh; $$tools --version",
+    ] {
+        let shown = run_ok(".", 600, ["sh", "-c", command.clone()], s.env())?
         out.push(shown.lines().get_cloned(0) ?? "")
     }
     std.text.join(out, ", ")

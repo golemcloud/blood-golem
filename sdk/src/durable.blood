@@ -144,7 +144,7 @@ fn replayed_note(
 
 /// Writes the reason to the log and ends the instance.
 fn stop_agent(why: str) needs { golem.Api } {
-    wasi.logging.logging.log(.Error, "golem", why)
+    golem.wasi.logging.logging.log(.Error, "golem", why)
     golem.trap()
 }
 
@@ -174,7 +174,7 @@ fn stop_unfinished(name: str) needs { golem.Api } {
     // Then the invocation ends here anyway.
     if golem.Rt.is_cancelled() != 0 { return }
 
-    wasi.logging.logging.log(
+    golem.wasi.logging.logging.log(
         .Error,
         "golem",
         "the durable step `${name}` failed without a result, so the agent stops. Let the step return a `Result`",

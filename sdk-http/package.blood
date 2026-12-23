@@ -3,7 +3,7 @@
 Package {
     name: "golem.http"
     deps: [
-        Dep { name: "golem", source: .Path { path: "../sdk" }, allow_ffi: true }
+        Dep { name: "golem", allow_ffi: true }  // No path: a package that comes from Git may only name others.
         Dep {
             name: "http", source: .Blood
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]

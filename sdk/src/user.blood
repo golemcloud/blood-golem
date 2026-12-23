@@ -1,0 +1,6 @@
+/// The component's side of the generated exports. `user` is the namespace in
+/// which `wit-bindgen` looks for it.
+namespace golem.user;
+
+pub struct State { running: Option<golem.Running> }
+pub fn State.init() -> State { State { running: .None } }

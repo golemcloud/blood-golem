@@ -1,0 +1,7 @@
+namespace shop.main;
+
+test "Golem takes this component" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, shop.Order.Live, App } { assert golem.problems() == [] }
+    }
+}

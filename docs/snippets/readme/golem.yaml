@@ -1,0 +1,21 @@
+manifestVersion: 1.6.0
+app: docs-readme
+environments:
+  local:
+    server: local
+components:
+  docs:readme:
+    dir: .
+    build:
+      - command: ../../../sdk/build-component.sh . golem-temp/shop.wasm
+        sources: [src, ../../../sdk/src, ../../../sdk/bindings]
+        targets: [golem-temp/shop.wasm]
+    componentWasm: golem-temp/shop.wasm
+agents:
+  Order: {}
+httpApi:
+  deployments:
+    local:
+      - domain: shop.localhost:9006
+        agents:
+          Order: {}

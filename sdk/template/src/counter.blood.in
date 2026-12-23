@@ -1,0 +1,27 @@
+/// A counter. This file is all that a caller needs to know.
+namespace @NAME@;
+
+/// What the counter remembers.
+@derive(std.Json)
+pub struct State { pub total: u64 }
+
+/// The step was over the limit.
+@derive(golem.Schema, Eq, Show)
+pub struct TooBig { pub limit: u64 }
+
+/// Counts. Golem keeps its state, also when the server crashes.
+@derive(golem.Agent)
+@golem.Agent(mount: "/@PATH@/{name}")
+pub service @AGENT@ {
+    /// Starts at zero.
+    fn new(name: str) -> State
+
+    /// Adds to the total, and returns it.
+    @golem.post(path: "/add")
+    fn add(mut state: State, by: u64) -> u64 fails { TooBig }
+
+    /// The sum of all steps.
+    @golem.read_only
+    @golem.get(path: "/total")
+    fn total(state: State) -> u64
+}

@@ -222,7 +222,7 @@ test "references still lead to their type after sorting" {
                 1 => (golem.Schema.describe<Tree>(mut g), "golem.tests.Tree"),
                 2 => (golem.Schema.describe<Suit>(mut g), "golem.tests.Suit"),
                 3 => (golem.Schema.describe<Scalars>(mut g), "golem.tests.Scalars"),
-                _ => (golem.Schema.describe<golem.core.types.PromiseId>(mut g), "golem.PromiseId"),
+                _ => (golem.Schema.describe<golem.PromiseId>(mut g), "golem.PromiseId"),
             })
         }
         let done = g.finish(roots[0].0)

@@ -3,7 +3,7 @@ namespace golem;
 
 /// The current time.
 pub fn now() -> std.time.Timestamp needs { golem.Api } {
-    let t = wasi.clocks.system_clock.v0_3_0.now()
+    let t = golem.wasi.clocks.system_clock.v0_3_0.now()
     timestamp(t.seconds, t.nanoseconds)
 }
 
@@ -25,7 +25,7 @@ pub fn duration(nanoseconds: u64) -> std.time.Duration {
 /// Waits. Other invocations of the agent can run in the meantime, and a long
 /// wait costs nothing: Golem puts the agent to rest.
 pub fn sleep(mut io: golem.Io, time: std.time.Duration) needs { golem.Api } fails { golem.Cancelled } {
-    wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, nanoseconds(time))?
+    golem.wasi.clocks.monotonic_clock.v0_3_0.wait_for(mut io, nanoseconds(time))?
 }
 
 /// A time to wait for next to something else:
@@ -36,10 +36,10 @@ pub fn sleep(mut io: golem.Io, time: std.time.Duration) needs { golem.Api } fail
 ///
 /// if cx.io.any([call.op(), timer.op()])? == 1 { /* too late */ }
 /// ```
-pub linear struct Timer { priv call: wasi.clocks.monotonic_clock.v0_3_0.WaitFor }
+pub linear struct Timer { priv call: golem.wasi.clocks.monotonic_clock.v0_3_0.WaitFor }
 
 pub fn Timer.after(time: std.time.Duration) -> Timer needs { golem.Api } {
-    Timer { call: wasi.clocks.monotonic_clock.v0_3_0.wait_for_start(nanoseconds(time)) }
+    Timer { call: golem.wasi.clocks.monotonic_clock.v0_3_0.wait_for_start(nanoseconds(time)) }
 }
 
 /// For `Io.any`.
@@ -47,7 +47,7 @@ pub fn Timer.op(t: Timer) -> view golem.Op { t.call.op() }
 
 pub fn Timer.close(move t: Timer) needs { golem.Api } {
     let Timer { call } = move t
-    wasi.clocks.monotonic_clock.v0_3_0.WaitFor.close(move call)
+    golem.wasi.clocks.monotonic_clock.v0_3_0.WaitFor.close(move call)
 }
 
 pub fn nanoseconds(d: std.time.Duration) -> u64 { if d.ns < 0 { 0 } else { d.ns.to_u64() } }
