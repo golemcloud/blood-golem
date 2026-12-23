@@ -1,0 +1,50 @@
+/// WebSocket connections from an agent to a server.
+namespace docs_web;
+
+// snippet: chat
+/// Talks to a chat server over a WebSocket.
+@derive(golem.Agent)
+pub service Chat {
+    fn new(room: str) -> Vec<str>
+
+    /// Sends the lines, and returns what the server sends until it is quiet for a second.
+    fn talk(mut cx: golem.Cx<Vec<str>>, url: str, lines: Vec<str>) -> Vec<str> fails { golem.Cancelled, FetchFailed }
+
+    /// Everything said in this room so far.
+    fn heard(log: Vec<str>) -> Vec<str>
+}
+
+pub layer Chat.Live: Chat needs { golem.Api } {
+    fn new(room: str) -> Vec<str> { [] }
+
+    fn talk(mut cx: golem.Cx<Vec<str>>, url: str, lines: Vec<str>) -> Vec<str> fails { golem.Cancelled, FetchFailed } {
+        let out: Vec<str> = []
+        try {
+            // Headers go with the request that opens the connection.
+            let socket = golem.Socket.connect(url, [("X-Name", "blood")])?
+            defer golem.Socket.close(move socket)
+
+            for line in lines { socket.send_text(line)? }
+            loop {
+                let next = socket.receive_within(mut cx.io, std.time.Duration { ns: 1_000_000_000 })?
+                match next {
+                    .Some(.Text(text)) => out.push(text.clone()),
+                    .Some(.Binary(bytes)) => out.push("${bytes.len()} bytes"),
+                    .None => break,
+                }
+            }
+            socket.goodbye(1000, "done")?
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            // The server ended the connection: keep what came before.
+            golem.SocketError.Closed { code, reason } => out.push("closed: ${code} ${reason}"),
+            golem.SocketError.SessionLost => fail FetchFailed { why: "the connection was lost in a restart" },
+            golem.SocketError.Failed(why) => fail FetchFailed { why: why.clone() },
+        }
+        cx.with_state { mut log => for line in out { log.push(line.clone()) } }
+        out
+    }
+
+    fn heard(log: Vec<str>) -> Vec<str> { log.clone() }
+}
+// end: chat

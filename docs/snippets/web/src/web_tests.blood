@@ -1,0 +1,33 @@
+/// Tests that run without Golem: `blood test docs/snippets/web`.
+namespace docs_web;
+
+test "a board numbers its tasks and finishes them" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { Board.Live } {
+            let tasks = Board.new("home")
+            let _ = Board.add(mut tasks, "buy milk")
+            let second = Board.add(mut tasks, "call mum")
+            assert second.id == 2
+            assert Board.finish(mut tasks, 2)?.done
+            assert Board.find(tasks, 3) == .None
+
+            let missing = try { Board.finish(mut tasks, 9)?; 0u32 } catch { NoTask { id } => id }
+            assert missing == 9
+        }
+    }
+}
+
+// snippet: events-test
+test "streamed deltas survive parts that end inside a line or a character" {
+    let body = std.bytes.of_str("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"crème\"}}]}\n\ndata: [DONE]\n\n")
+    // Cuts the body in the middle of `è`, which takes two bytes.
+    let cut = body.index_of(0xC3u8)? + 1
+
+    let pending: Vec<u8> = body[0..cut].to_vec()
+    let done = false
+    assert take_events(mut pending, mut done) == []
+    pending.push_bytes(body[cut..body.len()])
+    assert take_events(mut pending, mut done) == ["crème"]
+    assert done
+}
+// end: events-test

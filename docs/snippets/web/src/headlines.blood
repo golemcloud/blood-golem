@@ -1,0 +1,42 @@
+/// Blood's own `http.Client` in an agent, for libraries that were written without Golem.
+namespace docs_web;
+
+// snippet: library
+/// Could come from any Blood library: it knows `http.Client`, and nothing of Golem.
+fn first_line(url: str) -> str needs { http.Client } fails { http.ClientError } {
+    let page = http.Client.get(url)?
+    let text = std.text.from_utf8_lossy(page.body)
+    text.split("\n")[0].clone()
+}
+// end: library
+
+// snippet: agent
+/// Reads the first lines of news pages.
+@derive(golem.Agent)
+pub service Headlines {
+    fn new(name: str) -> u32
+
+    fn headline(mut read: u32, url: str) -> str fails { FetchFailed }
+
+    /// Several pages, at most `at_once` at the same time.
+    fn statuses(read: u32, urls: Vec<str>, at_once: u64) -> Vec<str>
+}
+
+/// `http.Client` comes from `golem.http.Live`, which `main.blood` provides.
+pub layer Headlines.Live: Headlines needs { http.Client } {
+    fn new(name: str) -> u32 { 0 }
+
+    fn headline(mut read: u32, url: str) -> str fails { FetchFailed } {
+        read = read + 1
+        first_line(url) catch { e => fail FetchFailed { why: std.text.show(e) } }
+    }
+
+    fn statuses(read: u32, urls: Vec<str>, at_once: u64) -> Vec<str> {
+        let requests = [http.ClientRequest.get(url) for url in urls]
+        [
+            match r { .Ok(page) => "${page.status}", .Err(e) => std.text.show(e) }
+            for r in http.Client.execute_all(requests, at_once)
+        ]
+    }
+}
+// end: agent
