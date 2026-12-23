@@ -70,6 +70,10 @@ jobs:
           chmod +x "$HOME/.local/bin/golem"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # Blood runs nothing in the repository before it has checked the packages of package.lock.
+      - name: Fetch the packages
+        run: blood pkg fetch
+
       - name: Run the tests
         run: blood run live.main -- --strict
 

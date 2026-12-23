@@ -4,6 +4,7 @@ One command tests the SDK against the installed versions of Blood and Golem: the
 the unit tests, all examples on a Golem server, crashes of that server, databases, and the life
 of a new application. In the root of the repository:
 
+    blood pkg fetch      # once after cloning
     blood run live.main
 
 It needs `blood`, `golem`, Clang and LLD on `PATH`, or `$BLOOD` and `$GOLEM`. It starts a Golem server

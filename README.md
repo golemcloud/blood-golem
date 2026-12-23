@@ -163,6 +163,7 @@ It is young, and so are the things below it: Blood is an early pre-alpha version
 | `tools` | Programs for the repository |
 
 ```sh
+blood pkg fetch                              # once after cloning
 blood test sdk                               # unit and property tests
 blood run tools.refused.main                 # code that the compiler has to refuse
 blood run tools.snippets.main -- --check     # the code in this file and on the website
