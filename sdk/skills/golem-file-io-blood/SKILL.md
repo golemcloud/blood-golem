@@ -11,7 +11,7 @@ Use Blood's own `std.sys.Fs`. The layer `golem.Fs` in `golem.Machine` connects i
 
 - There is no Golem file API to call: write plain Blood with `std.sys.Fs.read_text`, `write`, `list`, `exists`, `make_dir_all`, `open(path, .Append)` plus `write_all`, `remove`, `rename`, `stat`.
 - The agent's layer lists every service in `needs`, such as `needs { golem.Api, std.sys.Fs, std.sys.Env }`, and the entry point provides `golem.Machine`, as a new application does.
-- Each agent has its own files. They are part of its durable state and survive crashes. Other agents never see them; share data through storage instead (load `golem-store-data-blood`).
+- Each agent has its own files. They are part of its durable state and survive crashes. Snapshots, and updates by snapshot, of an agent that changes its files need filesystem snapshots on the server. Other agents never see them; share data through storage instead (load `golem-store-data-blood`).
 - Paths start at `/`; relative paths count from `/`. `lock` fails, because nothing else can use the files.
 - `std.sys.Fs.read_text` fails with `std.sys.IoError` or `std.Malformed`; catch both.
 - A file from `golem.yaml` with `permissions: read-only` refuses writes: `/config/rules.txt: Permission denied`.

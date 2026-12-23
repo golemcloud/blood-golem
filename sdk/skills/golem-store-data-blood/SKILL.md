@@ -110,7 +110,7 @@ fn shipping_cost(mut io: golem.Io, country: str) -> Shipping
 }
 ```
 
-`golem.cached` runs its block only when the key is missing; others who ask meanwhile wait for it. The first call answers `computed: true`, later ones, also from other agents, `computed: false`. `cache_get`, `cache_set(mut io, key, bytes, keep)`, `cache_has` and `cache_delete` work on one key. Times above 49 days count as 49 days.
+`golem.cached` runs its block only when the key is missing; other agents on the same executor who ask meanwhile wait for it. That claim lives only in memory, so agents on another executor may run the block too; keep it safe to run twice. The first call answers `computed: true`, later ones, also from other agents, `computed: false`. `cache_get`, `cache_set(mut io, key, bytes, keep)`, `cache_has` and `cache_delete` work on one key. Times above 49 days count as 49 days.
 
 ## Trying it
 

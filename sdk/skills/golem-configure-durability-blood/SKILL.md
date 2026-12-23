@@ -1,6 +1,6 @@
 ---
 name: golem-configure-durability-blood
-description: "Explains what Golem replays after a crash for a Blood agent, and configures durability: durable steps with golem.durable, ephemeral agents, snapshots, cancellation with golem.Cancelled and Io.shield, and golem.blocking. Use when the user asks about crash recovery, exactly-once side effects, durable or stateless agents, snapshots, persistence, or code that must not run twice in a Blood Golem project."
+description: "Explains what Golem replays and repeats after a crash for a Blood agent, and configures durability: durable steps with golem.durable, ephemeral agents, snapshots, cancellation with golem.Cancelled and Io.shield, and golem.blocking. Use when the user asks about crash recovery, exactly-once side effects, durable or stateless agents, snapshots, persistence, or code that must not run twice in a Blood Golem project."
 ---
 
 # Durability in Blood agents
@@ -9,8 +9,11 @@ Every agent is durable by default. Golem logs each invocation and the result of 
 
 ## What models get wrong
 
-- Do not wrap every effect in `golem.durable`. Host calls are already recorded. Use a step to make a group of calls one recorded result that never runs again, to check in recovery that the code took the same way (a different name or effect fails with `golem.BadValue`), or with `commit: true` to wait until the result is stored before an effect that others see.
-- The host call that was running at the crash happens again, also inside a step. Send `golem.idempotency_key()` with requests that must not happen twice; the key is recorded and repeats.
+- A step that has not ended at a crash runs again from its start, for every `effect`: its host calls happen again, also those that had ended. Only a finished step never runs again. Make every remote write in a step safe to repeat.
+- Make idempotency keys and ids before the step and pass them in as its input. `golem.new_uuid()` and `golem.idempotency_key()` inside a step give new values in the second attempt, and so does the `idempotency-key` header that Golem adds to HTTP requests.
+- Do not wrap every effect in `golem.durable`. Host calls are already recorded. Use a step to make a group of calls one recorded result that never runs again once it has ended, to check in recovery that the code took the same way (a different name or effect fails with `golem.BadValue`), or with `commit: true` to wait until the result is stored before an effect that others see. Outside a step, `golem.commit(replicas)` waits until the whole log so far is stored on that many replicas.
+- Outside a step, only the host call that was running at the crash happens again. Send a key made with `golem.idempotency_key()` with requests that must not happen twice; the key is recorded and repeats.
+- Map `golem.BadValue` from `golem.durable` to a failure of its own, never to a refusal such as `Declined`: in recovery the step may have done its work already.
 - The function of a step returns a `Result` for its failures. A failure that leaves it with `?` stops the agent for good (status `Failed`) until `golem agent revert '<agent>' --number-of-invocations 1`. Only `golem.Cancelled` may leave with `?`.
 - A step cannot read or write a `golem.Stream`; the SDK stops the agent.
 - A method that waits takes `mut cx: golem.Cx<S>`, lists `golem.Cancelled` in `fails`, and passes it on with `?`. A method with `state: S` cannot list it.
@@ -20,32 +23,41 @@ Every agent is durable by default. Golem logs each invocation and the result of 
 
 <!-- snippet: docs/snippets/host/src/checkout.blood#charge -->
 ```blood
-/// Asks the bank for the money. A real agent would send an HTTP request here.
-fn charge(mut io: golem.Io, order: str, cents: u64) -> Result<Receipt, Declined>
+/// What the bank gets: the amount, and a key that the bank uses to recognize a
+/// payment that it has taken already.
+@derive(golem.Schema, Eq, Show)
+pub struct Charge { pub key: str, pub cents: u64 }
+
+/// Asks the bank for the money. A real agent would send an HTTP request here,
+/// with `charge.key` as its idempotency key.
+fn charge_card(mut io: golem.Io, order: str, charge: Charge) -> Result<Receipt, Declined>
     needs { golem.Api, std.Log }
     fails { golem.Cancelled }
 {
     golem.sleep(mut io, std.time.millis(20))?
-    if cents > 100000 { return .Err(Declined { reason: "over the limit" }) }
+    if charge.cents > 100000 { return .Err(Declined { reason: "over the limit" }) }
 
-    let id = "${order}-${golem.new_uuid()}"
-    std.Log.info("charged ${cents} cents", [.Str("receipt", id)])
-    .Ok(Receipt { id, cents })
+    let id = "${order}-${charge.key}"
+    std.Log.info("charged ${charge.cents} cents", [.Str("receipt", id)])
+    .Ok(Receipt { id, cents: charge.cents })
 }
 
-/// Charges once. After a crash the agent gets the recorded receipt, and the
-/// bank is not asked again.
+/// Charges the card. Once the step has ended, its receipt comes from the log,
+/// and the bank is not asked again. A crash before the end runs the step again,
+/// so the key is made outside of it: the second attempt sends the same key.
 fn pay_once(mut io: golem.Io, order: str, cents: u64) -> Receipt
     needs { golem.Api, std.Log }
-    fails { golem.Cancelled, Declined }
+    fails { golem.Cancelled, Declined, CannotRecover }
 {
+    let charge = Charge { key: std.text.show(golem.idempotency_key()), cents }
     let options = golem.DurableOptions { effect: .WriteRemote, commit: true }
 
-    let answer = golem.durable<u64, Result<Receipt, Declined>>(mut io, "charge", cents, options, { mut io =>
-        charge(mut io, order, cents)?
+    let answer = golem.durable<Charge, Result<Receipt, Declined>>(mut io, "charge", charge, options, { mut io =>
+        charge_card(mut io, order, charge)?
     }) catch {
-        // The log holds another step here: the code changed since it was written.
-        golem.BadValue { reason } => fail Declined { reason: "cannot recover: ${reason}" },
+        // The log holds another step here: the code changed since it was
+        // written. The bank may have the money already, so this is no `Declined`.
+        golem.BadValue { reason } => fail CannotRecover { why: reason.clone() },
         _ => ?,
     }
 
@@ -56,7 +68,7 @@ fn pay_once(mut io: golem.Io, order: str, cents: u64) -> Receipt
 }
 ```
 
-`effect` is `.ReadLocal`, `.WriteLocal`, `.ReadRemote` or `.WriteRemote` (the default). Catch `golem.BadValue` from `golem.durable` unless the method lists it.
+`effect` is `.ReadLocal`, `.WriteLocal`, `.ReadRemote` or `.WriteRemote` (the default); it is recorded, and does not change what a crash repeats.
 
 ## Cancellation and shields
 
@@ -82,7 +94,7 @@ fn price_with_tax(cents: u64) -> u64 needs { golem.Api } fails { golem.Cancelled
 ## Ephemeral agents and snapshots
 
 - `@golem.Agent(ephemeral: true)`: every call gets a fresh agent; nothing is kept.
-- `@golem.Agent(snapshot: "every 5")` (also `"default"` or `"every 5m"`): recovery starts from the last snapshot. The state must implement `std.Json`, or set `custom_snapshot: true` and implement `golem.Snapshot`. The oplog still keeps every entry.
+- `@golem.Agent(snapshot: "every 5")` (also `"default"` or `"every 5m"`): recovery starts from the last snapshot. The state must implement `std.Json`, or set `custom_snapshot: true` and implement `golem.Snapshot`. The oplog still keeps every entry. An agent that changes its files needs filesystem snapshots on the server for snapshots and updates by snapshot.
 
 ## Testing recovery
 
@@ -94,4 +106,4 @@ golem agent simulate-crash 'Checkout("order-17")'
 golem agent oplog 'Checkout("order-17")'
 ```
 
-The invocation finishes after the crash with the same result. `golem agent oplog` shows each step as `START <name>` and `END` with the result.
+A crash after the step finishes the invocation with the same receipt. A crash inside the step runs it again with the same key. `golem agent oplog` shows each step as `START <name>` and `END` with the result.

@@ -161,7 +161,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 ## How files behave in an agent
 
 - Each agent has its own files. No other agent sees them, so there are no locks: `std.sys.Fs.lock` fails.
-- The files are part of the agent's durable state. They survive crashes and restarts.
+- The files are part of the agent's durable state. They survive crashes and restarts. Snapshots and updates by snapshot of an agent that changes its files need filesystem snapshots on the server; see [State and updates](../agents/state-and-updates.md).
 - Paths start at `/`, and a relative path counts from `/` as well.
 - Golem refuses to create a file through a symbolic link that points to nothing.
 

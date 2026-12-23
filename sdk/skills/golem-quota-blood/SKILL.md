@@ -13,7 +13,7 @@ A quota is a share of a resource that all agents of an environment use together.
 - `expected` is what one reservation usually needs, for fairness among agents. It is no limit. `split(n)` cannot move more than the quota expects.
 - `golem.Quota` and `golem.Reservation` are linear handles: close every quota with `golem.Quota.close`, usually with `defer`, and end every reservation with `commit(used)` or `close`. `close` counts all of the reservation as used.
 - A quota cannot be closed, merged or sent while a reservation of it is open; the compiler refuses it.
-- With `enforcementAction: reject`, `reserve` fails with `golem.QuotaExceeded { wait }`. With `throttle` it waits instead. Catch `golem.QuotaExceeded` and turn it into an error of the method.
+- With `enforcementAction: reject`, `reserve` fails with `golem.QuotaExceeded { wait }`. With `throttle` it waits instead; `reserve` takes no `golem.Io`, so that wait holds up the whole agent and cannot be raced or cancelled. Prefer `reject` when the method must be able to give up. Catch `golem.QuotaExceeded` and turn it into an error of the method.
 - A quota that is a method parameter is `move tokens: golem.Quota`, and the receiver closes it.
 
 ## Declaring the resource

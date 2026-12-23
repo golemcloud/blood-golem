@@ -14,6 +14,9 @@ pub service Ledger {
     fn deposit(mut state: u64, cents: u64) -> u64
     fn balance(state: u64) -> u64
 
+    /// Adds to the balance, and answers only when the log holds it safely.
+    fn deposit_safely(mut state: u64, cents: u64) -> u64
+
     /// Copies this agent. Both copies go on from here, each with its own answer.
     fn branch(mut state: u64) -> str fails { Refused }
 }
@@ -29,6 +32,16 @@ pub layer Ledger.Live: Ledger needs { golem.Api, std.Log } {
     }
 
     fn balance(state: u64) -> u64 { state }
+
+    // snippet: commit
+    fn deposit_safely(mut state: u64, cents: u64) -> u64 {
+        state = state + cents
+        std.Log.info("deposited ${cents}", [.Uint("balance", state)])
+        // Waits until the log so far is stored on one replica.
+        golem.commit(1)
+        state
+    }
+    // end: commit
 
     // snippet: fork
     fn branch(mut state: u64) -> str fails { Refused } {
