@@ -1,0 +1,97 @@
+/// What can be seen while the suite runs. Blood says how tests ended only when all tests of
+/// a group have. So each test also writes a log of its own, which the runner follows.
+namespace live;
+
+/// Everything that the runner says, for `tail -f`.
+const PROGRESS: str = "tests/.work/progress.log"
+
+/// The last lines in the log of a test. `ENDED` is followed by the milliseconds that it took.
+const FAILED: str = "FAILED"
+const ENDED: str = "ENDED "
+
+fn write_line(path: str, how: std.sys.OpenHow, line: str) needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, how) catch { _ => return }
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, "${line}\n") catch { _ => () }
+}
+
+/// Says something on standard output and in `progress.log`, at once.
+fn announce(line: str) needs { std.sys.Fs, std.sys.Stdio } {
+    print(line)
+    write_line(PROGRESS, .Append, line)
+}
+
+/// The log of the test `GROUP/NAME`.
+fn log_of(name: str) -> str { "${WORK}/logs/${name.replace("/", ".").replace(" ", "-")}.log" }
+
+fn log_start(name: str) -> std.time.Timer needs { std.sys.Fs, std.sys.Clock } {
+    std.sys.Fs.make_dir_all("${WORK}/logs") catch { _ => () }
+    write_line(log_of(name), .Truncate, "START ${name}")
+    std.time.Timer.start()
+}
+
+fn log_failure(name: str) needs { std.sys.Fs } { write_line(log_of(name), .Append, FAILED) }
+
+fn log_end(name: str, began: std.time.Timer) needs { std.sys.Fs, std.sys.Clock } {
+    write_line(log_of(name), .Append, "${ENDED}${began.elapsed_ms()}")
+}
+
+/// Writes what a test says to its log as well, and when it starts, fails and ends. Each test
+/// provides this with its own name.
+pub layer Watched(name: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let began: std.time.Timer = log_start(name)
+    defer log_end(name, began)
+    errdefer log_failure(name)
+
+    fn eprintln(line: str) {
+        write_line(log_of(name), .Append, line)
+        std.sys.Stdio.eprintln(line)
+    }
+
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_err_bytes(bytes)? }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_out(bytes)? }
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in(mut into)? }
+    fn read_in_max(mut into: std.bytes.Bytes, most: u64) -> u64 fails { std.sys.IoError } {
+        std.sys.Stdio.read_in_max(mut into, most)?
+    }
+    fn is_tty(fd: i32) -> bool { std.sys.Stdio.is_tty(fd) }
+}
+
+/// How a test ended, and what there is to say about it.
+struct Verdict { how: str, name: str, why: str, ms: u64 = 0 }
+
+/// What the log of a test says about it, or nothing while the test runs.
+fn verdict_so_far(name: str) -> Option<Verdict> needs { std.sys.Fs, std.sys.Stdio } {
+    let log = peek(log_of(name))
+    let end = log.rfind("\n${ENDED}") catch { _ => return .None }
+    let ms = std.text.parse_u64(log[end + 1 + ENDED.len()..].trim()) catch { _ => return .None }
+    let said = log[..end].clone()
+    let failed = said.ends_with("\n${FAILED}")
+    if failed { said = said[..said.len() - FAILED.len()].clone() }
+    let v = judge(name, said, failed)
+    v.ms = ms
+    .Some(v)
+}
+
+/// Finds in the words of a test why it failed, or whether it was skipped or met a known bug.
+fn judge(name: str, log: str, failed: bool) -> Verdict {
+    if failed {
+        let why = match (try log.rfind("WRONG ")) { .Ok(from) => log[from + 6..].clone(), .Err(_) => log.clone() }
+        return Verdict { how: "FAIL", name: name.clone(), why: "${short(why.trim(), 1500)}\n     log: ${log_of(name)}" }
+    }
+    for line in log.lines() {
+        for mark in [SKIPPED, KNOWN, FIXED] {
+            if line.starts_with(mark) { return Verdict { how: mark.trim(), name: name.clone(), why: line[mark.len()..].clone() } }
+        }
+    }
+    Verdict { how: "PASS", name: name.clone(), why: "" }
+}
+
+/// Shows a verdict. `note` is its time, its number, or both.
+fn show_verdict(v: Verdict, note: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let head = "${v.how} ${v.name} (${note})"
+    announce(if v.why.is_empty() { head } else { "${head}: ${v.why}" })
+}
+
+/// Milliseconds as seconds with one digit after the point.
+fn seconds(ms: u64) -> str { "${ms / 1000}.${ms % 1000 / 100} s" }

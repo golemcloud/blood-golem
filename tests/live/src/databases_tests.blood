@@ -9,18 +9,22 @@ fn finds_nothing(kind: str, method: str, address: str, variable: str) needs { Ma
 
 /// A value of each type arrives, and goes back, as Postgres writes it.
 test "databases/postgres values" {
-    provide { std.sys.Host } { finds_nothing("PostgresProbe", "values", suite()?.postgres, "TEST_POSTGRES")? }
+    provide { std.sys.Host, Watched("databases/postgres values") } {
+        finds_nothing("PostgresProbe", "values", suite()?.postgres, "TEST_POSTGRES")?
+    }
 }
 
 /// Parameters, errors, transactions, savepoints and streams.
 test "databases/postgres statements" {
-    provide { std.sys.Host } { finds_nothing("PostgresProbe", "statements", suite()?.postgres, "TEST_POSTGRES")? }
+    provide { std.sys.Host, Watched("databases/postgres statements") } {
+        finds_nothing("PostgresProbe", "statements", suite()?.postgres, "TEST_POSTGRES")?
+    }
 }
 
 /// `count` reads the rows in parts, and returns their sum and the number of parts. `left`
 /// tells what a stream says after its layer has ended.
 test "databases/postgres streams" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("databases/postgres streams") } {
         let address = suite()?.postgres
         if address.is_empty() { return skip(no_database("TEST_POSTGRES")) }
         let p = with_id("databases", "PostgresProbe(${text(new_name()?)}, ${text(address)})")?
@@ -32,18 +36,22 @@ test "databases/postgres streams" {
 }
 
 test "databases/mysql values" {
-    provide { std.sys.Host } { finds_nothing("MysqlProbe", "values", suite()?.mysql, "TEST_MYSQL")? }
+    provide { std.sys.Host, Watched("databases/mysql values") } {
+        finds_nothing("MysqlProbe", "values", suite()?.mysql, "TEST_MYSQL")?
+    }
 }
 
 test "databases/mysql statements" {
-    provide { std.sys.Host } { finds_nothing("MysqlProbe", "statements", suite()?.mysql, "TEST_MYSQL")? }
+    provide { std.sys.Host, Watched("databases/mysql statements") } {
+        finds_nothing("MysqlProbe", "statements", suite()?.mysql, "TEST_MYSQL")?
+    }
 }
 
 /// After a deadlock and after a lock that takes too long, MySQL has undone the whole
 /// transaction. Nothing that follows may look like a success. For the deadlock, we lock what
 /// the agent wants next, and want what it has locked.
 test "databases/mysql locks" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("databases/mysql locks") } {
         let s = suite()?
         if s.mysql.is_empty() { return skip(no_database("TEST_MYSQL")) }
         if std.sys.which(s.mysql_client[0], .AllowScripts).is_none() {
@@ -70,11 +78,15 @@ test "databases/mysql locks" {
 }
 
 test "databases/ignite values" {
-    provide { std.sys.Host } { finds_nothing("IgniteProbe", "values", suite()?.ignite, "TEST_IGNITE")? }
+    provide { std.sys.Host, Watched("databases/ignite values") } {
+        finds_nothing("IgniteProbe", "values", suite()?.ignite, "TEST_IGNITE")?
+    }
 }
 
 test "databases/ignite statements" {
-    provide { std.sys.Host } { finds_nothing("IgniteProbe", "statements", suite()?.ignite, "TEST_IGNITE")? }
+    provide { std.sys.Host, Watched("databases/ignite statements") } {
+        finds_nothing("IgniteProbe", "statements", suite()?.ignite, "TEST_IGNITE")?
+    }
 }
 
 // --- The shop ---
@@ -102,7 +114,7 @@ fn shop() -> Agent needs { Machine } fails { Wrong } {
 
 /// `open` counts the new changes. After it there are none.
 test "databases/shop opens once" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("databases/shop opens once") } {
         if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
         shop()?.expect("open", [], "0")?
     }
@@ -110,7 +122,7 @@ test "databases/shop opens once" {
 
 /// A name is there once. A sale takes what is there, or nothing.
 test "databases/shop sells" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("databases/shop sells") } {
         if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
         let s = shop()?
         let apple = thing(5)?
@@ -129,7 +141,7 @@ test "databases/shop sells" {
 
 /// `sell_slowly` waits in the middle of the transaction, and then ends it.
 test "databases/shop waits in a transaction" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("databases/shop waits in a transaction") } {
         if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
         let s = shop()?
         let plum = thing(5)?
@@ -145,7 +157,7 @@ test "databases/shop waits in a transaction" {
 
 /// The second sale fails, and its savepoint leaves the first one alone.
 test "databases/shop sells two things" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("databases/shop sells two things") } {
         if suite()?.postgres.is_empty() { return skip(no_database("TEST_POSTGRES")) }
         let s = shop()?
         let apple = thing(5)?

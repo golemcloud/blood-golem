@@ -5,7 +5,7 @@ fn traveler() -> Agent needs { Machine } fails { Wrong } { agent_in("libraries",
 
 /// `visit` gets a page, and counts the pages so far.
 test "libraries/visits" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("libraries/visits") } {
         let t = traveler()?
         t.expect("visit", [address("/item")?], "[200, 26, 1]")?
         t.expect("visit", [address("/big?300000")?], "[200, 300000, 2]")?
@@ -24,7 +24,7 @@ test "libraries/visits" {
 
 /// `hurry` has a limit for the whole request. The server takes 3 seconds.
 test "libraries/time limits" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("libraries/time limits") } {
         let t = traveler()?
         let _ = t.fails_with("hurry", [address("/slow")?, "1000"])?
         t.expect("hurry", [address("/slow")?, "20000"], "200")?
@@ -34,7 +34,7 @@ test "libraries/time limits" {
 /// `tour` gets several pages at once, or only as many as it may. The results are in the
 /// order of the addresses.
 test "libraries/tours" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("libraries/tours") } {
         let slow = address("/slow")?
         let t = traveler()?
         let began = std.time.Timer.start()
@@ -53,7 +53,7 @@ test "libraries/tours" {
 
 /// `post` sends a text, and returns what the server says.
 test "libraries/posts" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("libraries/posts") } {
         let seen = plain_text(json(traveler()?.call("post", [address("/echo")?, text("grüße")])?)?)
         same("the verb", field(seen, ["method"])?, "POST")?
         same("the text", field(seen, ["text"])?, "grüße")?
@@ -62,7 +62,7 @@ test "libraries/posts" {
 
 /// `trace` exports a span with Blood's `otel` package.
 test "libraries/traces" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("libraries/traces") } {
         let name = new_name()?
         let _ = traveler()?.call("trace", [address("/v1/traces")?, text(name)])?
         let trace = helper("/v1/traces")?

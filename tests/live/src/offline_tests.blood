@@ -16,12 +16,14 @@ fn succeeds(args: [str]) -> str needs { Machine } fails { Wrong } {
 
 /// Every package of the workspace compiles.
 test "offline/every package compiles" {
-    provide { std.sys.Host } { let _ = succeeds(["blood", "--all-errors", "check"])? }
+    provide { std.sys.Host, Watched("offline/every package compiles") } {
+        let _ = succeeds(["blood", "--all-errors", "check"])?
+    }
 }
 
 /// All unit tests and property tests of the workspace, without those of this suite.
 test "offline/unit tests" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("offline/unit tests") } {
         let s = Suite.find()?
         let listed = run_ok(".", 900, [s.blood.clone(), "--json", "test", "--list"], s.env())?
         same("what the compiler refuses", field(listed, ["refusals"])?, "[]")?
@@ -37,17 +39,21 @@ test "offline/unit tests" {
 
 /// The compiler refuses each case of sdk/refused/cases.txt with its message.
 test "offline/refused cases" {
-    provide { std.sys.Host } { let _ = succeeds(["blood", "run", "tools.refused.main"])? }
+    provide { std.sys.Host, Watched("offline/refused cases") } {
+        let _ = succeeds(["blood", "run", "tools.refused.main"])?
+    }
 }
 
 /// The documentation quotes the code as it is.
 test "offline/code in the documentation" {
-    provide { std.sys.Host } { let _ = succeeds(["blood", "run", "tools.snippets.main", "--", "--check"])? }
+    provide { std.sys.Host, Watched("offline/code in the documentation") } {
+        let _ = succeeds(["blood", "run", "tools.snippets.main", "--", "--check"])?
+    }
 }
 
 /// build-component.sh does not build agents as a log processor, nor the reverse.
 test "offline/wrong kind of component" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("offline/wrong kind of component") } {
         let s = Suite.find()?
         let e = run(".", 900, ["sdk/build-component.sh", "examples/counter", "${WORK}/wrong.wasm", "log-processor"], s.env())?
         same_number("the exit code", e.code, 1)?

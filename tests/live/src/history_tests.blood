@@ -24,7 +24,7 @@ fn entry_of_call(h: Agent, name: str, call: u64) -> str needs { Machine } fails 
 
 /// `calls` finds the calls that a tally answered, and `search` its messages, up to a limit.
 test "history/calls and search" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("history/calls and search") } {
         let name = new_name()?
         let _ = tally(name, 3)?
         let h = agent("Historian")?
@@ -43,7 +43,7 @@ test "history/calls and search" {
 
 /// Takes back the last calls.
 test "history/undo" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("history/undo") } {
         let name = new_name()?
         let t = tally(name, 3)?
         let _ = agent("Historian")?.call("undo", [text(name), "2"])?
@@ -54,7 +54,7 @@ test "history/undo" {
 
 /// Goes back to a log entry, here to the end of the second call.
 test "history/return to an entry" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("history/return to an entry") } {
         let name = new_name()?
         let t = tally(name, 3)?
         let h = agent("Historian")?
@@ -65,7 +65,7 @@ test "history/return to an entry" {
 
 /// Makes a second tally that remembers everything up to an entry. The first one goes on.
 test "history/split" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("history/split") } {
         let name = new_name()?
         let other = new_name()?
         let t = tally(name, 3)?
@@ -78,7 +78,7 @@ test "history/split" {
 
 /// `own_entries` counts the entries of the historian's own log so far, so it grows.
 test "history/own log" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("history/own log") } {
         let h = agent("Historian")?
         ok("the log is empty", std.text.parse_u64(h.call("own_entries", [])?)? >= 1)?
         let before = h.log()?.len()
@@ -93,7 +93,7 @@ test "history/own log" {
 
 /// `about` knows the id of the agent, its revision, and how many vaults there are.
 test "history/about agents" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("history/about agents") } {
         let lab = agent("Laboratory")?
         let before = items(lab.call("about", [])?)?
         same("the id", before[0], text(lab.id))?
@@ -106,7 +106,7 @@ test "history/about agents" {
 
 /// `revision` is the one that an agent runs, and fails for an agent that never ran.
 test "history/curator reads revisions" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("history/curator reads revisions") } {
         let t = tally(new_name()?, 1)?
         let c = agent("Curator")?
         c.expect("revision", [text(t.id)], items(agent("Laboratory")?.call("about", [])?)?[1])?
@@ -117,7 +117,7 @@ test "history/curator reads revisions" {
 
 /// Moves agents to a new revision, by replay and by a snapshot, and they keep their state.
 test "history/curator updates agents" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("history/curator updates agents") } {
         let one = tally(new_name()?, 2)?
         let safe = agent("Vault")?
         safe.expect("put", ["5"], "1")?

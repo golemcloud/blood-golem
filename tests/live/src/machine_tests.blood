@@ -12,7 +12,7 @@ fn log_lines(a: Agent) -> Vec<str> needs { Machine } fails { Wrong } {
 
 /// `report` writes to the log at each level, to standard output and to standard error.
 test "machine/log levels" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("machine/log levels") } {
         let name = new_name()?
         let s = named("features", "Station", name)?
         let _ = s.call("report", ["95"])?
@@ -34,7 +34,7 @@ fn is_hex(s: str, digits: u64) -> bool { s.len() == digits && std.enc.is_lower_h
 /// `traced` returns the ids of the trace and of two spans. The headers of `trace_headers`
 /// carry a trace in the format of W3C.
 test "machine/traces" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("machine/traces") } {
         let s = agent("Station")?
         let ids = [plain_text(json(x)?) for x in items(s.call("traced", [])?)?]
         ok("odd ids: ${std.text.join(ids, " ")}", is_hex(ids[0], 32) && is_hex(ids[1], 16) && is_hex(ids[2], 16))?
@@ -58,7 +58,7 @@ fn why(failure: str) -> str needs { std.sys.Stdio } fails { Wrong } { field(fail
 
 /// golem.yaml sets the district, and puts a file into every station, which is read-only.
 test "machine/environment and files from the manifest" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("machine/environment and files from the manifest") } {
         let s = agent("Station")?
         let hello = text("Hello from a file\n")
         s.expect("district", [], r#""north""#)?
@@ -71,7 +71,7 @@ test "machine/environment and files from the manifest" {
 
 /// The journal grows, directories end with a slash, and each station has files of its own.
 test "machine/files" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("machine/files") } {
         let s = agent("Station")?
         s.expect("journal", [text("one")], r#"["one"]"#)?
         s.expect("journal", [text("zwei ü")], r#"["one", "zwei ü"]"#)?
@@ -90,7 +90,7 @@ fn item(name: str, price: u64) -> str { "{ name: ${text(name)}, price: ${price} 
 
 /// Every depot with the same name uses the same items. `sell` returns the others.
 test "machine/key value storage" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("machine/key value storage") } {
         let d = agent("Depot")?
         for name in ["lamp", "chair", "a/b"] { let _ = d.call("put_item", [item(name, name.len())])? }
         d.expect("item", [text("lamp")], r#"{"name": "lamp", "price": 4}"#)?
@@ -108,7 +108,7 @@ test "machine/key value storage" {
 
 /// `archive` returns the size in bytes, and `excerpt` some bytes and all titles.
 test "machine/large objects" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("machine/large objects") } {
         let d = agent("Depot")?
         d.expect("archive", [text("greeting"), text("hello world")], "11")?
         d.expect("archive", [text("ü"), text("grüße")], "7")?
@@ -124,7 +124,7 @@ test "machine/large objects" {
 
 /// All agents share the cache, so a square is computed once a minute.
 test "machine/cache" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("machine/cache") } {
         // A number that no run had in the last minute.
         let n = std.sys.Clock.now() / 1000 % 1_000_000
         agent("Depot")?.expect("square", ["${n}"], "[${n * n}, true]")?

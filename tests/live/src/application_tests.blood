@@ -52,7 +52,7 @@ fn edit(path: str, old: str, new: str) needs { Machine } fails { Wrong } {
 /// The template works as it is, also over HTTP. It takes other components and log
 /// processors, and moves to another release of the SDK while its agents stay.
 test "application/from the first to the next release" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("application/from the first to the next release") } {
         let place = new_place()?
         defer std.r#test.TempDir.close_quiet(move place)
         let root = place.path().clone()
@@ -124,7 +124,7 @@ fn next_release(root: str, app: str) needs { Machine } fails { Wrong } {
 /// `add` puts the package for databases, and the one for Blood's HTTP client, into an
 /// application, and it still compiles.
 test "application/more packages" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("application/more packages") } {
         let place = new_place()?
         defer std.r#test.TempDir.close_quiet(move place)
         let app = new_application(place.path())?

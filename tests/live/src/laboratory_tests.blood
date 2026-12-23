@@ -10,7 +10,7 @@ const NO_TIME: str = r#"Duration("PT0S")"#
 
 /// golem.yaml gives `greeting` and `db.host`, and no `limit`. The secrets have 11 and 3 letters.
 test "laboratory/settings and secrets" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/settings and secrets") } {
         let lab = laboratory()?
         lab.expect("read", [], r#"["hello", null, "localhost"]"#)?
         lab.expect("secrets", [], "[${"dev-key-123".len()}, ${"dev".len()}]")?
@@ -19,7 +19,7 @@ test "laboratory/settings and secrets" {
 
 /// `note` counts the lines, `log` returns them, and `sum` adds.
 test "laboratory/plain methods" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/plain methods") } {
         let lab = laboratory()?
         let odd = text("grüße \"2\"\n")
         lab.expect("note", [text("one")], "1")?
@@ -32,7 +32,7 @@ test "laboratory/plain methods" {
 
 /// `nap` sleeps for the time, and tells how long it took.
 test "laboratory/naps" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/naps") } {
         let took = std.text.parse_u64(laboratory()?.call("nap", [r#"Duration("PT0.7S")"#])?)?
         ok("0.7 s took ${took} ns", took >= 700_000_000 && took < 20_000_000_000)?
     }
@@ -40,7 +40,7 @@ test "laboratory/naps" {
 
 /// `step` returns its input with a new UUID. The input `bad` fails, and that is no trap.
 test "laboratory/durable step" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/durable step") } {
         let lab = laboratory()?
         let one = plain_text(json(lab.call("step", [text("x"), NO_TIME])?)?)
         let two = plain_text(json(lab.call("step", [text("x"), NO_TIME])?)?)
@@ -56,7 +56,7 @@ test "laboratory/durable step" {
 /// A failure that leaves a durable step stops the agent, with advice. After a revert the
 /// agent goes on.
 test "laboratory/failure that leaves a step" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/failure that leaves a step") } {
         let lab = laboratory()?
         lab.expect("note", [text("before")], "1")?
         has(lab.stops_with("brittle", [])?, ["the durable step `brittle` failed without a result", "Let the step return a `Result`"])?
@@ -70,7 +70,7 @@ test "laboratory/failure that leaves a step" {
 
 /// A failed saga undoes its steps, the newest first, until undoing itself fails.
 test "laboratory/sagas" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/sagas") } {
         let lab = laboratory()?
         lab.expect("trip", ["0", "false"], r#"{"Finished": "booked"}"#)?
         lab.expect("log", [], "[]")?
@@ -83,7 +83,7 @@ test "laboratory/sagas" {
 
 /// `insist` undoes each failed attempt and starts over, until the policy gives up.
 test "laboratory/repeated sagas" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/repeated sagas") } {
         let lab = laboratory()?
         lab.expect("insist", ["1"], r#"{"Finished": "after 1 tries"}"#)?
         lab.expect("insist", ["3"], r#"{"Finished": "after 3 tries"}"#)?
@@ -98,7 +98,7 @@ test "laboratory/repeated sagas" {
 
 /// The policy of `retries` has 7 nodes, and its rule is gone after the block.
 test "laboratory/retry rule for a block" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/retry rule for a block") } {
         let counts = items(laboratory()?.call("retries", [])?)?
         same("inside of the block", counts[1], "7")?
         same("after the block", counts[2], counts[0])?
@@ -107,7 +107,7 @@ test "laboratory/retry rule for a block" {
 
 /// `ask` waits for a promise that another agent completes.
 test "laboratory/promise" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/promise") } {
         let other = new_name()?
         laboratory()?.expect("ask", [text(other)], text("from ${other}"))?
     }
@@ -125,7 +125,7 @@ fn webhook_address(lab: Agent) -> str needs { Machine } fails { Wrong } {
 
 /// `POST /listen` answers with the body of the request to the webhook.
 test "laboratory/webhook" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/webhook") } {
         let lab = laboratory()?
         let waiting = lab.start("listen", [])?
         let address = webhook_address(lab)?
@@ -141,7 +141,7 @@ test "laboratory/webhook" {
 /// Golem runs the calls of an agent one after another: `hook` has to wait until `listen` has
 /// got its request, and then it tells the address of that webhook.
 test "laboratory/one call after another" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/one call after another") } {
         let lab = laboratory()?
         let waiting = lab.start("listen", [])?
         let address = webhook_address(lab)?
@@ -161,7 +161,7 @@ test "laboratory/one call after another" {
 
 /// `later` triggers a note, schedules one, and schedules and cancels a third.
 test "laboratory/triggers and schedules" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/triggers and schedules") } {
         let name = new_name()?
         let other = named("features", "Laboratory", name)?
         let _ = laboratory()?.call("later", [text(name)])?
@@ -176,7 +176,7 @@ test "laboratory/triggers and schedules" {
 
 /// `give_up` cancels a note that waits behind a nap, and the note never happens.
 test "laboratory/takes a queued call back" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/takes a queued call back") } {
         let name = new_name()?
         let parts = items(laboratory()?.call("give_up", [text(name)])?)?
         same("the agent", parts[0], text("Laboratory(${text(name)})"))?
@@ -187,12 +187,14 @@ test "laboratory/takes a queued call back" {
 
 /// The two phantoms count on their own, and the second one has another setting.
 test "laboratory/phantoms" {
-    provide { std.sys.Host } { laboratory()?.expect("phantoms", [], "[1, ${2u64 + 1}, \"elsewhere\"]")? }
+    provide { std.sys.Host, Watched("laboratory/phantoms") } {
+        laboratory()?.expect("phantoms", [], "[1, ${2u64 + 1}, \"elsewhere\"]")?
+    }
 }
 
 /// After `duplicate` there are two agents, and each one knows which it is.
 test "laboratory/forks" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/forks") } {
         let lab = laboratory()?
         lab.expect("note", [text("shared")], "1")?
         let words = plain_text(json(lab.call("duplicate", [])?)?).split(" ")
@@ -206,7 +208,7 @@ test "laboratory/forks" {
 
 /// A `Picky` exists only for even numbers.
 test "laboratory/failing constructor" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/failing constructor") } {
         with_id("features", "Picky(4)")?.expect("number", [], "4")?
         has(with_id("features", "Picky(3)")?.stops_with("number", [])?, ["3 is odd"])?
         let lab = laboratory()?
@@ -217,7 +219,7 @@ test "laboratory/failing constructor" {
 
 /// `put` counts the bytes, and `all` returns them. 300 is no byte.
 test "laboratory/vault" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/vault") } {
         let v = agent("Vault")?
         for (byte, count) in [("7", "1"), ("0", "2"), ("255", "3")] { v.expect("put", [byte.clone()], count)? }
         has(v.stops_with("put", ["300"])?, ["300"])?
@@ -227,7 +229,7 @@ test "laboratory/vault" {
 
 /// An `Echo` starts anew for each call, and a `Moment` is another phantom each time.
 test "laboratory/ephemeral agents" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/ephemeral agents") } {
         let e = with_id("features", "Echo()")?
         for _ in 0..2 { e.expect("say", [text("hi")], r#""hi #1""#)? }
 
@@ -241,7 +243,7 @@ test "laboratory/ephemeral agents" {
 
 /// Agents with equal parameters are told apart by their phantom ids.
 test "laboratory/twins" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("laboratory/twins") } {
         let twin = agent("Twin")?
         twin.expect("count", [], "[1, null]")?
         twin.expect("count", [], "[2, null]")?

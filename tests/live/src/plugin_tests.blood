@@ -116,7 +116,7 @@ fn most_batches(agents: [Agent]) -> u64 needs { Machine } fails { Wrong } {
 
 /// Each method of each agent is reported once, and in order.
 test "plugin/reports" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("plugin/reports") } {
         let app = watched()?
         let (a, b) = (named(app, "Counter", new_name()?)?, named(app, "Counter", new_name()?)?)
         for total in ["2", "4", "6"] { a.expect("add", ["2"], total)? }
@@ -130,7 +130,7 @@ test "plugin/reports" {
 /// The same with crashes: between two reports, after the processor's state was saved, and
 /// while a report waits for its answer.
 test "plugin/reports with crashes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("plugin/reports with crashes") } {
         let app = watched()?
         let a = named(app, "Counter", new_name()?)?
         let wanted: Vec<str> = ["new"]

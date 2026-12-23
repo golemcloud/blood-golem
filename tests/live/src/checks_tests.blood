@@ -16,14 +16,14 @@ fn differences(seed: u64) -> Vec<str> needs { Machine } fails { Wrong } {
 /// The files of an agent behave like files on Linux. The same program does the same
 /// operations on both.
 test "checks/files" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("checks/files") } {
         for seed in 1..=20 { same("seed ${seed}", std.text.join(differences(seed)?, "\n"), "")? }
     }
 }
 
 /// Reading a link that leads to a directory fails like reading the directory.
 test "checks/reading a link to a directory" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("checks/reading a link to a directory") } {
         let wrong_ones = differences(179805457403)?
         let known = wrong_ones.len() == 1 && wrong_ones[0].contains("Permission denied") && wrong_ones[0].contains("Is a directory")
         ok("other differences: ${std.text.join(wrong_ones, "\n")}", wrong_ones.is_empty() || known)?
@@ -38,10 +38,10 @@ fn agrees(method: str) needs { Machine } fails { Wrong } {
 }
 
 /// Buckets behave like a map.
-test "checks/buckets" { provide { std.sys.Host } { agrees("bucket")? } }
+test "checks/buckets" { provide { std.sys.Host, Watched("checks/buckets") } { agrees("bucket")? } }
 
 /// Containers behave like a map.
-test "checks/containers" { provide { std.sys.Host } { agrees("container")? } }
+test "checks/containers" { provide { std.sys.Host, Watched("checks/containers") } { agrees("container")? } }
 
 /// The cache behaves like a map.
-test "checks/cache" { provide { std.sys.Host } { agrees("cache")? } }
+test "checks/cache" { provide { std.sys.Host, Watched("checks/cache") } { agrees("cache")? } }

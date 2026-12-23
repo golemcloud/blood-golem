@@ -73,7 +73,7 @@ const FRUITS: str = "an Apple\na pear\napple pie\nAPPLE"
 
 /// It returns the hits, prints the lines, and tells on standard error how many there were.
 test "tools/grep searches" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/grep searches") } {
         let r = tool_with(FRUITS, ["grep", "apple"])?
         is_result("apple", r, r#"[{"line": 3, "text": "apple pie"}]"#)?
         same("the output", r.out, "apple pie\n")?
@@ -92,7 +92,7 @@ test "tools/grep searches" {
 /// No match and an empty pattern are failures of the tool. Golem checks the rules and the
 /// input.
 test "tools/grep fails" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/grep fails") } {
         let r = tool_with(FRUITS, ["grep", "melon"])?
         is_failure("melon", r, "no-match")?
         same("the output", r.out, "")?
@@ -108,7 +108,7 @@ test "tools/grep fails" {
 
 /// Tails, keys with values, aliases, and a command that returns nothing.
 test "tools/grep subcommands" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/grep subcommands") } {
         is_result("a tail", tool_run(["grep", "count", "apple", "--", "an apple", "pear", "--apple"])?, "2")?
         is_result("weights", tool_run(["grep", "count", "apple", "--weight", "a=4", "--weight", "b=5"])?, "9")?
         is_result("minus", tool_run(["grep", "count", "apple", "--weight", "a=4", "--weight", "b=5", "--minus", "3"])?, "6")?
@@ -127,7 +127,7 @@ test "tools/grep subcommands" {
 
 /// `--help` comes from the doc comments.
 test "tools/grep help" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/grep help") } {
         has(golem_ok("features", 120, ["tool", "invoke", "--component", "blood:features", "grep", "--", "--help"])?, [
             "Usage: grep", "It finds words, not regular expressions.", "Counts the lines that match.", "What to look for.",
             "-n, --max-count", "Stops after this many lines.",
@@ -141,7 +141,7 @@ fn lines_of_text() -> str { text("an apple\na pear\nAPPLE pie\napple") }
 
 /// An agent calls `grep` with its typed client, and gets each kind of failure.
 test "tools/typed calls" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/typed calls") } {
         let s = agent("Shell")?
         let hits = r#"[{"line": 1, "text": "an apple"}, {"line": 3, "text": "APPLE pie"}, {"line": 4, "text": "apple"}]"#
         s.expect("count", [text("apple"), r#"["an apple", "pear", "--apple"]"#], "2")?
@@ -159,7 +159,7 @@ test "tools/typed calls" {
 
 /// `printed` returns what the tool prints, and `talk` sends the input piece by piece.
 test "tools/typed streams" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/typed streams") } {
         let s = agent("Shell")?
         s.expect("printed", [lines_of_text(), text("apple")], r#"["> an apple\n> apple\n", "2 of 4 lines\n", true]"#)?
         s.expect("printed", [text("pear"), text("apple")], r#"["", "0 of 1 lines\n", false]"#)?
@@ -169,7 +169,7 @@ test "tools/typed streams" {
 
 /// `flood` sends and receives more than any buffer holds.
 test "tools/flood" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/flood") } {
         let size = 0u64
         for i in 0u64..100000 { size += "line number ${i} of a long text\n".len() }
         agent("Shell")?.expect("flood", ["100000"], "[${size}, 100000]")?
@@ -178,7 +178,7 @@ test "tools/flood" {
 
 /// `many` calls the tool several times at once, and `give_up` stops a call.
 test "tools/many calls and none" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/many calls and none") } {
         let s = agent("Shell")?
         s.expect("many", ["8"], r#"["CALL 0!", "CALL 1!", "CALL 2!", "CALL 3!", "CALL 4!", "CALL 5!", "CALL 6!", "CALL 7!"]"#)?
         has(s.call("give_up", [])?, ["cancel"])?
@@ -201,7 +201,7 @@ fn refuses(tool: str, command: str, params: str, words: [str]) needs { Machine }
 
 /// `list`, `schema` and `about` know what the code of the tools says.
 test "tools/descriptions" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/descriptions") } {
         let b = toolbox()?
         b.expect("differences", [], "[]")?
 
@@ -225,7 +225,7 @@ test "tools/descriptions" {
 
 /// `call` finds a command by its path, and takes a JSON object.
 test "tools/calls with JSON" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/calls with JSON") } {
         calls("grep", "count", r#"{"pattern": "a", "lines": ["a", "ba", "c"]}"#, "2")?
         calls("grep", "count", r#"{"pattern": "a", "weight": [["x", 7]]}"#, "7")?
         calls("grep", "t yell", r#"{"text": "hello"}"#, r#""HELLO!""#)?
@@ -247,7 +247,7 @@ test "tools/calls with JSON" {
 
 /// The caller hears what is wrong with the JSON, the command or the tool.
 test "tools/wrong JSON" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/wrong JSON") } {
         refuses("grep", "text shout", r#"{"text": 5}"#, ["text: expected"])?
         refuses("grep", "text shout", "{}", ["text"])?
         refuses("grep", "text shout", r#"{"text": "a", "loud": true}"#, ["unknown field"])?
@@ -264,7 +264,7 @@ fn with_input(tool: str, command: str, params: str, input: str) -> Vec<str> { [t
 
 /// `run` also returns what the command prints.
 test "tools/runs with input" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/runs with input") } {
         let b = toolbox()?
         b.expect("run", with_input("grep", "", r#"{"pattern":"apple"}"#, "apple pie\npear"),
             r#"["[{\"line\":1,\"text\":\"apple pie\"}]", "apple pie\n", "1 of 2 lines\n"]"#)?
@@ -285,7 +285,7 @@ test "tools/runs with input" {
 /// `Manners` allows 20 letters and adds a "please". `Audit` around it adds the mark "* ",
 /// answers "ping", replaces "secret", and forbids `never`.
 test "tools/manners" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/manners") } {
         calls("say", "often", r#"{"text": "hi"}"#, r#""* hi hi, please""#)?
         calls("say", "often", r#"{"text": "hi", "times": 3}"#, r#""* hi hi hi, please""#)?
         calls("say", "often", r#"{"text": "secret"}"#, r#""* nothing nothing, please""#)?
@@ -300,7 +300,7 @@ test "tools/manners" {
 
 /// The same middleware stands before callers from outside.
 test "tools/middleware on the command line" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/middleware on the command line") } {
         is_result("often", tool_run(["say", "often", "hi"])?, r#""* hi hi, please""#)?
         is_refused("never", tool_run(["say", "never"])?, ["ConstraintViolation", "forbidden"])?
     }
@@ -309,7 +309,7 @@ test "tools/middleware on the command line" {
 /// Arguments of all kinds arrive, from the typed client and from JSON, and so do the
 /// defaults.
 test "tools/arguments through middleware" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/arguments through middleware") } {
         let b = toolbox()?
         b.expect("sign", [r#"["a", "b"]"#], r#"["* Eve/!/evie/x+y/1/a b", "* Bob//me/new/0/a b"]"#)?
         has(b.fails_with("sign", ["[]"])?, ["Refused", "at least 1 values for `words`"])?
@@ -320,7 +320,7 @@ test "tools/arguments through middleware" {
 
 /// A wrong argument and a broken rule stay what they are through both layers.
 test "tools/kinds of failures through middleware" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/kinds of failures through middleware") } {
         refuses("say", "refuse", r#"{"how": "argument"}"#, ["Refused", "a wrong argument"])?
         refuses("say", "refuse", r#"{"how": "rule"}"#, ["AgainstRules", "a broken rule"])?
     }
@@ -328,7 +328,7 @@ test "tools/kinds of failures through middleware" {
 
 /// `NewScale` presents a new command, and calls the old one, in grams.
 test "tools/adapter" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/adapter") } {
         calls("scale", "weigh goods", r#"{"kilos": 3}"#, r#""3000 g of goods""#)?
         calls("scale", "weigh goods", r#"{"kilos": 2, "label": "salt"}"#, r#""2000 g of salt""#)?
         refuses("scale", "weigh", r#"{"grams": 2}"#, ["no command"])?
@@ -337,7 +337,7 @@ test "tools/adapter" {
 
 /// `relay` copies its input, whatever its size, and both layers print something, too.
 test "tools/streams through middleware" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/streams through middleware") } {
         let b = toolbox()?
         b.expect("run", with_input("say", "relay", "{}", "good\nmorning\n"), r#"["\"13\"", "good\nmorning\n", "copied\nwith manners\n"]"#)?
         b.expect("flood", ["3000000"], r#"["\"3000000\"", 3000000]"#)?
@@ -346,7 +346,7 @@ test "tools/streams through middleware" {
 
 /// `measure` reads, replaces, gives up or splits the input, depending on what it says.
 test "tools/inputs that middleware changes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/inputs that middleware changes") } {
         for (input, want) in [("hello", "* 5 bytes"), ("large", "* 3000000 bytes")] {
             let result = items(toolbox()?.call("run", with_input("say", "measure", "{}", input))?)?[0].clone()
             same(input, result, text(text(want)))?
@@ -356,7 +356,7 @@ test "tools/inputs that middleware changes" {
 
 /// An input is used once, has at most 100 bytes, and can be left halfway.
 test "tools/inputs that middleware refuses" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("tools/inputs that middleware refuses") } {
         for (input, words) in [
             ("x".repeat(200), "the input is too long"), ("gone", "used already"), ("used", "used already"),
             ("stop", "cancelled"), ("half", "taken: true"),

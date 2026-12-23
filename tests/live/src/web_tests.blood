@@ -19,7 +19,7 @@ fn is_sent_away(a: Answer) -> bool { a.status == 302 || a.status == 401 || a.sta
 
 /// Painted pictures are files at once, with the headers of `file_headers`.
 test "web/gallery files" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/gallery files") } {
         let at = gallery()?
         same("the number of pictures", paint(at, "sun", "yellow")?, r#""1""#)?
         let sun = get("${at}/pictures/sun.txt")?
@@ -37,7 +37,7 @@ test "web/gallery files" {
 
 /// `visitor` is only for those who signed in.
 test "web/gallery sign in" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/gallery sign in") } {
         let at = gallery()?
         ok("a stranger was let in", is_sent_away(get("${at}/visitor")?))?
         let name = at.split("/")[2].clone()
@@ -50,7 +50,7 @@ const NEWS: str = "https://news.test"
 
 /// Friends may use every page, and one more site only `open`.
 test "web/gallery and other sites" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/gallery and other sites") } {
         let at = gallery()?
         for site in [FRIEND, NEWS] { same("`open`", allowed("${at}/open", site)?, site)? }
         same("`open` for anybody", allowed("${at}/open", "https://evil.test")?, "")?
@@ -62,7 +62,7 @@ test "web/gallery and other sites" {
 
 /// An answer is the same until the agent changes, for two seconds, or never.
 test "web/gallery remembers answers" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/gallery remembers answers") } {
         let at = gallery()?
         let _ = paint(at, "x", "")?
         let first = get("${at}/until-change")?.text()
@@ -79,7 +79,7 @@ test "web/gallery remembers answers" {
 
 /// `until-change` is the same as long as the agent does not change, also for a new agent.
 test "web/first remembered answer" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/first remembered answer") } {
         let at = gallery()?
         let first = get("${at}/until-change")?.text()
         let second = get("${at}/until-change")?.text()
@@ -95,7 +95,7 @@ fn count_at(path: str) -> str needs { Machine } fails { Wrong } { web("POST", pa
 
 /// A request can choose a copy, in the query for a `Print` and in the path for a `Scan`.
 test "web/copies" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/copies") } {
         let name = new_name()?
         let a = unique()?
         let b = unique()?
@@ -119,7 +119,7 @@ fn press(at: str, page: str, language: str) -> Answer needs { Machine } fails { 
 
 /// The whole body is the text, in English or German. An answer is a text, too.
 test "web/press text" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/press text") } {
         let name = new_name()?
         let at = "/press/${name}"
         same_json("three words", press(at, "eins zwei drei", "de")?.text(), r#"{"words": 3, "language": "de"}"#)?
@@ -138,7 +138,7 @@ test "web/press text" {
 
 /// The picture comes back turned around. It is a PNG of at most 1000 bytes.
 test "web/press pictures" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/press pictures") } {
         let at = "/press/${new_name()?}/pictures/one"
         let png: Vec<(str, str)> = [("Content-Type", "image/png")]
         let turned = web("POST", at, png, b"\x01\x02\x00\xff")?
@@ -153,12 +153,14 @@ test "web/press pictures" {
 
 /// The answer is a number up to 100.
 test "web/press ink" {
-    provide { std.sys.Host } { same("the ink", get("/press/${new_name()?}/ink")?.pair(), "200 80")? }
+    provide { std.sys.Host, Watched("web/press ink") } {
+        same("the ink", get("/press/${new_name()?}/ink")?.pair(), "200 80")?
+    }
 }
 
 /// Files come first, in the order of the mount, and the handler gets what is left.
 test "web/site files" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/site files") } {
         let home = get("/site")?
         same("the first page", home.pair(), "200 <h1>Home</h1>\n")?
         same("its header", home.header("x-frame-options"), "DENY")?
@@ -172,7 +174,7 @@ test "web/site files" {
 
 /// It gets the verb, the path and the query as they were sent, and answers with any headers.
 test "web/site handler" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/site handler") } {
         same("no query", get("/site/none")?.body_json()?, r#"["GET","/site/none","no query"]"#)?
         same("an odd request", web("PURGE", "/site/%61?q=%2f+", [], [])?.body_json()?, r#"["PURGE","/site/%61","?q=%2f+"]"#)?
         same("Ada", web("GET", "/site/hello", [("x-name", "Ada")], [])?.pair(), "200 welcome, Ada")?
@@ -196,7 +198,7 @@ test "web/site handler" {
 
 /// `size` takes ten bytes, and `shout` returns five megabytes in capitals.
 test "web/site bodies" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/site bodies") } {
         same("ten", web("POST", "/site/size", [], "x".repeat(10))?.pair(), "200 10 bytes")?
         same("eleven", web("POST", "/site/size", [], "x".repeat(11))?.pair(), "413 more than 10 bytes")?
         same("none", get("/site/size")?.pair(), "200 0 bytes")?
@@ -210,7 +212,7 @@ test "web/site bodies" {
 
 /// `shout` sends each part back as soon as it is there.
 test "web/site answers while the request goes on" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/site answers while the request goes on") } {
         let fd = connect(suite()?.custom)?
         defer std.sys.Net.close_quiet(move fd)
         servers.send(fd, "POST /site/shout HTTP/1.1\r\nHost: ${host("features")?}\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n")?
@@ -230,7 +232,7 @@ test "web/site answers while the request goes on" {
 
 /// CORS comes from the mount, and the OpenAPI document of the router is below it.
 test "web/site for other sites, and its document" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/site for other sites, and its document") } {
         same("a friend", allowed("/site/hello", "https://friends.test")?, "https://friends.test")?
         same("anybody", allowed("/site/hello", "https://evil.test")?, "")?
         let a = get("/openapi.json")?
@@ -241,7 +243,7 @@ test "web/site for other sites, and its document" {
 
 /// `/mirror` sends requests back to those who have signed in.
 test "web/mirror" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("web/mirror") } {
         ok("a stranger was let in", is_sent_away(web("POST", "/mirror/x", [], "hi")?))?
         let a = web("POST", "/mirror/x", [("X-Test-Auth", ADA)], b"\x00\xff")?
         ok("status ${a.status}, body ${std.enc.hex_str(a.body)}", a.status == 201 && a.body == b"\x00\xff".to_vec())?

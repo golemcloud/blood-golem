@@ -7,7 +7,7 @@ fn entry(note: str, by: u64) -> str { "{ note: ${text(note)}, by: ${by}, tags: [
 
 /// `add` returns the sum of all steps, `log` the last steps, and `clear` starts again.
 test "counter/adds and remembers" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("counter/adds and remembers") } {
         let c = counter()?
         c.expect("total", [], "0")?
         c.expect("add", ["2"], "2")?
@@ -25,7 +25,7 @@ test "counter/adds and remembers" {
 
 /// The largest step is 1000. An entry can also be blocked, always or until a number.
 test "counter/failures have types" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("counter/failures have types") } {
         let c = counter()?
         c.expect("add", ["1000"], "1000")?
         same_json("add", c.fails_with("add", ["1001"])?, r#"{"limit": 1000}"#)?
@@ -40,7 +40,7 @@ test "counter/failures have types" {
 
 /// `fan_out(5)` adds 5 and 10 to two others at once, then 5 to the first one again.
 test "counter/fan out adds to two others" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("counter/fan out adds to two others") } {
         let name = new_name()?
         let c = named("counter", "Counter", name)?
         c.expect("fan_out", ["5"], "${5u64 + 10 + 10}")?
@@ -55,12 +55,12 @@ test "counter/fan out adds to two others" {
 
 /// Golem fills in the caller, which is the developer here.
 test "counter/knows the caller" {
-    provide { std.sys.Host } { counter()?.expect("who", [], r#""golem user""#)? }
+    provide { std.sys.Host, Watched("counter/knows the caller") } { counter()?.expect("who", [], r#""golem user""#)? }
 }
 
 /// `add`, `total` and `log` have routes below /counters/{name}. A u64 is a text in JSON.
 test "counter/http routes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("counter/http routes") } {
         let at = "/counters/${new_name()?}"
         let sums = [("1", "1"), ("2", "3"), ("3", "6")]
         for (by, sum) in sums { same("add", add_by_http(at, by)?.body_json()?, text(sum))? }
@@ -82,7 +82,7 @@ fn add_by_http(at: str, by: str) -> Answer needs { Machine } fails { Wrong } {
 
 /// Golem saves the state as JSON after each third invocation. `new` is the first one.
 test "counter/snapshots every third call" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("counter/snapshots every third call") } {
         let c = counter()?
         for _ in 0..6 { let _ = c.call("add", ["1"])? }
         settles("the totals in the snapshots", 30, "2 5") { totals_in_snapshots(c)? }?

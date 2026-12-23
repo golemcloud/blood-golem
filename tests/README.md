@@ -19,7 +19,8 @@ of its own, on free ports and with its own data, and touches no other one.
 
 A line begins with `PASS`, `FAIL`, `SKIPPED`, `KNOWN` for a failure that is a known bug of Golem, or
 `FIXED` when such a bug is gone. The exit code is 0, or 1 after a failure. `tests/.work/logs` keeps
-what each test did, and `tests/.work/server.log` what Golem says.
+what each test did, and `tests/.work/server.log` what Golem says. Each line appears as soon as its test
+ends, and `tail -f tests/.work/progress.log` follows a run from elsewhere. Ctrl-C ends a run and cleans up.
 
 **Databases.** Docker runs Postgres, MySQL and Ignite. To use others, set `TEST_POSTGRES`,
 `TEST_MYSQL` and `TEST_IGNITE` to addresses like `postgres://blood@127.0.0.1:5432/postgres`,
@@ -27,8 +28,8 @@ what each test did, and `tests/.work/server.log` what Golem says.
 have to be these, Ignite needs `TZ=UTC`, and MySQL needs its client on `PATH` or in `$MYSQL`. Without
 Docker and an address, the tests of a database are skipped.
 
-**Adding a test.** Put a `test "GROUP/NAME"` into `tests/live/src/GROUP_tests.blood`, and a new group
-into `groups()` in `main.blood`. Take what you expect from the documentation of the example, not from
+**Adding a test.** Put a `test "GROUP/NAME"` into `tests/live/src/GROUP_tests.blood`, which provides
+`std.sys.Host, Watched("GROUP/NAME")`, and a new group into `groups()` in `main.blood`. Take what you expect from the documentation of the example, not from
 its output. `agent("Laboratory")?` is a new agent of examples/features, and `expect`, `fails_with` and
 `stops_with` call it. Wait with `until` or `settles` instead of sleeping. `known_bug` names the ticket
 of a bug in Golem.

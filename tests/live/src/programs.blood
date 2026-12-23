@@ -114,12 +114,14 @@ pub fn Running.finish(r: Running) -> Ended needs { Machine } fails { Wrong } {
     Ended { code, out, err }
 }
 
-/// Ends a program that nobody waits for any more.
-pub fn Running.stop(r: Running) needs { Machine } {
-    if r.has_ended() { return }
+/// Ends a program that nobody waits for any more. Returns whether it was still running.
+pub fn Running.stop(r: Running) -> bool needs { Machine } {
+    if r.has_ended() { return false }
     let pid = std.text.parse_u64(peek("${r.place}/pid").trim()) ?? 0
     // Something else can have the number by now.
-    if peek("/proc/${pid}/cmdline").starts_with("timeout") { std.sys.Process.kill(pid, 15) catch { _ => () } }
+    if !peek("/proc/${pid}/cmdline").starts_with("timeout") { return false }
+    std.sys.Process.kill(pid, 15) catch { _ => () }
+    true
 }
 
 /// Runs a program to its end, whatever its exit code is.

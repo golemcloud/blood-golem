@@ -41,7 +41,7 @@ fn full_order() -> Agent needs { Machine } fails { Wrong } {
 
 /// Nobody is asked to pay for an empty order.
 test "readme/empty order" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("readme/empty order") } {
         let before = call_backs()?.len()
         let o = order()?
         same("checkout", o.fails_with("checkout", [])?, r#""Empty""#)?
@@ -54,7 +54,7 @@ test "readme/empty order" {
 
 /// `Pieces` is a number from 1 to 100. Golem refuses others before the code runs.
 test "readme/too many pieces" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("readme/too many pieces") } {
         let o = order()?
         for (pieces, words) in [("101", "above maximum 100"), ("0", "below minimum 1")] {
             has(o.stops_with("add", [text("lamp"), pieces.clone()])?, [words.clone()])?
@@ -68,7 +68,7 @@ test "readme/too many pieces" {
 
 /// `POST /orders/o-1/checkout` answers when the payment service has called the webhook.
 test "readme/checkout" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("readme/checkout") } {
         let o = full_order()?
         let before = call_backs()?.len()
         let paid = o.start("checkout", [])?
@@ -81,7 +81,7 @@ test "readme/checkout" {
 
 /// The agent can crash in between, and the caller still gets the receipt.
 test "readme/checkout with a crash" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("readme/checkout with a crash") } {
         let o = full_order()?
         let before = call_backs()?.len()
         let paid = o.start("checkout", [])?

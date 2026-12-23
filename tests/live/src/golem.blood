@@ -8,8 +8,13 @@ pub fn golem(app: str, limit: u64, args: [str]) -> Ended needs { Machine } fails
 
 /// The same for a command that has to succeed. Returns what it prints.
 pub fn golem_ok(app: str, limit: u64, args: [str]) -> str needs { Machine } fails { Wrong } {
-    let e = golem(app, limit, args)?
-    if e.code != 0 { fail wrong("golem ${short(std.text.join(args.to_vec(), " "), 400)} ended with ${e.code}:\n${short(e.out, 3000)}${short(e.err, 3000)}") }
+    succeeded(begin_golem(app, limit, args)?)?
+}
+
+/// Waits for a program that has to succeed. Returns what it prints.
+fn succeeded(r: Running) -> str needs { Machine } fails { Wrong } {
+    let e = r.finish()?
+    if e.code != 0 { fail wrong("${short(r.line, 400)} ended with ${e.code}:\n${short(e.out, 3000)}${short(e.err, 3000)}") }
     e.out
 }
 
@@ -134,7 +139,7 @@ pub fn Call.value(c: Call) -> str needs { Machine } fails { Wrong } {
 
 pub fn Call.is_running(c: Call) -> bool needs { Machine } { !c.running.has_ended() }
 
-pub fn Call.stop(c: Call) needs { Machine } { c.running.stop() }
+pub fn Call.stop(c: Call) needs { Machine } { let _ = c.running.stop() }
 
 /// The failure that the method declares, as JSON.
 pub fn Call.failure(c: Call) -> str needs { Machine } fails { Wrong } {
@@ -148,7 +153,7 @@ pub fn Call.failure(c: Call) -> str needs { Machine } fails { Wrong } {
 
 /// Asks for the result of the same invocation, after a crash. There are `limit` seconds.
 pub fn Call.again(c: Call, limit: u64) -> Call needs { Machine } fails { Wrong } {
-    c.running.stop()
+    let _ = c.running.stop()
     let running = invoke(c.agent, c.words, c.key, limit)?
     Call { agent: c.agent.clone(), words: c.words.clone(), key: c.key.clone(), running }
 }
@@ -201,7 +206,7 @@ pub fn Agent.reaches(a: Agent, number: u64) needs { Machine } fails { Wrong } {
     until("entry ${number} in the log of ${a.id}", 120) {
         let look = begin_golem(a.app, 120, ["--format", "json", "agent", "oplog", "--from", "${number}", "--", a.id.clone()])?
         until("an answer about the log", 120) { look.has_ended() || look.has_printed() }?
-        look.stop()
+        let _ = look.stop()
         look.has_printed()
     }?
 }

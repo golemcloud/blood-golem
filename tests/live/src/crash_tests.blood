@@ -10,7 +10,7 @@ fn crash_during(c: Call) needs { Machine } fails { Wrong } {
 
 /// A durable step does not run again: its UUID stays. The state is still there, too.
 test "crash/durable step" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/durable step") } {
         let lab = laboratory()?
         lab.expect("note", [text("before")], "1")?
         let step = lab.start("step", [text("once"), r#"Duration("PT15S")"#])?
@@ -29,7 +29,7 @@ test "crash/durable step" {
 /// An agent goes on after failures that it has recorded. One that a failure has stopped
 /// needs a revert, as without a crash.
 test "crash/failed steps" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/failed steps") } {
         let stopped = laboratory()?
         stopped.expect("note", [text("before")], "1")?
         let _ = stopped.stops_with("brittle", [])?
@@ -49,7 +49,7 @@ test "crash/failed steps" {
 
 /// A webhook from before the crash still works after it.
 test "crash/webhook" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/webhook") } {
         let lab = laboratory()?
         let waiting = lab.start("listen", [])?
         let address = webhook_address(lab)?
@@ -65,7 +65,7 @@ test "crash/webhook" {
 
 /// The attempts before the crash count, and do not run again.
 test "crash/attempts" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/attempts") } {
         let s = stubborn()?
         // Golem writes its log when the agent sleeps, which it does for more than 10 seconds.
         let insisting = s.start("insist", ["3", "12000"])?
@@ -80,7 +80,7 @@ test "crash/attempts" {
 /// Each number of a stream between two agents arrives once. The sender can even have lost
 /// another reader before: GOL-2372.
 test "crash/stream between agents" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/stream between agents") } {
         let name = new_name()?
         let l = named("features", "Listener", name)?
         let s = named("features", "Streamer", name)?
@@ -101,7 +101,7 @@ test "crash/stream between agents" {
 /// Agents that have waited for a stream next to other things recover, also when a number
 /// arrived that they did not read: GOL-2373.
 test "crash/waiting next to a stream" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/waiting next to a stream") } {
         let all: Vec<Agent> = []
         for (method, args) in [("juggle", ["60", "10", "10"].to_vec()), ("leave_early", ["50"].to_vec()), ("leave_early", ["2000"].to_vec())] {
             let r = agent("Relay")?
@@ -115,7 +115,7 @@ test "crash/waiting next to a stream" {
 
 /// A reader and a writer of durable streams go on where they were.
 test "crash/durable streams" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/durable streams") } {
         let p = pipe()?
         let (from, to) = ("${p}/count/60/invocations/a", "${p}/total/invocations/b")
         let _ = put("${from}?pause=250")?
@@ -137,7 +137,7 @@ test "crash/durable streams" {
 
 /// Input and output of a tool survive.
 test "crash/tool" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/tool") } {
         let s = agent("Shell")?
         let lines = 20000u64
         let flood = s.start("flood", ["${lines}"])?
@@ -151,7 +151,7 @@ test "crash/tool" {
 
 /// The same with middleware around the tool.
 test "crash/tool with middleware" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Watched("crash/tool with middleware") } {
         let t = agent("Toolbox")?
         let flood = t.start("flood", ["60000000"])?
         t.reaches(1500)?
