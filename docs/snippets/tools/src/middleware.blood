@@ -1,0 +1,121 @@
+/// Middleware: what stands between a tool and its callers. `golem.yaml` puts
+/// `Journal` and `Budget` around the tool `words`, and `KiloShipping` around the
+/// tool `shipping`.
+namespace docs_tools;
+
+// snippet: budget
+/// What one call of `words top` may ask for. `golem.yaml` sets it.
+@derive(golem.Schema)
+pub struct Allowance {
+    /// The most words that one call may print.
+    pub most: u32,
+}
+
+/// Keeps the answers of `words` short.
+@golem.Middleware(version: "1.0.0")
+@derive(golem.Middleware)
+pub service Budget {
+    /// Refuses a limit above the allowance, and passes the streams on.
+    fn top(
+        mut io: golem.Io,
+        next: Words.Client,
+        installed: golem.Installed<Allowance>,
+        limit: u32,
+        all: bool,
+        ignore_case: bool,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+    ) -> Vec<Frequency> fails { golem.Cancelled, golem.ConstraintViolation, golem.RemoteError, golem.InputFailed, NoWords }
+}
+
+layer Budget.Live: Budget needs { golem.Api } {
+    fn top(
+        mut io: golem.Io,
+        next: Words.Client,
+        installed: golem.Installed<Allowance>,
+        limit: u32,
+        all: bool,
+        ignore_case: bool,
+        mut stdin: golem.Input,
+        mut stdout: golem.Output,
+    ) -> Vec<Frequency> fails { golem.Cancelled, golem.ConstraintViolation, golem.RemoteError, golem.InputFailed, NoWords } {
+        let most = installed.settings.most
+        if all || limit > most {
+            fail golem.ConstraintViolation { reason: "`${installed.tool} ${installed.command}` prints at most ${most} words" }
+        }
+
+        // The input goes on as it is: nothing may read it before `start_from`.
+        let run = next.top_call(.Some(limit), false, ignore_case).start_from(mut stdin)?
+        defer golem.ToolRun.close(move run)
+        let stderr = golem.Output.nowhere()
+        defer golem.Output.close(move stderr)
+        run.pipe(mut io, mut stdout, mut stderr)?
+        // With two failures, `wait` gives `golem.OneOf2`, in the order of their names.
+        match run.wait(mut io)? {
+            .Ok(shown) => shown,
+            .Err(.First(e)) => fail e,
+            .Err(.Second(e)) => fail e,
+        }
+    }
+}
+// end: budget
+
+// snippet: journal
+/// What the journal writes in front of each line.
+@derive(golem.Schema)
+pub struct JournalSettings { pub prefix: str }
+
+/// Writes each call of any tool to the log of the agent that makes it.
+@golem.Middleware(version: "1.0.0")
+@derive(golem.Middleware)
+pub service Journal {
+    fn handle(mut io: golem.Io, mut call: golem.WrappedCall, installed: golem.Installed<JournalSettings>)
+        fails { golem.Cancelled }
+}
+
+layer Journal.Live: Journal needs { golem.Api, std.Log } {
+    fn handle(mut io: golem.Io, mut call: golem.WrappedCall, installed: golem.Installed<JournalSettings>)
+        fails { golem.Cancelled }
+    {
+        let prefix = installed.settings.prefix
+        std.Log.info("${prefix}${call.tool} ${call.command}: started")
+        // Makes the call below. Its result and its output go to the caller.
+        call.forward(mut io)?
+        std.Log.info("${prefix}${call.tool} ${call.command}: ${call.failure() ?? "done"}")
+    }
+}
+// end: journal
+
+// snippet: adapter
+/// An old tool, which only knows grams and cents.
+@golem.Tool(version: "1.0.0")
+@derive(golem.Tool)
+pub service Shipping {
+    /// What it costs to send a parcel, in cents.
+    fn quote(grams: u32) -> u32
+}
+
+layer Shipping.Live: Shipping needs { golem.Api } {
+    fn quote(grams: u32) -> u32 { 500 + grams / 100 }
+}
+
+/// Shows `shipping` 2.0.0 to its callers, in kilograms and euros.
+@golem.Middleware(version: "1.0.0", presents: "shipping", presents_version: "2.0.0")
+@derive(golem.Middleware)
+pub service KiloShipping {
+    /// What it costs to send a parcel.
+    @golem.command(path: "quote parcel", read_only: true)
+    @golem.arg.doc(kilos: "The weight of the parcel.")
+    fn quote(mut io: golem.Io, next: Shipping.Client, kilos: u32) -> str
+        fails { golem.Cancelled, golem.RemoteError }
+}
+
+layer KiloShipping.Live: KiloShipping needs { golem.Api } {
+    fn quote(mut io: golem.Io, next: Shipping.Client, kilos: u32) -> str
+        fails { golem.Cancelled, golem.RemoteError }
+    {
+        let cents = next.quote(mut io, kilos * 1000)?
+        "${cents / 100}.${if cents % 100 < 10 { "0" } else { "" }}${cents % 100} EUR"
+    }
+}
+// end: adapter

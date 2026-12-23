@@ -1,0 +1,61 @@
+/// Accounts in MySQL, with exact amounts of money.
+namespace docs_tools;
+
+@derive(golem.Schema, Eq, Show)
+pub struct LedgerTrouble { pub why: str }
+
+// snippet: ledger
+@derive(golem.Agent)
+pub service Ledger {
+    fn new(name: str) -> u64
+
+    fn open(state: u64) fails { LedgerTrouble }
+
+    /// Moves an amount such as `"12.50"` from one account to the other, in one transaction.
+    fn transfer(state: u64, from: str, to: str, amount: str) fails { LedgerTrouble }
+
+    /// The sum of an account, exact to the cent.
+    fn balance(state: u64, account: str) -> str fails { LedgerTrouble }
+
+    /// How many entries an account has.
+    fn entries(state: u64, account: str) -> i64 fails { LedgerTrouble }
+}
+
+fn ledger_trouble(e: sql.Error) -> LedgerTrouble needs { golem.sql.Mysql } {
+    LedgerTrouble { why: match golem.sql.Mysql.last_problem() { .Some(p) => p.text(), .None => std.text.show(e) } }
+}
+
+/// Two entries that add up to zero. `golem.sql.Mysql` sends the amount as a
+/// `decimal`, which Blood's `sql` package has no type for.
+fn book_both(tx: u64, from: str, to: str, amount: str) needs { golem.sql.Mysql } fails { golem.sql.Problem } {
+    let text = "insert into docs_entries (account, amount) values (?, ?), (?, -1 * ?)"
+    let _ = golem.sql.Mysql.execute(.In(tx), text, [.Text(to.clone()), .Decimal(amount.clone()), .Text(from.clone()), .Decimal(amount.clone())])?
+}
+
+pub layer Ledger.Live: Ledger needs { golem.Api, sql.Db, golem.sql.Mysql } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn open(state: u64) fails { LedgerTrouble } {
+        let _ = sql"create table if not exists docs_entries (account varchar(64) not null, amount decimal(12, 2) not null)".exec() catch {
+            e => fail ledger_trouble(e)
+        }
+    }
+
+    fn transfer(state: u64, from: str, to: str, amount: str) fails { LedgerTrouble } {
+        sql.tx { mut tx =>
+            book_both(tx.id(), from, to, amount) catch { p => fail p.kind() }
+        } catch { e => fail ledger_trouble(e) }
+    }
+
+    fn balance(state: u64, account: str) -> str fails { LedgerTrouble } {
+        let answer = golem.sql.Mysql.query(.Auto, "select coalesce(sum(amount), 0) from docs_entries where account = ?", [.Text(account.clone())]) catch {
+            p => fail LedgerTrouble { why: p.text() }
+        }
+        match answer.rows[0][0] { .Decimal(digits) => digits.clone(), other => std.text.show(other) }
+    }
+
+    fn entries(state: u64, account: str) -> i64 fails { LedgerTrouble } {
+        sql"select count(*) from docs_entries where account = ${account}".scalar<i64>() catch { e => fail ledger_trouble(e) }
+    }
+}
+// end: ledger

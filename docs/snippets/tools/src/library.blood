@@ -1,0 +1,172 @@
+/// A library that keeps its books in Postgres.
+namespace docs_tools;
+
+/// What can go wrong in the library.
+@derive(golem.Schema, Eq, Show)
+pub enum LibraryError {
+    /// There is a book with this title already.
+    Taken,
+    Unknown,
+    /// All copies are out.
+    Out,
+    Trouble { why: str },
+}
+
+// snippet: library
+@derive(golem.Agent)
+pub service Library {
+    fn new(name: str) -> u64
+
+    /// Creates the tables, and returns how many changes were new.
+    fn open(state: u64) -> u64 fails { LibraryError }
+
+    fn add(state: u64, book: Book) fails { LibraryError }
+    fn find(state: u64, title: str) -> Option<Book> fails { LibraryError }
+
+    /// Lends a copy in one transaction, and returns how many are left.
+    fn lend(state: u64, title: str, reader: str) -> i64 fails { LibraryError }
+
+    /// The same, with a pause in the middle of the transaction. When a crash undoes
+    /// the transaction, it begins again.
+    fn lend_slowly(mut cx: golem.Cx<u64>, title: str, reader: str, pause_ms: u64) -> i64
+        fails { golem.Cancelled, LibraryError }
+
+    /// Lends each book that has a copy left, all in one transaction.
+    fn lend_all(state: u64, titles: Vec<str>, reader: str) -> Vec<bool> fails { LibraryError }
+
+    /// The titles, read in parts.
+    fn titles(state: u64) -> Vec<str> fails { LibraryError }
+
+    /// Sets and reads a price as an exact decimal number, such as `"12.50"`.
+    fn set_price(state: u64, title: str, price: str) fails { LibraryError }
+    fn price(state: u64, title: str) -> Option<str> fails { LibraryError }
+}
+// end: library
+
+// snippet: trouble
+/// Turns an error of Blood's `sql` package into one of the library. The words of
+/// the database say more, so they go along.
+fn trouble(e: sql.Error) -> LibraryError needs { golem.sql.Postgres } {
+    match e {
+        .UniqueViolation => .Taken,
+        .NotFound => .Unknown,
+        .Constraint => .Out,
+        _ => .Trouble { why: match golem.sql.Postgres.last_problem() {
+            .Some(p) => "${std.text.show(e)}: ${p.text()}",
+            .None => std.text.show(e),
+        } },
+    }
+}
+// end: trouble
+
+fn problem(p: golem.sql.Problem) -> LibraryError { .Trouble { why: p.text() } }
+
+// snippet: retry-body
+/// One attempt of `lend_slowly`. The errors of the database are a value here,
+/// because `sql.tx_retry` looks at them to decide whether to begin again.
+fn lend_after_pause(
+    mut tx: sql.Tx,
+    mut io: golem.Io,
+    title: str,
+    reader: str,
+    pause_ms: u64,
+) -> Result<i64, sql.Error> needs { sql.Db, golem.Api } fails { golem.Cancelled } {
+    let left = try {
+        let _ = tx.exec(sql"insert into docs_loans (book, reader) select id, ${reader} from docs_books where title = ${title}")?
+        tx.scalar<i64>(sql"update docs_books set copies = copies - 1 where title = ${title} returning copies")?
+    } catch { e => return .Err(e) }
+    golem.sleep(mut io, std.time.millis(pause_ms.to_i64()))?
+    .Ok(left)
+}
+// end: retry-body
+
+// snippet: within
+/// Runs the library code, which only knows `sql.Db`, inside the transaction `tx`.
+/// Blood cannot compile the `provide` directly inside the closure of `sql.tx`.
+fn lend_all_within(tx: u64, titles: Vec<str>, reader: str) -> Vec<bool> needs { sql.Db } {
+    provide { golem.sql.Within(tx) } { lend_all(titles, reader) }
+}
+// end: within
+
+pub layer Library.Live: Library needs { golem.Api, sql.Db, golem.sql.Postgres } {
+    fn new(name: str) -> u64 { 0 }
+
+    // snippet: plain
+    fn open(state: u64) -> u64 fails { LibraryError } { sql.migrate(CHANGES) catch { e => fail trouble(e) } }
+
+    fn add(state: u64, book: Book) fails { LibraryError } {
+        let _ = Book.insert(book) catch { e => fail trouble(e) }
+    }
+
+    fn find(state: u64, title: str) -> Option<Book> fails { LibraryError } {
+        sql"select id, title, copies from docs_books where title = ${title}".query_opt<Book>() catch {
+            e => fail trouble(e)
+        }
+    }
+    // end: plain
+
+    // snippet: tx
+    fn lend(state: u64, title: str, reader: str) -> i64 fails { LibraryError } {
+        sql.tx { mut tx =>
+            let _ = tx.exec(sql"insert into docs_loans (book, reader) select id, ${reader} from docs_books where title = ${title}")?
+            tx.scalar<i64>(sql"update docs_books set copies = copies - 1 where title = ${title} returning copies")?
+        } catch { e => fail trouble(e) }
+    }
+    // end: tx
+
+    // snippet: tx-retry
+    fn lend_slowly(mut cx: golem.Cx<u64>, title: str, reader: str, pause_ms: u64) -> i64
+        fails { golem.Cancelled, LibraryError }
+    {
+        // Up to 3 attempts. A crash in the middle makes the next statement fail
+        // with `sql.Error.Busy`, and then it begins again.
+        sql.tx_retry(3) { mut tx => lend_after_pause(mut tx, mut cx.io, title, reader, pause_ms)? } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail trouble(e),
+        }
+    }
+    // end: tx-retry
+
+    // snippet: lend-all
+    fn lend_all(state: u64, titles: Vec<str>, reader: str) -> Vec<bool> fails { LibraryError } {
+        sql.tx { mut tx => lend_all_within(tx.id(), titles, reader) } catch { e => fail trouble(e) }
+    }
+    // end: lend-all
+
+    // snippet: stream
+    fn titles(state: u64) -> Vec<str> fails { LibraryError } {
+        let rows = golem.sql.Postgres.stream(.Auto, "select title from docs_books order by title", []) catch {
+            p => fail problem(p)
+        }
+        defer golem.sql.PostgresStream.close(move rows)
+
+        let out: Vec<str> = []
+        while (rows.next() catch { p => fail problem(p) }) is .Some(part) {
+            for row in part.rows { out.push(row[0].text() ?? "") }
+        }
+        out
+    }
+    // end: stream
+
+    // snippet: exact
+    fn set_price(state: u64, title: str, price: str) fails { LibraryError } {
+        let changed = golem.sql.Postgres.execute(
+            .Auto,
+            "update docs_books set price = $1 where title = $2",
+            [.Numeric(price.clone()), .Text(title.clone())],
+        ) catch { p => fail problem(p) }
+        if changed == 0 { fail LibraryError.Unknown }
+    }
+
+    fn price(state: u64, title: str) -> Option<str> fails { LibraryError } {
+        let answer = golem.sql.Postgres.query(.Auto, "select price from docs_books where title = $1", [.Text(title.clone())]) catch {
+            p => fail problem(p)
+        }
+        if answer.rows.is_empty() { fail LibraryError.Unknown }
+        match answer.rows[0][0] {
+            .Numeric(digits) => .Some(digits.clone()),
+            _ => .None,
+        }
+    }
+    // end: exact
+}
