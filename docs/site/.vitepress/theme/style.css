@@ -1,0 +1,610 @@
+/*
+ * The look of the site: warm paper and ink, with the dark red of dried blood for what matters.
+ * Rules instead of cards, like the lines of an operation log. Only system fonts.
+ */
+
+:root {
+  --bg-serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', P052, Georgia, 'Noto Serif', serif;
+
+  --vp-font-family-base: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Liberation Sans', Arial, sans-serif;
+  --vp-font-family-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+
+  --blood: #9b1c1c;
+  --blood-deep: #761212;
+  --blood-faint: rgba(155, 28, 28, 0.08);
+  --ink: #241a18;
+  --rule: #e0d5c8;
+
+  --vp-c-bg: #fbf8f3;
+  --vp-c-bg-alt: #f4eee5;
+  --vp-c-bg-elv: #fffdf9;
+  --vp-c-bg-soft: #f1e9de;
+
+  --vp-c-text-1: #241a18;
+  --vp-c-text-2: #5a4b45;
+  --vp-c-text-3: #857367;
+
+  --vp-c-divider: #e3d9cd;
+  --vp-c-gutter: #e3d9cd;
+  --vp-c-border: #d6c8b8;
+
+  --vp-c-brand-1: #9b1c1c;
+  --vp-c-brand-2: #7f1616;
+  --vp-c-brand-3: #9b1c1c;
+  --vp-c-brand-soft: rgba(155, 28, 28, 0.1);
+
+  --vp-c-default-1: #8a7a70;
+  --vp-c-default-2: #ddd2c4;
+  --vp-c-default-3: #e8dfd3;
+  --vp-c-default-soft: rgba(120, 100, 85, 0.1);
+
+  --vp-c-tip-1: #1f5f5b;
+  --vp-c-tip-2: #1a504d;
+  --vp-c-tip-3: #1f5f5b;
+  --vp-c-tip-soft: rgba(31, 95, 91, 0.09);
+
+  --vp-c-warning-1: #8a5a00;
+  --vp-c-warning-2: #74500a;
+  --vp-c-warning-3: #8a5a00;
+  --vp-c-warning-soft: rgba(170, 120, 20, 0.12);
+
+  --vp-c-danger-1: #9b1c1c;
+  --vp-c-danger-2: #7f1616;
+  --vp-c-danger-3: #9b1c1c;
+  --vp-c-danger-soft: rgba(155, 28, 28, 0.09);
+
+  --vp-code-bg: rgba(120, 90, 70, 0.1);
+  --vp-code-color: #7a1a1a;
+  --vp-code-block-bg: #f5efe6;
+  --vp-code-block-divider-color: #e0d5c8;
+  --vp-code-copy-code-bg: #ede5da;
+  --vp-code-copy-code-hover-bg: #e6dccf;
+  --vp-code-lang-color: #857367;
+  --vp-code-line-highlight-color: rgba(155, 28, 28, 0.08);
+
+  --vp-button-brand-bg: #9b1c1c;
+  --vp-button-brand-border: #9b1c1c;
+  --vp-button-brand-text: #fffaf3;
+  --vp-button-brand-hover-bg: #7f1616;
+  --vp-button-brand-hover-border: #7f1616;
+  --vp-button-brand-hover-text: #fffaf3;
+  --vp-button-brand-active-bg: #6a1212;
+  --vp-button-alt-bg: transparent;
+  --vp-button-alt-border: #c9b9a7;
+  --vp-button-alt-text: #241a18;
+  --vp-button-alt-hover-bg: #f1e9de;
+  --vp-button-alt-hover-border: #9b1c1c;
+  --vp-button-alt-hover-text: #241a18;
+
+  --vp-nav-bg-color: #fbf8f3;
+  --vp-sidebar-bg-color: #f6f1e9;
+  --vp-local-search-bg: #fbf8f3;
+  --vp-local-search-result-bg: #fffdf9;
+  --vp-local-search-highlight-bg: #9b1c1c;
+  --vp-local-search-highlight-text: #fffaf3;
+
+  --vp-custom-block-tip-bg: var(--vp-c-tip-soft);
+  --vp-custom-block-info-bg: var(--vp-c-default-soft);
+  --vp-custom-block-warning-bg: var(--vp-c-warning-soft);
+  --vp-custom-block-danger-bg: var(--vp-c-danger-soft);
+}
+
+.dark {
+  --blood: #ef7d70;
+  --blood-deep: #f6a094;
+  --blood-faint: rgba(239, 125, 112, 0.1);
+  --ink: #ece3dc;
+  --rule: #352b2b;
+
+  --vp-c-bg: #151112;
+  --vp-c-bg-alt: #1b1617;
+  --vp-c-bg-elv: #211b1c;
+  --vp-c-bg-soft: #241d1e;
+
+  --vp-c-text-1: #ece3dc;
+  --vp-c-text-2: #bfb0a7;
+  --vp-c-text-3: #8f8079;
+
+  --vp-c-divider: #2e2526;
+  --vp-c-gutter: #0e0b0b;
+  --vp-c-border: #3e3233;
+
+  --vp-c-brand-1: #ef7d70;
+  --vp-c-brand-2: #f6a094;
+  --vp-c-brand-3: #b8342a;
+  --vp-c-brand-soft: rgba(239, 125, 112, 0.14);
+
+  --vp-c-default-1: #a8988f;
+  --vp-c-default-2: #3a3031;
+  --vp-c-default-3: #2d2425;
+  --vp-c-default-soft: rgba(190, 170, 160, 0.1);
+
+  --vp-c-tip-1: #7cc0b6;
+  --vp-c-tip-2: #9ad0c8;
+  --vp-c-tip-3: #2f6f68;
+  --vp-c-tip-soft: rgba(124, 192, 182, 0.1);
+
+  --vp-c-warning-1: #dcb862;
+  --vp-c-warning-2: #e8c97f;
+  --vp-c-warning-3: #8a6b1c;
+  --vp-c-warning-soft: rgba(220, 184, 98, 0.12);
+
+  --vp-c-danger-1: #ef7d70;
+  --vp-c-danger-2: #f6a094;
+  --vp-c-danger-3: #b8342a;
+  --vp-c-danger-soft: rgba(239, 125, 112, 0.12);
+
+  --vp-code-bg: rgba(220, 190, 175, 0.1);
+  --vp-code-color: #f2a296;
+  --vp-code-block-bg: #1d1718;
+  --vp-code-block-divider-color: #2e2526;
+  --vp-code-copy-code-bg: #2a2223;
+  --vp-code-copy-code-hover-bg: #332a2b;
+  --vp-code-lang-color: #8f8079;
+  --vp-code-line-highlight-color: rgba(239, 125, 112, 0.1);
+
+  --vp-button-brand-bg: #b8342a;
+  --vp-button-brand-border: #b8342a;
+  --vp-button-brand-text: #fff6f0;
+  --vp-button-brand-hover-bg: #cc4437;
+  --vp-button-brand-hover-border: #cc4437;
+  --vp-button-brand-hover-text: #fff6f0;
+  --vp-button-brand-active-bg: #a12c23;
+  --vp-button-alt-border: #4a3c3d;
+  --vp-button-alt-text: #ece3dc;
+  --vp-button-alt-hover-bg: #241d1e;
+  --vp-button-alt-hover-border: #ef7d70;
+  --vp-button-alt-hover-text: #ece3dc;
+
+  --vp-nav-bg-color: #151112;
+  --vp-sidebar-bg-color: #191415;
+  --vp-local-search-bg: #151112;
+  --vp-local-search-result-bg: #1d1718;
+  --vp-local-search-highlight-bg: #ef7d70;
+  --vp-local-search-highlight-text: #151112;
+}
+
+::selection {
+  background: var(--blood);
+  color: var(--vp-c-bg);
+}
+
+/* ---- the frame: a thin red rule on top, square corners */
+
+.VPNav {
+  border-top: 3px solid var(--blood);
+}
+
+.VPNavBar .title {
+  font-family: var(--bg-serif);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.VPButton {
+  border-radius: 3px !important;
+}
+
+/* ---- the sidebar: section names in small capitals, like headings in a ledger */
+
+.VPSidebarItem.level-0 > .item > .text,
+.VPSidebarItem.level-0 > .item .text {
+  font-family: var(--vp-font-family-base);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--vp-c-text-2);
+}
+
+.VPSidebarItem.level-1 .text {
+  font-size: 14px;
+}
+
+.VPSidebarItem.level-1.is-active > .item .link > .text {
+  color: var(--blood);
+  font-weight: 600;
+}
+
+.VPSidebarItem.level-1.is-active > .item > .indicator {
+  background-color: var(--blood);
+  width: 3px;
+}
+
+.VPSidebarItem:not(.is-link) > .item > .text {
+  color: var(--vp-c-text-3);
+}
+
+/* ---- pages */
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  font-family: var(--bg-serif);
+  letter-spacing: 0;
+}
+
+.vp-doc h1 {
+  font-size: 36px;
+  line-height: 1.2;
+  font-weight: 600;
+}
+
+.vp-doc h2 {
+  font-size: 26px;
+  font-weight: 600;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.vp-doc h3 {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.vp-doc a {
+  color: var(--blood);
+  text-decoration-color: color-mix(in srgb, var(--blood) 40%, transparent);
+  text-underline-offset: 3px;
+}
+
+.vp-doc a:hover {
+  color: var(--blood-deep);
+  text-decoration-color: currentColor;
+}
+
+.vp-doc table {
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+@media (max-width: 640px) {
+  .vp-doc table {
+    display: block;
+  }
+}
+
+.vp-doc tr {
+  background-color: transparent !important;
+}
+
+.vp-doc th {
+  background: var(--vp-c-bg-alt);
+  font-weight: 600;
+  text-align: left;
+}
+
+.vp-doc th,
+.vp-doc td {
+  border-color: var(--vp-c-divider);
+}
+
+.vp-doc :not(pre) > code {
+  border-radius: 3px;
+  padding: 0.15em 0.35em;
+}
+
+/* Code: a sheet of paper with a red margin. */
+.vp-doc div[class*='language-'],
+.vp-block {
+  border-radius: 3px;
+  border: 1px solid var(--vp-code-block-divider-color);
+  border-left: 3px solid var(--blood);
+}
+
+@media (max-width: 639px) {
+  /* On a phone the name of the language would cover the code. */
+  .vp-doc div[class*='language-'] > span.lang {
+    display: none;
+  }
+
+  .vp-doc div[class*='language-'] {
+    margin-left: -24px;
+    margin-right: -24px;
+    border-left-width: 3px;
+    border-right: 0;
+    border-radius: 0;
+  }
+}
+
+.vp-doc div[class*='language-'] > span.lang {
+  font-family: var(--vp-font-family-mono);
+  text-transform: lowercase;
+}
+
+.vp-doc .custom-block {
+  border-radius: 3px;
+  border-left: 3px solid;
+}
+
+.vp-doc .custom-block.tip {
+  border-left-color: var(--vp-c-tip-1);
+}
+
+.vp-doc .custom-block.warning {
+  border-left-color: var(--vp-c-warning-1);
+}
+
+.vp-doc .custom-block.danger {
+  border-left-color: var(--vp-c-danger-1);
+}
+
+.vp-doc .custom-block.info {
+  border-left-color: var(--vp-c-default-1);
+}
+
+.vp-doc .custom-block .custom-block-title {
+  font-family: var(--vp-font-family-base);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.VPDocFooter .edit-link-button,
+.VPDocFooter .pager-link {
+  border-radius: 3px;
+}
+
+.VPDocFooter .pager-link:hover {
+  border-color: var(--blood);
+}
+
+.VPFooter {
+  border-top: 1px solid var(--vp-c-divider) !important;
+}
+
+/* ---- the list of skills on the reference page */
+
+.skill-list dt {
+  margin-top: 14px;
+  font-weight: 600;
+}
+
+.skill-list dd {
+  margin: 4px 0 0;
+  color: var(--vp-c-text-2);
+}
+
+/* ---- the home page, written in index.md */
+
+.home {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 8px 0 48px;
+}
+
+/* `layout: page` has no sidebar, so the page sets its own margins. */
+.VPPage:has(.home) {
+  padding: 0 24px;
+}
+
+@media (min-width: 768px) {
+  .VPPage:has(.home) {
+    padding: 0 40px;
+  }
+}
+
+.home .lede {
+  padding: 48px 0 32px;
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+
+.home .lede h1 {
+  margin: 0;
+  max-width: 18ch;
+  font-size: clamp(36px, 7vw, 64px);
+  line-height: 1.05;
+  font-weight: 600;
+}
+
+.home .lede h1 em {
+  font-style: normal;
+  color: var(--blood);
+}
+
+.home .lede p.sentence {
+  max-width: 44rem;
+  margin: 20px 0 0;
+  font-size: 19px;
+  line-height: 1.55;
+  color: var(--vp-c-text-2);
+}
+
+.home .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+
+.home .actions a {
+  display: inline-block;
+  padding: 9px 18px;
+  border: 1px solid var(--vp-button-alt-border);
+  border-radius: 3px;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--vp-c-text-1);
+  text-decoration: none;
+  transition: border-color 0.2s, background-color 0.2s;
+}
+
+.home .actions a:hover {
+  border-color: var(--blood);
+}
+
+.home .actions a.primary {
+  background: var(--vp-button-brand-bg);
+  border-color: var(--vp-button-brand-bg);
+  color: var(--vp-button-brand-text);
+}
+
+.home .actions a.primary:hover {
+  background: var(--vp-button-brand-hover-bg);
+}
+
+/* The agent next to what it does. */
+.home .pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 32px;
+  padding: 32px 0 8px;
+}
+
+@media (min-width: 960px) {
+  .home .pair {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  }
+}
+
+.home .label {
+  margin: 0 0 6px;
+  font-family: var(--vp-font-family-mono);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--vp-c-text-3);
+}
+
+.home .label + div[class*='language-'] {
+  margin-top: 0;
+}
+
+.home .pair p.note {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--vp-c-text-2);
+}
+
+/* What is special, numbered like the entries of an operation log. */
+.home .traits {
+  counter-reset: trait;
+  margin-top: 40px;
+}
+
+.home h2.traits-title {
+  margin: 0;
+  padding-top: 32px;
+  font-size: 30px;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.home .trait {
+  counter-increment: trait;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 32px;
+  padding: 28px 0;
+  border-bottom: 1px solid var(--vp-c-divider);
+}
+
+@media (min-width: 960px) {
+  .home .trait {
+    grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
+  }
+}
+
+.home .trait h3 {
+  margin: 0;
+  padding: 0;
+  font-size: 22px;
+  line-height: 1.3;
+}
+
+.home .trait h3::before {
+  content: counter(trait, decimal-leading-zero);
+  display: block;
+  margin-bottom: 6px;
+  font-family: var(--vp-font-family-mono);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--blood);
+}
+
+.home .trait .why p {
+  margin: 10px 0 0;
+  color: var(--vp-c-text-2);
+}
+
+.home .trait .code > div[class*='language-']:first-child {
+  margin-top: 0;
+}
+
+@media (max-width: 959px) {
+  .home .trait .code {
+    margin-top: 16px;
+  }
+}
+
+.home .onward {
+  padding-top: 32px;
+}
+
+.home .onward h2 {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 30px;
+}
+
+.home .roads {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 32px;
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 720px) {
+  .home .roads {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1080px) {
+  .home .roads {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.home .roads li {
+  margin: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.home .roads li a {
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.home .roads li span {
+  display: block;
+  margin-top: 2px;
+  font-size: 14px;
+  color: var(--vp-c-text-2);
+}
+
+/* Output of commands wraps, so that it fits the narrow column next to the code. */
+.home div.language-text pre,
+.home div.language-console pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.home div.language-text code,
+.home div.language-console code {
+  width: auto;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+
+.home div[class*="language-"] code {
+  font-size: 13px;
+}
+
+/* The search box has its own button to clear the text. */
+.VPLocalSearchBox input::-webkit-search-cancel-button {
+  display: none;
+}

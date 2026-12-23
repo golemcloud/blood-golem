@@ -1,0 +1,1 @@
+The Blood grammar for TextMate, unchanged, from https://github.com/anomalyco/blood/tree/b7ae1c3c3979cc498cf7d728b5d7e4e9f89da205/editors/textmate (MIT, see LICENSE). To renew it, copy `editors/textmate/blood.tmLanguage.json` of a newer commit over this one, and change the commit above.

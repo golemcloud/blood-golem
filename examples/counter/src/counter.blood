@@ -28,6 +28,7 @@ pub struct Entry {
     pub tags: Vec<str>,
 }
 
+// snippet: home-agent
 /// Counts, and remembers why.
 @derive(golem.Agent)
 @golem.Agent(name: "Counter", snapshot: "every 3", mount: "/counters/{name}")
@@ -39,14 +40,17 @@ pub service Counter {
     @golem.prompt(text: "Increase the counter")
     @golem.post(path: "/add")
     fn add(mut state: State, by: u64) -> u64 fails { TooBig }
+    // end: home-agent
 
     /// Adds to the total and writes the reason down.
     fn add_entry(mut state: State, entry: Entry) -> u64 fails { TooBig, Blocked }
+    // snippet: home-agent
 
     /// The sum of all steps.
     @golem.read_only
     @golem.get(path: "/total")
     fn total(state: State) -> u64
+    // end: home-agent
 
     /// Starts again at zero.
     fn clear(mut state: State)
@@ -58,9 +62,13 @@ pub service Counter {
     /// The name of whoever calls. Golem fills in `caller`.
     fn who(state: State, caller: golem.agent.common.Principal) -> str
 
+    // snippet: home-fails
     /// Adds to two other counters at the same time, and sums their totals.
     fn fan_out(
         mut cx: golem.Cx<State>,
         by: u64,
     ) -> u64 fails { golem.Cancelled, golem.RemoteError, TooBig }
+    // end: home-fails
+// snippet: home-agent
 }
+// end: home-agent

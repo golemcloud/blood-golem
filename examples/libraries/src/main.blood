@@ -9,6 +9,7 @@ layer App: golem.Component needs { golem.Api, libraries.Traveler } {
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
+        // snippet: home-layers
         provide {
             golem.Machine,
             // The test server has no certificate.
@@ -18,5 +19,6 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
         } {
             golem.entry.dispatch(export, state, args)
         }
+        // end: home-layers
     }
 }
