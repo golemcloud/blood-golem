@@ -45,7 +45,8 @@ fn groups() -> Vec<Group> {
         Group { name: "tools", apps: ["features"] },
         Group { name: "history", apps: ["features"], alone: true },
         Group { name: "libraries", apps: ["libraries"] },
-        Group { name: "checks", apps: ["checks"] },
+        // Each run of the model has the same directory in /tmp for itself.
+        Group { name: "checks", apps: ["checks"], alone: true },
         Group { name: "readme", apps: ["readme"], alone: true },
         Group { name: "application", apps: [], server: true, alone: true },
         Group { name: "databases", apps: ["databases"], alone: true },

@@ -238,6 +238,10 @@ test "tools/calls with JSON" {
         let result = plain_text(json(bash)?)
         same("the exit code", field(result, ["exit_code"])?, "7")?
         has(field(result, ["stdout"])?, ["hi"])?
+
+        // Its scripts can call the tools of the agent, and see their exit codes.
+        let bash = toolbox()?.call("call", [text("bash"), text("run"), text(r#"{"script": "say leave 7; echo status $?"}"#)])?
+        has(field(plain_text(json(bash)?), ["stdout"])?, ["status 7"])?
     }
 }
 

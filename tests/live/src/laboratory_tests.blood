@@ -138,19 +138,24 @@ test "laboratory/webhook" {
     }
 }
 
-/// `hook` tells the address of the webhook that `listen` waits for.
-test "laboratory/other calls run while one waits" {
+/// Golem runs the calls of an agent one after another: `hook` has to wait until `listen` has
+/// got its request, and then it tells the address of that webhook.
+test "laboratory/one call after another" {
     provide { std.sys.Host } {
         let lab = laboratory()?
         let waiting = lab.start("listen", [])?
         let address = webhook_address(lab)?
         let asked = lab.start("hook", [])?
-        let answered = try { until("an answer of `hook` while `listen` waits", 15) { !asked.is_running() }? }
-        if answered is .Ok(_) { same("the address", asked.value()?, text(address))? }
+        until("a call in the queue", 60) {
+            let state = golem_ok("features", 60, ["--format", "json", "agent", "get", "--", lab.id.clone()])?
+            field(state, ["metadata", "pendingInvocationCount"])? == "1"
+        }?
+        ok("`hook` did not wait", asked.is_running())?
 
-        waiting.stop()
-        asked.stop()
-        known_bug("no ticket", "live.blood says that other calls run while one waits, but Golem 1.6.5 runs the calls of an agent one after the other", answered)
+        let path = address[address.find("/webhooks/")?..].clone()
+        let _ = web("POST", path, [("Content-Type", "text/plain")], "go on")?
+        same("what `listen` got", waiting.value()?, text("go on"))?
+        same("the address", asked.value()?, text(address))?
     }
 }
 
