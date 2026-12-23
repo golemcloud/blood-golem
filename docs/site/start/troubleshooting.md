@@ -6,11 +6,12 @@ Find the failing step first. Lines that start with `blood |` come from `golem-bl
 
 ## Missing tools stop the build
 
-`blood run .golem-blood.blood -- doctor` prints `ok`, `missing` or `wrong` for `golem`, `blood`, `clang`, `wasm-ld` and `curl`, and exits with 1 when a tool is missing or wrong. A Clang that is older than 19, or has no WebAssembly, such as the one of Apple, counts as wrong. Run it first when a build fails before it compiles anything.
+`blood run .golem-blood.blood -- doctor` prints `ok`, `missing` or `wrong` for `golem`, `blood` and `curl`, and for `clang` and `wasm-ld` together, by compiling a small program. It exits with 1 when something is missing or wrong. Run it first when a build fails before it compiles anything.
 
 | Message | Fix |
 |---|---|
-| `error: expected type` below `getelementptr nuw` | Clang is older than 19. [Install](./install.md#the-tools) a newer one, and put it first on the `PATH`. |
+| `error: expected type` below `getelementptr nuw` | Clang is older than 19. [Install](./install.md#the-tools) a newer one, and set `BLOOD_CC` to its path. |
+| `dyld: Library not loaded: .../libLLVM...dylib` on macOS | The `lld` of Homebrew needs its `llvm`: `brew install llvm`. |
 | `could not start wasm-ld` with `hint: wasm-ld was not found` | Install LLD, or set `BLOOD_WASM_LD` to its path. |
 | `Program 'blood' not found on PATH` | Put Blood on the `PATH` of the shell that runs `golem`. |
 | `blood: ./package.blood: ...` before anything else | `blood run .golem-blood.blood` reads the `package.blood` of its folder first. Repair that file. |
@@ -52,7 +53,7 @@ missing_provider: layer `broken_desk.main.App` needs `broken_desk.extra.Pantry`
 
 Add `Pantry.Live` to the last `provide`.
 
-A missing `serve` line is worse: the component compiles, `golem.problems()` finds nothing, and the deployment succeeds. Golem only learns about an actor from `serve`, so a call fails with `Agent type Pantry is not found in the selected deployment`, and `golem actor-type list` does not show `Pantry`. Add the `serve` line.
+A missing `serve` line shows only at the deployment: the component compiles, and `golem.problems()` finds nothing. Golem learns about an actor from `serve`, so `golem deploy` stops with `Manifest declares an agent that is not exported by any component` when `golem.yaml` names the actor. If `golem.yaml` does not name it, the deployment succeeds, and a call fails with `Agent type Pantry is not found in the selected deployment`. Add the `serve` line.
 
 ## A closure in a method that returns str does not compile
 

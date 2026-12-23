@@ -90,7 +90,7 @@ pub layer Order.Live: Order needs { golem.Api } {
 
 ## Start an application
 
-You need [Golem](https://golem.cloud) 1.6.6, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 19 or later with `wasm-ld`, and `curl`.
+You need [Golem](https://golem.cloud) 1.6.6, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 19 or later with `wasm-ld`, and `curl`. [Install](https://golemcloud.github.io/blood-golem/start/install.html) has the commands.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/.golem-blood.blood
@@ -98,7 +98,7 @@ blood run .golem-blood.blood -- new my-shop && cd my-shop
 
 blood run .golem-blood.blood -- doctor   # which tools are missing
 blood test                  # tests without a server
-golem server run &          # a local Golem
+golem server run            # a local Golem: use another terminal, and wait until it is ready
 golem deploy --yes
 golem actor invoke 'Counter("first")' add 2
 curl http://my-shop.localhost:9006/counters/first/total

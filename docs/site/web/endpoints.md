@@ -167,7 +167,7 @@ The first parameter of a method is the state of the actor, and callers never pas
 | a failure of its `fails` | 500 | the failure as JSON, such as `{"id":9}` |
 | `golem.Text` or `golem.Binary` | 200 | the text or bytes as they are |
 
-`remove` returns nothing, so it answers 204, and `find` answers 404 for a task that does not exist. `finish` with a wrong number answers 500 with `{"id":9}`.
+`remove` returns nothing, so it answers 204, and `find` answers 404 for a task that does not exist. `finish` with a wrong number answers 500 with `{"id":9}`. A method that declares several failures puts the name of the type around it, such as `{"NoBread":{"left":6}}`.
 
 ## The command line calls the same methods
 

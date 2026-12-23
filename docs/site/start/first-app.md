@@ -2,6 +2,8 @@
 
 `golem-blood new` gives you an application with one working actor, a counter. This page runs it on a local Golem, calls it from the command line and over HTTP, and then replaces it with an actor of your own.
 
+The commands need the [tools](./install.md#the-tools), and a local Golem: run `golem server run` in another terminal, and wait until it says that it is ready.
+
 ```shell
 curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/.golem-blood.blood
 blood run .golem-blood.blood -- new my-shop
@@ -174,7 +176,7 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 ```
 
 ::: warning A forgotten serve call compiles
-Without the `serve` line, the component builds and deploys, but Golem never hears of the actor: `golem actor-type list` lacks it, and calls fail with `Agent type Shelf is not found in the selected deployment`.
+Without the `serve` line the component builds, but Golem never hears of the actor. As soon as `golem.yaml` names it, which is the next step, `golem deploy` stops with `Manifest declares an agent that is not exported by any component`.
 :::
 
 Then name the actor in `golem.yaml`, under `agents:` and in the HTTP deployment, in place of `Counter`:
@@ -190,6 +192,8 @@ httpApi:
         agents:
           Shelf: {}
 ```
+
+The tests in `src/counter_tests.blood` and `src/main_tests.blood` still name `Counter`, so replace them with tests of the new actor. [Testing](./testing.md) shows how.
 
 Deploy and call it:
 

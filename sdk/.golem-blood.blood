@@ -40,7 +40,7 @@ const GRANTS: str = r#"    grants: [
 const NEXT: str = r#"
   cd @DIR@
   blood test              # without Golem
-  golem server run &      # a local Golem
+  golem server run        # a local Golem: use another terminal, and wait until it is ready
   golem deploy --yes
   golem actor invoke 'Counter("first")' add 2
 "#
@@ -200,9 +200,7 @@ fn golem_blood(all: Vec<str>, mut undo: Undo) -> u8 needs { Os } fails { Stop, s
             // What each tool is for, and what its version has to contain.
             let tools: Vec<(str, str, str)> = [
                 ("golem", "https://golem.cloud, 1.6.6 or a later 1.6", " 1.6."),
-                ("blood", "https://github.com/anomalyco/blood#get-started", ""),
-                ("clang", "Clang 19 or later that compiles for WebAssembly, from your package manager (on macOS: brew install llvm)", ""),
-                ("wasm-ld", "part of LLD, from your package manager (on macOS: brew install lld)", ""),
+                ("blood", "https://github.com/anomalyco/blood#get-started, 0.0.19 (sh install.sh --version 0.0.19)", ""),
                 ("curl", "from your package manager", ""),
             ]
             for (name, why, wanted) in tools {
@@ -210,12 +208,21 @@ fn golem_blood(all: Vec<str>, mut undo: Undo) -> u8 needs { Os } fails { Stop, s
                 if found.is_empty() {
                     out("missing  $name: $why\n")?
                     missing = 1
-                } else if !found.contains(wanted) || (name == "clang" && !compiles_wasm()) {
+                } else if !found.contains(wanted) {
                     out("wrong    $name: $found, but needs $why\n")?
                     missing = 1
                 } else {
                     out("ok       $name: $found\n")?
                 }
+            }
+
+            // Blood chooses its Clang itself, and not by the `PATH`, so only a build shows whether it works.
+            let problem = wasm_problem()
+            if problem.is_empty() {
+                out("ok       clang and wasm-ld: Blood compiles for WebAssembly\n")?
+            } else {
+                out("wrong    clang and wasm-ld: $problem\n         Blood needs Clang 19 or later, and LLD. BLOOD_CC and BLOOD_WASM_LD choose others than it finds\n")?
+                missing = 1
             }
             return missing
         },
@@ -269,13 +276,37 @@ fn version_of(program: str) -> str needs { Os } {
     output.stdout.lines().get_cloned(0) ?? ""
 }
 
-/// Whether Clang takes what Blood writes. Apple's Clang has no WebAssembly, and versions before
-/// 19 do not know `getelementptr nuw`.
-fn compiles_wasm() -> bool needs { Os } {
-    let code = "define ptr @f(ptr %p) { %q = getelementptr nuw i8, ptr %p, i32 1 ret ptr %q }"
-    let _ = run(".", ["sh", "-c", "echo '$code' | clang --target=wasm32-unknown-unknown -c -x ir - -o /dev/null 2>/dev/null"]) catch { _ => return false }
-    true
+/// Compiles a small program for WebAssembly, in a folder that goes away again. Returns what
+/// Blood says, or nothing if it works.
+fn wasm_problem() -> str needs { Os } {
+    let command = std.sys.command("sh")
+    std.sys.arg(mut command, "-c")
+    std.sys.arg(mut command, TRY_WASM)
+    command.stderr = .Null
+    let output = std.sys.Process.run_status(command) catch { _ => return "sh does not start" }
+    if code_of(output.status) == 0 { return "" }
+    let problem = "the build of a small program failed"
+    let count: u32 = 0
+    for line in output.stdout.lines() {
+        if count < 4 { problem = "$problem\n           $line" }
+        count = count + 1
+    }
+    problem
 }
+
+/// Every such program has the `getelementptr nuw` that Clang 18 does not know.
+const TRY_WASM: str = r#"
+dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT && cd "$dir" || exit 1
+echo 'Package { name: "probe", entry: "probe.main" }' > package.blood
+cat > main.blood <<'END'
+namespace probe
+
+pub fn main() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hello")
+}
+END
+blood build --target wasm32-unknown-unknown . -o out.wasm 2>&1
+"#
 
 fn is_dir(path: str) -> bool needs { std.sys.Fs } {
     let stat = std.sys.Fs.stat(path) catch { _ => return false }

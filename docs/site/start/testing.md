@@ -96,7 +96,7 @@ fail cases=1: src/main_tests.blood:7: the actors: the name `Counter` is taken al
 Keep the `provide` in this test equal to the one in `src/main.blood`, so that it checks the component that is deployed.
 
 ::: warning What problems() cannot see
-It sees the actors that are provided, not whether `App.serve` calls each of them. An actor without its `serve` line passes this test and then is missing on the server.
+It sees the actors that are provided, not whether `App.serve` calls each of them. An actor without its `serve` line passes this test, and `golem deploy` then refuses the component if `golem.yaml` names the actor.
 :::
 
 ## Property tests check many cases

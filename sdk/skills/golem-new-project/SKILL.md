@@ -30,7 +30,7 @@ Inside an existing application the program is `.golem-blood.blood` next to `gole
 cd my-shop
 blood run .golem-blood.blood -- doctor   # which tools are missing
 blood test                    # unit tests, no Golem needed
-golem server run &            # a local Golem, if none runs yet
+golem server run &            # a local Golem, if none runs yet; wait for "server is ready" in its output
 golem deploy --yes
 golem actor invoke 'Counter("first")' add 2
 ```

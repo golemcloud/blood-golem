@@ -52,7 +52,7 @@ pub service Board {
 - A value: 200 with the value as JSON.
 - No result: 204 with an empty body.
 - `Option<T>`: 200, or 404 with an empty body for `.None`.
-- A method that `fails { E }`: 500 with the failure as JSON, such as `{"id":9}` for `NoTask { id: 9 }`.
+- A method that `fails { E }`: 500 with the failure as JSON, such as `{"id":9}` for `NoTask { id: 9 }`. A method that declares several failures puts the name of the type around it, such as `{"NoBread":{"left":6}}`.
 - `golem.Text` and `golem.Binary` are sent as they are, not as JSON: see golem-http-params-blood.
 
 Types in parameters and results derive `golem.Schema`.

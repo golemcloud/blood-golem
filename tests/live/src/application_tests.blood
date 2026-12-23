@@ -122,7 +122,7 @@ fn next_release(root: str, app: str) needs { Machine } fails { Wrong } {
     ok("golem-blood is the old one", read_file("${app}/.golem-blood.blood")?.ends_with("// the next release\n"))?
 
     let found = golem_blood(app, ["doctor"])?
-    for name in ["golem", "blood", "clang", "wasm-ld", "curl"] { has(found, ["ok       ${name}: "])? }
+    for name in ["golem", "blood", "curl", "clang and wasm-ld"] { has(found, ["ok       ${name}: "])? }
     let _ = golem_ok(app, 1800, ["deploy"])?
 }
 
