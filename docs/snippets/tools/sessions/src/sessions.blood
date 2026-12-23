@@ -1,5 +1,5 @@
 /// Sessions of users in Apache Ignite.
-namespace docs_tools;
+namespace docs_sessions;
 
 @derive(golem.Schema, Eq, Show)
 pub struct SessionTrouble { pub why: str }

@@ -6,7 +6,7 @@
 
 After `./golem-blood add sql`:
 
-<!-- snippet: docs/snippets/tools/src/ledger.blood#ledger -->
+<!-- snippet: docs/snippets/tools/ledger/src/ledger.blood#ledger -->
 ```blood
 @derive(golem.Agent)
 pub service Ledger {
@@ -63,53 +63,71 @@ pub layer Ledger.Live: Ledger needs { golem.Api, sql.Db, golem.sql.Mysql } {
 }
 ```
 
-The layer goes into `dispatch`, around the agents that use it:
+The layer goes into `dispatch`, in one `provide` with the agent:
 
-<!-- snippet: docs/snippets/tools/src/main.blood#dispatch -->
+<!-- snippet: docs/snippets/tools/ledger/src/main.blood#main -->
 ```blood
-/// Golem enters the component here. Each layer of a database is a `sql.Db`, and the
-/// agents get the one of the `provide` that they stand in. A connection opens with
-/// the first statement, so agents that use none cost nothing.
+/// The entry point of the component.
+namespace docs_ledger.main;
+
+/// Everything this component offers.
+layer App: golem.Component needs { golem.Api, docs_ledger.Ledger } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_ledger.Ledger.serve(mut call)? }
+}
+
+/// The address of the database, from a variable that `golem.yaml` sets for the agent.
+fn address() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LEDGER_DATABASE") { .Some(url) => url, .None => "" }
+}
+
+/// Golem enters the component here. `MysqlDb` is the `sql.Db` of the layers inside it.
+/// Its connection opens with the first statement.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
         provide { golem.Machine } {
-            provide { golem.sql.PostgresDb(address("LIBRARY_DATABASE")), docs_tools.Library.Live } {
-                provide { golem.sql.MysqlDb(address("LEDGER_DATABASE")), docs_tools.Ledger.Live } {
-                    provide { golem.sql.IgniteDb(address("SESSIONS_DATABASE")), docs_tools.Sessions.Live } {
-                        provide {
-                            docs_tools.Words.Live,
-                            docs_tools.Editor.Live,
-                            docs_tools.Budget.Live,
-                            docs_tools.Journal.Live,
-                            docs_tools.Shipping.Live,
-                            docs_tools.KiloShipping.Live,
-                            App,
-                        } {
-                            golem.entry.dispatch(export, state, args)
-                        }
-                    }
-                }
+            provide { golem.sql.MysqlDb(address()), docs_ledger.Ledger.Live, App } {
+                golem.entry.dispatch(export, state, args)
             }
         }
     }
 }
 ```
 
+`golem.yaml` sets the variable for the agent. Plain statements need nothing else. Golem cannot read `count(*)` and `coalesce(sum(..))` on MySQL, so this agent needs a card: the default lines, because a card replaces the default one, and one line for what Golem cannot read ([Databases](databases.md#plain-statements-need-no-card) explains it). The agent goes under `agents:` in `golem.yaml`:
+
+<!-- snippet: docs/snippets/tools/golem.yaml#ledger-agent -->
 ```yaml
-agents:
-  Ledger:
-    env:
-      LEDGER_DATABASE: mysql://user:secret@127.0.0.1:3306/ledger
-    initialCard:
-      lowerBound:
-        positive:
-          - "env(?agent) @ ?agent : read : *"
-          - "rdbms(?env) @ ?agent : * : ledger.*.*"
-          - "rdbms(?env) @ ?agent : unanalyzed : database(ledger)"
-        negative: []
-      upperBound: {positive: [], negative: []}
+# Golem fills `{{ NAME }}` from the environment of the shell that deploys, so the
+# password stays out of this file. The agent still gets an ordinary variable.
+# A card replaces the default one, so it repeats the default lines. The last line
+# lets the agent run what Golem cannot read, such as savepoints and `count(*)`.
+Ledger:
+  env:
+    LEDGER_DATABASE: "{{ LEDGER_DATABASE }}"
+  initialCard:
+    lowerBound:
+      positive:
+        - "filesystem(?agent) @ ?agent : * : /**"
+        - "network() @ ?agent : * : *"
+        - "env(?agent) @ ?agent : * : *"
+        - "oplog(?agent) @ ?agent : * : *"
+        - "config(?agent) @ ?agent : * : *"
+        - "secret(?env) @ ?agent : * : *"
+        - "agent(?env/*/*) @ ?agent : * : *"
+        - "environment(?env) @ ?agent : * : *"
+        - "component(?component) @ ?agent : * : *"
+        - "tool(?env/*/*) @ ?agent : * : *"
+        - "kv(?env) @ ?agent : * : *.**"
+        - "blob(?env) @ ?agent : * : *.**"
+        - "rdbms(?env) @ ?agent : * : *.*.*"
+        - "card(?account) @ ?agent : * : *"
+        - "rdbms(?env) @ ?agent : unanalyzed : database(golem_test)"
+      negative: []
+    upperBound: {positive: [], negative: []}
 ```
+
+Golem fills `{{ LEDGER_DATABASE }}` from the shell that deploys: `LEDGER_DATABASE=mysql://user:secret@127.0.0.1:3306/ledger golem deploy`. The agent still gets an ordinary environment variable.
 
 ```shell
 $ golem agent invoke 'Ledger("main")' open
@@ -132,7 +150,7 @@ Blood's `sql` package has no decimal type, so `book_both` sends the amounts as `
 - `exec_script` does not undo its first statements when a later one fails.
 - Golem keeps a table `golem_transactions` in the database, to find out after a crash whether a commit happened.
 
-::: warning Golem limit
+::: warning A crash during a commit can stop the agent
 When a crash of Golem interrupts a commit before MySQL has seen it, Golem asks for its outcome again and again, and the agent does not go on.
 :::
 

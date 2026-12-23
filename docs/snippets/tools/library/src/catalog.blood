@@ -1,7 +1,7 @@
 // snippet: catalog
 /// A library for Blood's `sql` package. Nothing in this file knows Golem, so it
 /// runs on any `sql.Db`: SQLite on a laptop, or Postgres inside an agent.
-namespace docs_tools;
+namespace docs_library;
 
 /// A book of the library.
 @derive(golem.Schema, sql.Table, Eq, Show)

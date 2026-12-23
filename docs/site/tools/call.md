@@ -13,7 +13,7 @@ fn longest(mut cx: golem.Cx<u32>, words: Vec<str>) -> str fails { golem.Cancelle
 }
 ```
 
-The component may only call the tools that its `tools:` in `golem.yaml` lists. Calls go through the middleware listed there:
+The component may only call the tools that its `tools:` in `golem.yaml` lists, apart from the built-in `bash`, which every deployment binds without an entry. Calls go through the middleware listed there:
 
 ```yaml
 components:
@@ -189,5 +189,7 @@ fn shell(mut cx: golem.Cx<u32>, script: str) -> str fails { golem.Cancelled, Too
 $ golem agent invoke 'Editor("e3")' shell '"echo hello; words longest fig banana"'
 { ok: "{\"stdout\":\"hello\\nbanana\",\"stderr\":\"\",\"exit_code\":0,\"cwd\":\"/\"}" }
 ```
+
+`bash` needs no entry in `golem.yaml`: Golem binds it to every deployment, with `filesystemAccess: allowed`. An entry `tools: {bash: ..}` of your own replaces that binding, so it then needs `filesystemAccess: allowed` as well.
 
 A script that fails is no failure of `bash`: check `exit_code`. The script can call the application's own tools by name, as `words` above. `golem.tool_types()` lists every tool the agent may use, `command.json_schema()` describes a command's arguments, and `command.run(remote, mut io, params, .Some(bytes))` also sends a standard input and returns the output.

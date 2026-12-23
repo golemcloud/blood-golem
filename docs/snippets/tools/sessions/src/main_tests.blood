@@ -1,0 +1,10 @@
+namespace docs_sessions.main;
+
+// snippet: test
+test "Golem takes this component" {
+    provide { golem.Rt, golem.raw.Raw } {
+        // An empty address is fine: nothing connects.
+        provide { golem.Machine, golem.sql.IgniteDb(""), docs_sessions.Sessions.Live, App } { assert golem.problems() == [] }
+    }
+}
+// end: test

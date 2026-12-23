@@ -102,7 +102,7 @@ Parameters that it does not need can be left out. Failures of the tool that it d
 
 `start_from(mut stdin)` hands the caller's input to the layer below, and `run.pipe(mut io, mut stdout, mut stderr)` passes its output on, whatever the size. It has to come before anything is read from `stdin`: Golem 1.6 cannot pass on the rest of an input. To look at the input first, read it with `read_all` and send the bytes with `run_with`.
 
-::: warning Golem 1.6.5 limit
+::: warning Golem 1.6.5: a streaming call through middleware does not survive a crash
 A tool call with streams through any middleware that is interrupted while it streams, by a crash or a restart of the executor, never finishes: its replay stands still. No workaround is known. The same call without middleware recovers.
 :::
 
@@ -148,7 +148,7 @@ Before `forward`, `call.params()?` returns the arguments as JSON and `call.set_p
 
 ## Errors keep their kind
 
-`WrappedCall.forward` passes every error on as it is. A typed operation passes on `Refused` and `AgainstRules`, but a custom error that its client does not know becomes `RemoteError.InvalidResult` with its text, and `InvalidCommandPath` becomes `InvalidInput`.
+`WrappedCall.forward` passes every error on as it is. A typed operation passes on `Refused` and `AgainstRules`. A custom error of the layer below, which its client does not know, becomes `RemoteError.Unexpected` with the name and the value of the error, so the caller gets an invalid result instead of the error. A command that the layer below does not have becomes `Refused` ("there is no command .."), and the caller gets invalid input.
 
 ## An adapter shows another tool
 

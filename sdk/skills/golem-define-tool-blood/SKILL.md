@@ -9,12 +9,14 @@ A tool is a Blood `service` with `@golem.Tool(version: "..")` and `@derive(golem
 
 ## What a model gets wrong
 
-- The tool's name in Golem is the service name in small letters (`Words` is `words`), unless `@golem.Tool(name: "..")`. Commands are operation names with `-` for `_`; `@golem.command(path: "index add")` nests them.
+- The tool's name in Golem is the service name in small letters with `-` between words (`Words` is `words`, `WordCount` is `word-count`), unless `@golem.Tool(name: "..")`. Commands are operation names with `-` for `_`; `@golem.command(path: "index add")` nests them.
 - The type of a parameter decides what it becomes: `bool` a flag, `Option<T>` an option, `Vec<T>` a repeated option, `Map<K, V>` `--name key=value`, anything else a positional, or an option when `@golem.arg.default` gives it a default. Use `@golem.arg.tail(x: true)` for "all remaining positionals".
 - Defaults are written in JSON; a text needs no quotes: `@golem.arg.default(limit: 10, mark: "Never")`.
 - A command that reads stdin or writes stdout takes `mut io: golem.Io` first and lists `golem.Cancelled` after `fails`. Streams are the parameters `mut stdin: golem.Input`, `mut stdout: golem.Output`, `mut stderr: golem.Output`. Reading can fail with `golem.InputFailed`.
 - `stdout.write_text(mut io, ..)?` returns `false` when the caller stopped reading: stop then.
 - Refuse bad arguments with `fail golem.InvalidInput { reason }` (callers get `RemoteError.Refused`) or `fail golem.ConstraintViolation { reason }` (`RemoteError.AgainstRules`). Never `assert`. Other declared failures are part of the description, with exit code 1, or 2 when listed in `@golem.usage_errors`; `@golem.exit_codes(NoWords: 3)` sets one.
+- `@golem.Tool(groups: "filter (f): Text for --help.")` describes a group of commands, with aliases in parentheses, one group per line. `@golem.Tool(needs_files: true)` lets the tool read the files of the calling agent, and deployment fails until its binding in `golem.yaml` says `lines: {filesystemAccess: allowed}`.
+- Rarer arguments: `@golem.arg.only_delimited(words: true)` takes a `Vec` only as `--words a,b` (with `delimiter`; `--words a --words b` is refused). `@golem.arg.verbatim(words: true)` on a tail keeps values that start with `-`. `@golem.arg.last_wins(rename: true)` lets a `Map` key repeat, the last value counting; otherwise Golem refuses `duplicate key for --rename`. `@golem.arg.accepts_stdio(words: true)` only describes that the values may come from stdin: the command must take `mut stdin: golem.Input` and read it itself.
 - The tool goes into the component like an agent: `Words.serve(mut call)?` in `App.serve`, `Words` in the `needs` of `App`, and `Words.Live` in the `provide` of `dispatch`. It also goes into `golem.yaml`.
 
 ## The tool

@@ -6,62 +6,41 @@ namespace docs_tools.main;
 layer App: golem.Component needs {
     golem.Api,
     docs_tools.Words,
+    docs_tools.Lines,
     docs_tools.Editor,
     docs_tools.Budget,
     docs_tools.Journal,
     docs_tools.Shipping,
     docs_tools.KiloShipping,
-    docs_tools.Library,
-    docs_tools.Ledger,
-    docs_tools.Sessions,
 } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } {
         docs_tools.Words.serve(mut call)?
+        docs_tools.Lines.serve(mut call)?
         docs_tools.Editor.serve(mut call)?
         docs_tools.Budget.serve(mut call)?
         docs_tools.Journal.serve(mut call)?
         docs_tools.Shipping.serve(mut call)?
         docs_tools.KiloShipping.serve(mut call)?
-        docs_tools.Library.serve(mut call)?
-        docs_tools.Ledger.serve(mut call)?
-        docs_tools.Sessions.serve(mut call)?
     }
 }
-// end: main
 
-// snippet: address
-/// The address of a database, from a variable that `golem.yaml` sets for the agent.
-fn address(variable: str) -> str needs { std.sys.Env } {
-    match std.sys.Env.var(variable) { .Some(url) => url, .None => "" }
-}
-// end: address
-
-// snippet: dispatch
-/// Golem enters the component here. Each layer of a database is a `sql.Db`, and the
-/// agents get the one of the `provide` that they stand in. A connection opens with
-/// the first statement, so agents that use none cost nothing.
+/// Golem enters the component here.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
-        provide { golem.Machine } {
-            provide { golem.sql.PostgresDb(address("LIBRARY_DATABASE")), docs_tools.Library.Live } {
-                provide { golem.sql.MysqlDb(address("LEDGER_DATABASE")), docs_tools.Ledger.Live } {
-                    provide { golem.sql.IgniteDb(address("SESSIONS_DATABASE")), docs_tools.Sessions.Live } {
-                        provide {
-                            docs_tools.Words.Live,
-                            docs_tools.Editor.Live,
-                            docs_tools.Budget.Live,
-                            docs_tools.Journal.Live,
-                            docs_tools.Shipping.Live,
-                            docs_tools.KiloShipping.Live,
-                            App,
-                        } {
-                            golem.entry.dispatch(export, state, args)
-                        }
-                    }
-                }
-            }
+        provide {
+            golem.Machine,
+            docs_tools.Words.Live,
+            docs_tools.Lines.Live,
+            docs_tools.Editor.Live,
+            docs_tools.Budget.Live,
+            docs_tools.Journal.Live,
+            docs_tools.Shipping.Live,
+            docs_tools.KiloShipping.Live,
+            App,
+        } {
+            golem.entry.dispatch(export, state, args)
         }
     }
 }
-// end: dispatch
+// end: main

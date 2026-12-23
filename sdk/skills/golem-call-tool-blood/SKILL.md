@@ -5,7 +5,7 @@ description: Calls a Golem tool from a Blood agent, with the typed client that `
 
 # Calling a tool from a Blood agent
 
-An agent can only call the tools that the `tools:` of its component lists in `golem.yaml`, apart from Golem's built-in ones such as `bash`. Calls go through the middleware listed there, from top to bottom:
+An agent can only call the tools that the `tools:` of its component lists in `golem.yaml`, apart from Golem's built-in `bash`, which every deployment binds without an entry (an entry `bash:` of your own replaces that binding and then needs `filesystemAccess: allowed`). Calls go through the middleware listed there, from top to bottom:
 
 ```yaml
 components:

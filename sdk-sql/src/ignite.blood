@@ -7,9 +7,11 @@ namespace golem.sql;
 /// SQLite, which writes names and parameters in the same way. What Ignite does
 /// not have fails with `sql.Error.Syntax`, such as `returning` and `on conflict`.
 ///
-/// Only tables with `"ATOMICITY=TRANSACTIONAL"` take part in transactions.
-/// `TxMode.Exclusive`, `TxMode.ReadOnly` and savepoints fail with
-/// `sql.Error.Usage`. The names of columns come back in capital letters.
+/// Only tables with `"ATOMICITY=TRANSACTIONAL"` take part in transactions, and
+/// Ignite 2 refuses `insert`, `update` and `delete` inside one unless its servers
+/// run with `-DIGNITE_ALLOW_DML_INSIDE_TRANSACTION=true`. `TxMode.Exclusive`,
+/// `TxMode.ReadOnly` and savepoints fail with `sql.Error.Usage`. The names of
+/// columns come back in capital letters.
 ///
 /// Golem remembers only in memory how a transaction of Ignite ended. When the
 /// commit itself fails or a crash of Golem interrupts it, Golem cannot find out,

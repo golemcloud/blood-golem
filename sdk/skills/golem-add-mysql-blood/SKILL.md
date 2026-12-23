@@ -20,7 +20,7 @@ Run `./golem-blood add sql` next to the component's `package.blood`. It adds Blo
 
 ## The agent
 
-<!-- snippet: docs/snippets/tools/src/ledger.blood#ledger -->
+<!-- snippet: docs/snippets/tools/ledger/src/ledger.blood#ledger -->
 ```blood
 @derive(golem.Agent)
 pub service Ledger {
@@ -81,31 +81,31 @@ pub layer Ledger.Live: Ledger needs { golem.Api, sql.Db, golem.sql.Mysql } {
 
 ## Provide it
 
-<!-- snippet: docs/snippets/tools/src/main.blood#dispatch -->
+The layer of the database and the layer of the agent go into one `provide` in `dispatch`. The connection opens with the first statement:
+
+<!-- snippet: docs/snippets/tools/ledger/src/main.blood#main -->
 ```blood
-/// Golem enters the component here. Each layer of a database is a `sql.Db`, and the
-/// agents get the one of the `provide` that they stand in. A connection opens with
-/// the first statement, so agents that use none cost nothing.
+/// The entry point of the component.
+namespace docs_ledger.main;
+
+/// Everything this component offers.
+layer App: golem.Component needs { golem.Api, docs_ledger.Ledger } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_ledger.Ledger.serve(mut call)? }
+}
+
+/// The address of the database, from a variable that `golem.yaml` sets for the agent.
+fn address() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LEDGER_DATABASE") { .Some(url) => url, .None => "" }
+}
+
+/// Golem enters the component here. `MysqlDb` is the `sql.Db` of the layers inside it.
+/// Its connection opens with the first statement.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
         provide { golem.Machine } {
-            provide { golem.sql.PostgresDb(address("LIBRARY_DATABASE")), docs_tools.Library.Live } {
-                provide { golem.sql.MysqlDb(address("LEDGER_DATABASE")), docs_tools.Ledger.Live } {
-                    provide { golem.sql.IgniteDb(address("SESSIONS_DATABASE")), docs_tools.Sessions.Live } {
-                        provide {
-                            docs_tools.Words.Live,
-                            docs_tools.Editor.Live,
-                            docs_tools.Budget.Live,
-                            docs_tools.Journal.Live,
-                            docs_tools.Shipping.Live,
-                            docs_tools.KiloShipping.Live,
-                            App,
-                        } {
-                            golem.entry.dispatch(export, state, args)
-                        }
-                    }
-                }
+            provide { golem.sql.MysqlDb(address()), docs_ledger.Ledger.Live, App } {
+                golem.entry.dispatch(export, state, args)
             }
         }
     }
@@ -114,26 +114,46 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
 
 ## golem.yaml
 
+Plain statements need no card: the default one allows every statement that Golem can read. Golem cannot read `count(*)` or `coalesce(sum(..))`, which fail with `RDBMS permission denied` without a card. An `initialCard` replaces the default card as a whole, so copy all the default lines, or the agent loses HTTP, files, config, secrets, calls to other agents and more; then add the `unanalyzed` line for the database. The agent goes under `agents:` in `golem.yaml`:
+
+<!-- snippet: docs/snippets/tools/golem.yaml#ledger-agent -->
 ```yaml
-agents:
-  Ledger:
-    env:
-      LEDGER_DATABASE: mysql://user:secret@127.0.0.1:3306/ledger
-    initialCard:
-      lowerBound:
-        positive:
-          - "env(?agent) @ ?agent : read : *"
-          - "rdbms(?env) @ ?agent : * : ledger.*.*"
-          - "rdbms(?env) @ ?agent : unanalyzed : database(ledger)"
-        negative: []
-      upperBound: {positive: [], negative: []}
+# Golem fills `{{ NAME }}` from the environment of the shell that deploys, so the
+# password stays out of this file. The agent still gets an ordinary variable.
+# A card replaces the default one, so it repeats the default lines. The last line
+# lets the agent run what Golem cannot read, such as savepoints and `count(*)`.
+Ledger:
+  env:
+    LEDGER_DATABASE: "{{ LEDGER_DATABASE }}"
+  initialCard:
+    lowerBound:
+      positive:
+        - "filesystem(?agent) @ ?agent : * : /**"
+        - "network() @ ?agent : * : *"
+        - "env(?agent) @ ?agent : * : *"
+        - "oplog(?agent) @ ?agent : * : *"
+        - "config(?agent) @ ?agent : * : *"
+        - "secret(?env) @ ?agent : * : *"
+        - "agent(?env/*/*) @ ?agent : * : *"
+        - "environment(?env) @ ?agent : * : *"
+        - "component(?component) @ ?agent : * : *"
+        - "tool(?env/*/*) @ ?agent : * : *"
+        - "kv(?env) @ ?agent : * : *.**"
+        - "blob(?env) @ ?agent : * : *.**"
+        - "rdbms(?env) @ ?agent : * : *.*.*"
+        - "card(?account) @ ?agent : * : *"
+        - "rdbms(?env) @ ?agent : unanalyzed : database(golem_test)"
+      negative: []
+    upperBound: {positive: [], negative: []}
 ```
+
+Never write a password into `golem.yaml`. Golem fills `{{ LEDGER_DATABASE }}` from the shell that deploys, `LEDGER_DATABASE=mysql://user:secret@127.0.0.1:3306/ledger golem deploy`, and fails with `missing: LEDGER_DATABASE` without it. It is still an ordinary environment variable of the agent.
 
 Golem reads each statement to check it against the card; what it cannot read needs the `unanalyzed` line.
 
 ## Crashes and errors
 
-A transaction does not survive a crash of the agent: MySQL rolls it back, and the next statement or the commit fails with `sql.Error.Busy`. `sql.tx_retry(3) { mut tx => .. }` begins again (see golem-add-postgres-blood for the shape of its body). Golem records the answers of statements that ended, so replay does not run them again; one that a crash interrupts outside a transaction may run twice.
+A transaction does not survive a crash of the agent: MySQL rolls it back, and the next statement or the commit fails with `sql.Error.Busy`. `sql.tx_retry(3) { mut tx => .. }` begins again (see golem-add-postgres-blood for the shape of its body). It repeats the whole body, so make remote calls outside the transaction. Golem records the answers of statements that ended, so replay does not run them again; one that a crash interrupts outside a transaction may run twice.
 
 `sql.Error` is short; `golem.sql.Mysql.last_problem()` has the code and the words of MySQL, such as `1062 (23000): Duplicate entry ..`. A statement stops the whole agent until the database answers.
 

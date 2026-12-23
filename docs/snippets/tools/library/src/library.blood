@@ -1,6 +1,7 @@
 /// A library that keeps its books in Postgres.
-namespace docs_tools;
+namespace docs_library;
 
+// snippet: library
 /// What can go wrong in the library.
 @derive(golem.Schema, Eq, Show)
 pub enum LibraryError {
@@ -12,7 +13,6 @@ pub enum LibraryError {
     Trouble { why: str },
 }
 
-// snippet: library
 @derive(golem.Agent)
 pub service Library {
     fn new(name: str) -> u64
@@ -40,6 +40,13 @@ pub service Library {
     /// Sets and reads a price as an exact decimal number, such as `"12.50"`.
     fn set_price(state: u64, title: str, price: str) fails { LibraryError }
     fn price(state: u64, title: str) -> Option<str> fails { LibraryError }
+
+    /// How many loans began on the days from `from` to `to`, both included. An empty
+    /// `to` has no end.
+    fn loans_between(state: u64, from: str, to: str) -> i64 fails { LibraryError }
+
+    /// The days with loans, read from a range of Postgres.
+    fn loan_days(state: u64) -> str fails { LibraryError }
 }
 // end: library
 
@@ -57,9 +64,11 @@ fn trouble(e: sql.Error) -> LibraryError needs { golem.sql.Postgres } {
         } },
     }
 }
+
+/// The same for the services of `golem.sql`, which fail with a `Problem`.
+fn problem(p: golem.sql.Problem) -> LibraryError { .Trouble { why: p.text() } }
 // end: trouble
 
-fn problem(p: golem.sql.Problem) -> LibraryError { .Trouble { why: p.text() } }
 
 // snippet: retry-body
 /// One attempt of `lend_slowly`. The errors of the database are a value here,
@@ -169,4 +178,31 @@ pub layer Library.Live: Library needs { golem.Api, sql.Db, golem.sql.Postgres } 
         }
     }
     // end: exact
+
+    // snippet: range
+    fn loans_between(state: u64, from: str, to: str) -> i64 fails { LibraryError } {
+        let first = golem.sql.Date.parse(from) catch { _ => fail LibraryError.Trouble { why: "`${from}` is no date" } }
+        let end = if to.is_empty() { golem.sql.PgBound.Open } else {
+            let last = golem.sql.Date.parse(to) catch { _ => fail LibraryError.Trouble { why: "`${to}` is no date" } }
+            golem.sql.PgBound.including(.Date(last))
+        }
+        let days = golem.sql.PgValue.Range { kind: .Date, from: golem.sql.PgBound.including(.Date(first)), to: end }
+        let answer = golem.sql.Postgres.query(.Auto, "select count(*) from docs_loans where $1 @> at::date", [days]) catch {
+            p => fail problem(p)
+        }
+        match answer.rows[0][0] { .Int8(n) => n, _ => 0 }
+    }
+
+    fn loan_days(state: u64) -> str fails { LibraryError } {
+        let answer = golem.sql.Postgres.query(.Auto, "select daterange(min(at)::date, max(at)::date, '[]') from docs_loans", []) catch {
+            p => fail problem(p)
+        }
+        // Postgres turns `[a,b]` of days into `[a,b+1)`. Each end holds its value in a vector.
+        match answer.rows[0][0] {
+            .Range { from: .Including(first), to: .Excluding(end), .. } =>
+                "from ${first[0].text() ?? ""} until before ${end[0].text() ?? ""}",
+            _ => "no loans",
+        }
+    }
+    // end: range
 }

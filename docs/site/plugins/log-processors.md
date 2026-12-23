@@ -61,7 +61,10 @@ pub layer Activity.Live: Activity needs { golem.Api } {
             golem.Cancelled {} => fail golem.Cancelled {},
             _ => fail refused("the server does not answer"),
         }
+        // A failure does not bring the batch back: Golem goes on with the next one.
+        let status = answer.status
         golem.HttpResponse.close(move answer)
+        if status < 200 || status >= 300 { fail refused("the server answers with ${status}") }
     }
 }
 ```
@@ -185,16 +188,16 @@ golem agent activate-plugin --plugin-name activity 'Editor("watched")'
 
 What the agent does while the plugin is off is never sent: after `activate-plugin` the processor gets only new entries.
 
-## Batches arrive once
+## A failed batch is lost
 
-Golem hands each batch over once, and does not come back to it.
+Golem does not hand a batch over again when `process` fails with it.
 
-- A processor that fails with `golem.NotProcessed { reason }` loses that batch. Golem writes the reason into the log of the processor and goes on with the next one. What `process` changed in the state stays.
+- A processor that fails with `golem.NotProcessed { reason }` loses that batch. Golem writes the reason into the log of the processor and goes on with the next one. What `process` changed in the state stays. The example fails when the server answers with a status outside 200 to 299, so that the reason is in the log, but the report of that batch is not sent again.
 - A crash of Golem in the middle of `process` goes on where it was, but a request that was under way can arrive twice. `agent` and `first` tell the receiver that it knows a report already, and so does the header `idempotency-key` that Golem adds to HTTP requests.
 - The numbers of two batches of an agent can have a gap, where Golem has written entries only for itself.
 - A processor that starts to watch an old agent gets everything that the agent ever wrote, in one batch.
 
-::: danger Golem 1.6 limits
+::: danger Golem 1.6: a trap stops the processor for good
 - After a trap, such as a failed `assert` or an index out of range, Golem does not use the processor again, and later logs are lost. Check what you read, and fail with `golem.NotProcessed` instead.
 - Golem remembers the parameters of a plugin for each version: agents with other parameters for the same version may get the ones of the first agent. Register a new version to change them.
 - Golem decodes all entries of a batch with the revision that the agent has now. Where a batch contains an update of the agent, arguments and results before it can be missing. `golem.read_log` with the same agent and `batch.first` uses the right revision for each entry.

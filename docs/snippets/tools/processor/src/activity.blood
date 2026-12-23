@@ -54,7 +54,10 @@ pub layer Activity.Live: Activity needs { golem.Api } {
             golem.Cancelled {} => fail golem.Cancelled {},
             _ => fail refused("the server does not answer"),
         }
+        // A failure does not bring the batch back: Golem goes on with the next one.
+        let status = answer.status
         golem.HttpResponse.close(move answer)
+        if status < 200 || status >= 300 { fail refused("the server answers with ${status}") }
     }
 }
 // end: processor
