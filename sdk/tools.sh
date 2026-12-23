@@ -34,8 +34,8 @@ get() { # NAME URL SUM
   sum=$( (sha256sum "$new/archive" 2> /dev/null || shasum -a 256 "$new/archive") | cut -d' ' -f1)
   [ "$sum" = "$3" ] || { rm -rf "$new"; echo "golem-blood: $2 has the wrong checksum: $sum" >&2; exit 1; }
   mkdir "$new/out" && tar -xzf "$new/archive" -C "$new/out" --strip-components 1
-  # Another build can have been faster.
-  mv "$new/out" "$cache/$1" 2> /dev/null || [ -d "$cache/$1" ]
+  # Another build can have been faster. `mv` would then put this copy inside the other one.
+  [ -d "$cache/$1" ] || mv "$new/out" "$cache/$1" 2> /dev/null || [ -d "$cache/$1" ]
   rm -rf "$new"
 }
 
@@ -47,6 +47,14 @@ if [ -z "${WASM_TOOLS:-}" ]; then
   [ -n "$tools_for" ] || { echo "golem-blood: there is no wasm-tools for this machine; set WASM_TOOLS" >&2; exit 1; }
   get "wasm-tools-$wasm_tools" "https://github.com/bytecodealliance/wasm-tools/releases/download/v$wasm_tools/wasm-tools-$wasm_tools-$tools_for.tar.gz" "$tools_sum"
 fi
-opt=${WASM_OPT:-$cache/binaryen-$binaryen/bin/wasm-opt}
+
+# The program that $1 names, with an absolute path, since the build changes its folder.
+absolute() { # VARIABLE VALUE
+  found=$(command -v "$2") || { echo "golem-blood: $1=$2 is no program" >&2; exit 1; }
+  case $found in /*) echo "$found" ;; *) echo "$PWD/$found" ;; esac
+}
+opt=$cache/binaryen-$binaryen/bin/wasm-opt
+[ -z "${WASM_OPT:-}" ] || opt=$(absolute WASM_OPT "$WASM_OPT") || exit 1
 merge=$(dirname "$opt")/wasm-merge
-tools=${WASM_TOOLS:-$cache/wasm-tools-$wasm_tools/wasm-tools}
+tools=$cache/wasm-tools-$wasm_tools/wasm-tools
+[ -z "${WASM_TOOLS:-}" ] || tools=$(absolute WASM_TOOLS "$WASM_TOOLS") || exit 1

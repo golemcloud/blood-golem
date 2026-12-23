@@ -120,16 +120,27 @@ fn next_release(root: str, app: str) needs { Machine } fails { Wrong } {
 }
 
 /// `add` puts the package for databases, and the one for Blood's HTTP client, into an
-/// application, and it still compiles.
+/// application, and it still compiles. `update` moves them with the SDK, or nothing at all.
 test "application/more packages" {
     provide { std.sys.Host, Watched("application/more packages") } {
         let place = new_place()?
         defer std.r#test.TempDir.close_quiet(move place)
-        let app = new_application(place.path())?
+        let root = place.path().clone()
+        let app = new_application(root)?
         for name in ["sql", "http"] {
             let _ = inside(app, ["./golem-blood", "add", name.clone()])?
             has(read_file("${app}/package.blood")?, ["name: \"golem.${name}\""])?
             let _ = inside(app, ["blood", "check"])?
         }
+
+        let before = "${read_file("${app}/package.blood")?}${read_file("${app}/package.lock")?}"
+        let refused = run(app, 1800, ["./golem-blood", "update", "v9.9.9"], suite()?.outside_env())?
+        ok("an update to a release that does not exist fails", refused.code != 0)?
+        same("the files after it", "${read_file("${app}/package.blood")?}${read_file("${app}/package.lock")?}", before)?
+
+        let _ = inside(".", ["sh", "-c", PUBLISH_NEXT, "sh", root.clone()])?
+        let _ = inside(app, ["./golem-blood", "update", "v0.1.1"])?
+        ok("all three packages of the SDK ask for the next release", !read_file("${app}/package.blood")?.contains("tag: \"v0.1.0\""))?
+        let _ = inside(app, ["blood", "check"])?
     }
 }

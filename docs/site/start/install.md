@@ -33,7 +33,7 @@ ok       wasm-ld: LLD 23.1.7
 ok       curl: curl 8.24.0 (x86_64-pc-linux-gnu) ...
 ```
 
-A missing tool shows as `missing`, with where to get it, and `doctor` then exits with 1.
+A missing tool shows as `missing`, with where to get it, a Golem that is not a 1.6 as `wrong`, and `doctor` then exits with 1. A Clang that cannot compile for WebAssembly, such as the one of Apple, counts as missing.
 
 ## A local Golem
 

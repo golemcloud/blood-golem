@@ -6,7 +6,7 @@ Find the failing step first. Lines that start with `sh |` come from `golem-blood
 
 ## Missing tools stop the build
 
-`./golem-blood doctor` prints `ok` or `missing` for `golem`, `blood`, `clang`, `wasm-ld` and `curl`, and exits with 1 when a tool is missing. Run it first when a build fails before it compiles anything.
+`./golem-blood doctor` prints `ok`, `missing` or `wrong` for `golem`, `blood`, `clang`, `wasm-ld` and `curl`, and exits with 1 when a tool is missing or wrong. A Clang without WebAssembly, such as the one of Apple, counts as missing. Run it first when a build fails before it compiles anything.
 
 | Message | Fix |
 |---|---|
