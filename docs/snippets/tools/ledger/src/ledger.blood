@@ -1,5 +1,5 @@
 /// Accounts in MySQL, with exact amounts of money.
-namespace docs_tools;
+namespace docs_ledger;
 
 @derive(golem.Schema, Eq, Show)
 pub struct LedgerTrouble { pub why: str }

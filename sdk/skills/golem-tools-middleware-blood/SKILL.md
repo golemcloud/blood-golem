@@ -17,7 +17,7 @@ A middleware is a Blood `service` with `@golem.Middleware(version: "..")` and `@
 - `installed: golem.Installed<S>` has the parameters from `golem.yaml` in `installed.settings`, a `@derive(golem.Schema)` struct, and `installed.tool` and `installed.command`. All operations take the same `S`.
 - Parameters that an operation does not need can be left out. Failures of the tool that it does not declare still reach the caller; with `golem.RemoteError` declared, `?` on `next` passes on why the layer below refused.
 - Streams go on with `next.top_call(..).start_from(mut stdin)?` and `run.pipe(mut io, mut stdout, mut stderr)?`. `start_from` must come before anything is read from `stdin`: Golem 1.6 cannot pass the rest on. To look at the input first, `read_all` it and send the bytes with `run_with`. A command without stderr pipes into `golem.Output.nowhere()`, which you close.
-- In a transparent operation, a tool error that the client does not know becomes `RemoteError.InvalidResult`, and `InvalidCommandPath` becomes `InvalidInput`. `WrappedCall.forward` loses nothing.
+- In a transparent operation, a custom error of the layer below becomes `RemoteError.Unexpected` with its name and value, and the caller of the middleware gets an invalid result. A missing command becomes `RemoteError.Refused("there is no command ..")`, which reaches the caller as invalid input. `RemoteError` has no `InvalidResult`. `WrappedCall.forward` loses nothing.
 
 ## Transparent: a limit
 
@@ -179,6 +179,6 @@ The names are the service names in kebab case (`KiloShipping` is `kilo-shipping`
 
 `Budget.describe().problems()` compares the middleware with the tool it wraps; assert in a unit test that it is `[]`. Live: `golem agent invoke 'Editor("e1")' top '"the cat"' 12` fails with `AgainstRules`, and the log lines of `Journal` appear in the output of `golem agent invoke` (and of `golem agent stream`).
 
-## Known Golem limit
+## A streaming call through middleware does not survive a crash
 
 A tool call with streams through any middleware that is interrupted while it streams (a crash or restart of the executor) never finishes: replay stands still. No workaround is known in Golem 1.6.5. The same call without middleware recovers.

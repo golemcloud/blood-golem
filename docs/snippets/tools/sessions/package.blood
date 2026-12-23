@@ -1,0 +1,9 @@
+Package {
+    name: "docs_sessions"
+    deps: [
+        Dep { name: "golem", source: .Path { path: "../../../../sdk" }, allow_ffi: true }
+        Dep { name: "golem.sql", source: .Path { path: "../../../../sdk-sql" }, allow_ffi: true, caps: [.Clock] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    ffi: Ffi { symbols: ["blood_dispatch"] }
+}

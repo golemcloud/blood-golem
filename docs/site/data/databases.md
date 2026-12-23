@@ -22,11 +22,11 @@ Blood's own drivers, such as `sql.pg`, need network sockets, which Golem does no
 
 This library knows nothing of Golem:
 
-<!-- snippet: docs/snippets/tools/src/catalog.blood#catalog -->
+<!-- snippet: docs/snippets/tools/library/src/catalog.blood#catalog -->
 ```blood
 /// A library for Blood's `sql` package. Nothing in this file knows Golem, so it
 /// runs on any `sql.Db`: SQLite on a laptop, or Postgres inside an agent.
-namespace docs_tools;
+namespace docs_library;
 
 /// A book of the library.
 @derive(golem.Schema, sql.Table, Eq, Show)
@@ -76,7 +76,7 @@ fn lend_in_savepoint(title: str, reader: str) needs { sql.Db } fails { sql.Error
 
 An agent uses it by asking for `sql.Db`:
 
-<!-- snippet: docs/snippets/tools/src/library.blood#plain -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#plain -->
 ```blood
 fn open(state: u64) -> u64 fails { LibraryError } { sql.migrate(CHANGES) catch { e => fail trouble(e) } }
 
@@ -93,73 +93,95 @@ fn find(state: u64, title: str) -> Option<Book> fails { LibraryError } {
 
 ## The layer goes into `dispatch`
 
-<!-- snippet: docs/snippets/tools/src/main.blood#address -->
+<!-- snippet: docs/snippets/tools/library/src/main.blood#main -->
 ```blood
-/// The address of a database, from a variable that `golem.yaml` sets for the agent.
-fn address(variable: str) -> str needs { std.sys.Env } {
-    match std.sys.Env.var(variable) { .Some(url) => url, .None => "" }
-}
-```
+/// The entry point of the component.
+namespace docs_library.main;
 
-<!-- snippet: docs/snippets/tools/src/main.blood#dispatch -->
-```blood
-/// Golem enters the component here. Each layer of a database is a `sql.Db`, and the
-/// agents get the one of the `provide` that they stand in. A connection opens with
-/// the first statement, so agents that use none cost nothing.
+/// Everything this component offers.
+layer App: golem.Component needs { golem.Api, docs_library.Library } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_library.Library.serve(mut call)? }
+}
+
+/// The address of the database, from a variable that `golem.yaml` sets for the agent.
+fn address() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("LIBRARY_DATABASE") { .Some(url) => url, .None => "" }
+}
+
+/// Golem enters the component here. `PostgresDb` is the `sql.Db` of the layers inside it.
+/// Its connection opens with the first statement.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
         provide { golem.Machine } {
-            provide { golem.sql.PostgresDb(address("LIBRARY_DATABASE")), docs_tools.Library.Live } {
-                provide { golem.sql.MysqlDb(address("LEDGER_DATABASE")), docs_tools.Ledger.Live } {
-                    provide { golem.sql.IgniteDb(address("SESSIONS_DATABASE")), docs_tools.Sessions.Live } {
-                        provide {
-                            docs_tools.Words.Live,
-                            docs_tools.Editor.Live,
-                            docs_tools.Budget.Live,
-                            docs_tools.Journal.Live,
-                            docs_tools.Shipping.Live,
-                            docs_tools.KiloShipping.Live,
-                            App,
-                        } {
-                            golem.entry.dispatch(export, state, args)
-                        }
-                    }
-                }
+            provide { golem.sql.PostgresDb(address()), docs_library.Library.Live, App } {
+                golem.entry.dispatch(export, state, args)
             }
         }
     }
 }
 ```
 
-A connection opens with the first statement, so agents that use none cost nothing, and the address can come from a variable that `golem.yaml` sets for each agent. Each agent gets the `sql.Db` of the `provide` it stands in, so one component can use several databases. When the layer ends, open streams are closed and open transactions are rolled back.
+The layer of the database and the layer of the agent go into the same `provide`, and the agent gets that `sql.Db`. A connection opens with the first statement, so an agent that runs none costs nothing. When the layer ends, open streams are closed and open transactions are rolled back. A component with agents for two databases gives each its own `provide`, nested inside one another.
 
-The unit test of the component needs the layers as well. An empty address is fine, because nothing connects: `provide { golem.Machine, golem.sql.PostgresDb(""), Library.Live, App } { assert golem.problems() == [] }`.
+The unit test of the component needs the layers as well. An empty address is fine, because nothing connects:
 
-## Golem checks each statement
-
-Golem reads each statement to find the tables that it touches, and checks them against the agent's permission card. The default card allows what Golem can read. What it cannot read is "unanalyzed": savepoints, and so `Within` and `sql.savepoint`, `count(..)`, and most casts. Without a card that allows them they fail:
-
-```yaml
-agents:
-  Library:
-    env:
-      LIBRARY_DATABASE: postgres://user:secret@127.0.0.1:5432/library
-    initialCard:
-      lowerBound:
-        positive:
-          - "env(?agent) @ ?agent : read : *"
-          - "rdbms(?env) @ ?agent : * : library.*.*"
-          - "rdbms(?env) @ ?agent : unanalyzed : database(library)"
-        negative: []
-      upperBound: {positive: [], negative: []}
+<!-- snippet: docs/snippets/tools/library/src/main_tests.blood#test -->
+```blood
+test "Golem takes this component" {
+    provide { golem.Rt, golem.raw.Raw } {
+        // An empty address is fine: nothing connects.
+        provide { golem.Machine, golem.sql.PostgresDb(""), docs_library.Library.Live, App } { assert golem.problems() == [] }
+    }
+}
 ```
+
+## Plain statements need no card
+
+Golem reads each statement to find the tables that it touches, and checks them against the agent's permission card. The default card allows every statement that Golem can read, so `insert`, `select`, `update` and `delete` need nothing in `golem.yaml` but the address.
+
+What Golem cannot read is "unanalyzed" and fails without a card that allows it: savepoints, and so `Within` and `sql.savepoint`, `count(*)` and `sum(..)` on MySQL, and the `with "CACHE_NAME=.."` of an Ignite table. The message is `RDBMS permission denied`. An `initialCard` replaces the default card as a whole, so it repeats the default lines; without them the agent loses HTTP, files, config, secrets, calls to other agents and more. The last line allows what is unanalyzed in one database. The agent goes under `agents:` in `golem.yaml`:
+
+<!-- snippet: docs/snippets/tools/golem.yaml#library-agent -->
+```yaml
+Library:
+  env:
+    LIBRARY_DATABASE: "{{ LIBRARY_DATABASE }}"
+  initialCard:
+    lowerBound:
+      positive:
+        - "filesystem(?agent) @ ?agent : * : /**"
+        - "network() @ ?agent : * : *"
+        - "env(?agent) @ ?agent : * : *"
+        - "oplog(?agent) @ ?agent : * : *"
+        - "config(?agent) @ ?agent : * : *"
+        - "secret(?env) @ ?agent : * : *"
+        - "agent(?env/*/*) @ ?agent : * : *"
+        - "environment(?env) @ ?agent : * : *"
+        - "component(?component) @ ?agent : * : *"
+        - "tool(?env/*/*) @ ?agent : * : *"
+        - "kv(?env) @ ?agent : * : *.**"
+        - "blob(?env) @ ?agent : * : *.**"
+        - "rdbms(?env) @ ?agent : * : *.*.*"
+        - "card(?account) @ ?agent : * : *"
+        - "rdbms(?env) @ ?agent : unanalyzed : database(docs_tools)"
+      negative: []
+    upperBound: {positive: [], negative: []}
+```
+
+Golem fills `{{ LIBRARY_DATABASE }}` from the environment of the shell that runs `golem deploy`, so the password stays out of `golem.yaml`:
+
+```shell
+LIBRARY_DATABASE=postgres://user:secret@127.0.0.1:5432/library golem deploy
+```
+
+Without the variable, the deployment fails with `missing: LIBRARY_DATABASE`. The value is still an ordinary environment variable of the agent, and `golem component get` shows it with the password.
 
 ## Transactions
 
 `sql.tx` begins a transaction, commits it when the block ends, and rolls it back when the block fails:
 
-<!-- snippet: docs/snippets/tools/src/library.blood#tx -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#tx -->
 ```blood
 fn lend(state: u64, title: str, reader: str) -> i64 fails { LibraryError } {
     sql.tx { mut tx =>
@@ -173,7 +195,7 @@ fn lend(state: u64, title: str, reader: str) -> i64 fails { LibraryError } {
 
 `golem.sql.Within(tx.id())` is a `sql.Db` that runs everything in the transaction `tx`, so code that only knows `sql.Db` can take part. A `sql.tx` or `sql.savepoint` in that code becomes a savepoint. Blood cannot compile the `provide` directly inside the closure of `sql.tx`, so it stands in a function of its own:
 
-<!-- snippet: docs/snippets/tools/src/library.blood#within -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#within -->
 ```blood
 /// Runs the library code, which only knows `sql.Db`, inside the transaction `tx`.
 /// Blood cannot compile the `provide` directly inside the closure of `sql.tx`.
@@ -182,7 +204,7 @@ fn lend_all_within(tx: u64, titles: Vec<str>, reader: str) -> Vec<bool> needs { 
 }
 ```
 
-<!-- snippet: docs/snippets/tools/src/library.blood#lend-all -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#lend-all -->
 ```blood
 fn lend_all(state: u64, titles: Vec<str>, reader: str) -> Vec<bool> fails { LibraryError } {
     sql.tx { mut tx => lend_all_within(tx.id(), titles, reader) } catch { e => fail trouble(e) }
@@ -198,9 +220,9 @@ $ golem agent invoke 'Library("main")' lend_all '["Dune", "Emma", "Dune"]' '"cy"
 
 ### After a crash: `sql.tx_retry`
 
-A transaction does not survive a crash of the agent. The database rolls it back, and the next statement or the commit fails with `sql.Error.Busy`. That matters where a transaction waits for something else, a sleep or a remote call. `sql.tx_retry(n)` then begins again, up to `n` times. Its body returns the database's errors as a `Result`, so that `tx_retry` can look at them:
+A transaction does not survive a crash of the agent. The database rolls it back, and the next statement or the commit fails with `sql.Error.Busy`. That matters where a transaction waits for something else, such as a sleep. `sql.tx_retry(n)` then begins again, up to `n` times. Its body returns the database's errors as a `Result`, so that `tx_retry` can look at them:
 
-<!-- snippet: docs/snippets/tools/src/library.blood#retry-body -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#retry-body -->
 ```blood
 /// One attempt of `lend_slowly`. The errors of the database are a value here,
 /// because `sql.tx_retry` looks at them to decide whether to begin again.
@@ -220,7 +242,7 @@ fn lend_after_pause(
 }
 ```
 
-<!-- snippet: docs/snippets/tools/src/library.blood#tx-retry -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#tx-retry -->
 ```blood
 fn lend_slowly(mut cx: golem.Cx<u64>, title: str, reader: str, pause_ms: u64) -> i64
     fails { golem.Cancelled, LibraryError }
@@ -236,6 +258,8 @@ fn lend_slowly(mut cx: golem.Cx<u64>, title: str, reader: str, pause_ms: u64) ->
 
 `golem agent simulate-crash 'Library("main")'` during the pause shows it: the call ends after two pauses, and the book has one copy less, not two.
 
+`tx_retry` runs the whole body again, with everything in it. Make remote calls, HTTP requests and calls to other agents before or after the transaction, not inside it. And it cannot tell a crash from a deferred constraint that fails at the commit: Golem reports both as `sql.Error.Busy`, with `Problem.Lost` from `last_problem()`, so `tx_retry` begins again in vain and ends with `Busy`.
+
 ::: warning
 Golem records the answer of every statement that has ended, so replay does not run it again. A statement that a crash interrupts outside a transaction may run twice. Use a transaction or a unique key where that matters.
 :::
@@ -244,7 +268,7 @@ Golem records the answer of every statement that has ended, so replay does not r
 
 `stream` of the extras service reads an answer in parts. Inside a transaction, close the stream before the next statement: until then, everything else in that transaction fails with `Problem.StreamOpen`.
 
-<!-- snippet: docs/snippets/tools/src/library.blood#stream -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#stream -->
 ```blood
 fn titles(state: u64) -> Vec<str> fails { LibraryError } {
     let rows = golem.sql.Postgres.stream(.Auto, "select title from docs_books order by title", []) catch {
@@ -264,7 +288,7 @@ fn titles(state: u64) -> Vec<str> fails { LibraryError } {
 
 Blood's `sql` package knows a few general types. The extras services take and return the database's own values: `PgValue`, `MysqlValue` and `IgniteValue`, with every type of the database, such as decimal numbers as text, dates with time zones, UUIDs and arrays:
 
-<!-- snippet: docs/snippets/tools/src/library.blood#exact -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#exact -->
 ```blood
 fn set_price(state: u64, title: str, price: str) fails { LibraryError } {
     let changed = golem.sql.Postgres.execute(
@@ -291,9 +315,9 @@ fn price(state: u64, title: str) -> Option<str> fails { LibraryError } {
 
 ## The words of the database
 
-`sql.Error` is short. `last_problem()` of the extras service returns the last problem of the layer, with the words of the database:
+`sql.Error` is short. `last_problem()` of the extras service returns the last problem of the layer, with the words of the database. The library turns both into an error of its own, `LibraryError` ([PostgreSQL](postgres.md) shows it), which callers of the agent see. The extras services, such as `golem.sql.Postgres.query`, fail with a `golem.sql.Problem` instead of a `sql.Error`, and `problem` turns that one:
 
-<!-- snippet: docs/snippets/tools/src/library.blood#trouble -->
+<!-- snippet: docs/snippets/tools/library/src/library.blood#trouble -->
 ```blood
 /// Turns an error of Blood's `sql` package into one of the library. The words of
 /// the database say more, so they go along.
@@ -308,11 +332,14 @@ fn trouble(e: sql.Error) -> LibraryError needs { golem.sql.Postgres } {
         } },
     }
 }
+
+/// The same for the services of `golem.sql`, which fail with a `Problem`.
+fn problem(p: golem.sql.Problem) -> LibraryError { .Trouble { why: p.text() } }
 ```
 
-## Things to know
+## A statement stops the agent until the database answers
 
-- A statement stops the whole agent until the database answers.
+- Golem waits for each answer, and the agent does nothing else meanwhile.
 - `sql.migrate` keeps its versions in a table `schema_migrations`. Two applications in one database share it, and the second one fails with `MigrationMismatch`. Give each application its own database. MySQL does not support `sql.migrate`.
 - Golem 1.6 runs the calls of an agent one after another. Once they overlap, a call that waits in a transaction can lock a row that another call of the same agent wants, and then neither goes on. Do not wait while a transaction holds locks, or give the connection a `lock_timeout`.
 

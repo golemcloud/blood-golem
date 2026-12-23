@@ -1,10 +1,6 @@
 Package {
     name: "docs_tools"
-    deps: [
-        Dep { name: "golem", source: .Path { path: "../../../sdk" }, allow_ffi: true }
-        Dep { name: "golem.sql", source: .Path { path: "../../../sdk-sql" }, allow_ffi: true, caps: [.Clock] }
-        Dep { name: "sql", source: .Blood, caps: [.Clock] }
-    ]
+    deps: [Dep { name: "golem", source: .Path { path: "../../../sdk" }, allow_ffi: true }]
     test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi { symbols: ["blood_dispatch"] }
 }

@@ -12,7 +12,8 @@ A log processor is a plugin: Golem hands it the log (oplog) of every agent that 
 - The service has exactly two operations: `fn new() -> S` and `fn process(mut cx: golem.Cx<S>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed }`. `S` derives `std.Json`; Golem saves it after every ten batches.
 - The component uses the template `blood-log-processor`, not `blood`. Its build refuses the wrong one: `this package has a golem.LogProcessor, but it is built as 'agents'`.
 - `batch.read() { n, entry => .. }` empties the batch: it works once. `batch.setting("url")` reads the plugin parameters from `golem.yaml`; `batch.agent()` and `batch.first` name the agent and the number of its first entry.
-- Never trap (`assert`, an index out of range): after a trap Golem 1.6 does not use the processor again, and later logs are lost. Fail with `golem.NotProcessed { reason }` instead: Golem writes the reason into the log of the processor, goes on with the next batch, and does not send these entries again.
+- Never trap (`assert`, an index out of range): after a trap Golem 1.6 does not use the processor again, and later logs are lost. Fail with `golem.NotProcessed { reason }` instead: Golem writes the reason into the log of the processor, goes on with the next batch, and does not send these entries again: a failed batch is lost.
+- Check the status of an HTTP answer (`answer.status`, or `answer.is_ok()`) and fail with `NotProcessed` outside 200 to 299, so that the reason reaches the log.
 - Effects can happen twice: after a crash a request that was under way can arrive again. Let the receiver recognize `agent` and `first`, or the header `idempotency-key` that Golem adds to HTTP requests.
 - Golem 1.6 caches the plugin parameters per plugin version: agents with other parameters for the same version may get those of the first agent. Register a new version to change them.
 
@@ -75,7 +76,10 @@ pub layer Activity.Live: Activity needs { golem.Api } {
             golem.Cancelled {} => fail golem.Cancelled {},
             _ => fail refused("the server does not answer"),
         }
+        // A failure does not bring the batch back: Golem goes on with the next one.
+        let status = answer.status
         golem.HttpResponse.close(move answer)
+        if status < 200 || status >= 300 { fail refused("the server answers with ${status}") }
     }
 }
 ```
@@ -157,6 +161,6 @@ components:
 
 Agents of that type that are created afterwards send their logs. Agents that existed before stay on their old revision of the component, which has no plugin, and are not watched. `golem agent deactivate-plugin --plugin-name activity 'Editor("e1")'` stops it for one agent, and `golem agent activate-plugin ..` starts it again; what the agent did in between is not sent.
 
-## More limits
+## Old agents arrive in one batch
 
 A processor that starts to watch an old agent gets its whole log in one batch. The numbers of two batches can have a gap. Golem decodes all entries of a batch with the agent's current revision, so arguments from before an update can be missing; `golem.read_log` with the agent and `batch.first` uses the right one. `batch.take_raw()` gives the entries as Golem stores them, to pass them on.

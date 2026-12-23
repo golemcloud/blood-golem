@@ -114,25 +114,41 @@ namespace docs_tools.main;
 layer App: golem.Component needs {
     golem.Api,
     docs_tools.Words,
+    docs_tools.Lines,
     docs_tools.Editor,
     docs_tools.Budget,
     docs_tools.Journal,
     docs_tools.Shipping,
     docs_tools.KiloShipping,
-    docs_tools.Library,
-    docs_tools.Ledger,
-    docs_tools.Sessions,
 } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } {
         docs_tools.Words.serve(mut call)?
+        docs_tools.Lines.serve(mut call)?
         docs_tools.Editor.serve(mut call)?
         docs_tools.Budget.serve(mut call)?
         docs_tools.Journal.serve(mut call)?
         docs_tools.Shipping.serve(mut call)?
         docs_tools.KiloShipping.serve(mut call)?
-        docs_tools.Library.serve(mut call)?
-        docs_tools.Ledger.serve(mut call)?
-        docs_tools.Sessions.serve(mut call)?
+    }
+}
+
+/// Golem enters the component here.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide {
+            golem.Machine,
+            docs_tools.Words.Live,
+            docs_tools.Lines.Live,
+            docs_tools.Editor.Live,
+            docs_tools.Budget.Live,
+            docs_tools.Journal.Live,
+            docs_tools.Shipping.Live,
+            docs_tools.KiloShipping.Live,
+            App,
+        } {
+            golem.entry.dispatch(export, state, args)
+        }
     }
 }
 ```
@@ -168,7 +184,7 @@ $ golem tool invoke --component app:main --stdin notes.txt --stdout words -- top
 
 ## Every call starts fresh
 
-A tool has no state. It has no `new`, and its operations take no state parameter. Each operation is a command, named like the operation with `-` for `_`; an operation called `run` is what the tool does without a command. `@golem.command(path: "index add")` puts a command into a group. The name of the tool is the service name in small letters, unless `@golem.Tool(name: "..")` gives another.
+A tool has no state. It has no `new`, and its operations take no state parameter. Each operation is a command, named like the operation with `-` for `_`; an operation called `run` is what the tool does without a command. `@golem.command(path: "index add")` puts a command into a group. The name of the tool is the service name in small letters, with `-` between words: `Words` is `words`, and `WordCount` is `word-count`. `@golem.Tool(name: "..")` gives another.
 
 ## The type of a parameter decides its form
 
@@ -187,6 +203,68 @@ The attributes in `golem.arg` change this, one parameter at a time: `doc`, `shor
 `mut stdin: golem.Input`, `mut stdout: golem.Output` and `mut stderr: golem.Output` are the standard streams. A command with streams waits for them, so it takes `mut io: golem.Io` first and lists `golem.Cancelled` among its failures. `@golem.arg.required(stdin: true)` makes the input necessary, and `@golem.arg.mime` names its media types.
 
 `stdin.read_text(mut io)?` reads everything, and fails with `golem.InputFailed` when the caller could not send all of it. `stdin.next(mut io)?` reads piece by piece. `stdout.write_text(mut io, ..)?` returns `false` when the caller has stopped reading; stop writing then.
+
+## Groups, files and rarer arguments
+
+A second tool of the example uses the rest of the attributes:
+
+<!-- snippet: docs/snippets/tools/src/lines.blood#lines -->
+```blood
+/// Picks lines of a text.
+@golem.Tool(version: "1.0.0", needs_files: true, groups: "filter (f): Keeps, drops or changes lines of the standard input.")
+@derive(golem.Tool)
+pub service Lines {
+    /// Prints the lines that contain one of the words.
+    @golem.command(path: "filter keep")
+    @golem.arg.doc(words: "The words, with commas between them.")
+    @golem.arg.delimiter(words: ",")
+    @golem.arg.only_delimited(words: true)
+    @golem.arg.required(stdin: true)
+    fn keep(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+
+    /// Prints the lines that contain none of the words. The words come after `--`, and
+    /// may start with `-`.
+    @golem.command(path: "filter drop")
+    @golem.arg.tail(words: true)
+    @golem.arg.separator(words: "--")
+    @golem.arg.verbatim(words: true)
+    @golem.arg.required(stdin: true)
+    fn drop_lines(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+
+    /// Replaces words, as in `--rename cat=dog`. When a word comes twice, the last one counts.
+    @golem.command(path: "filter rename")
+    @golem.arg.last_wins(rename: true)
+    @golem.arg.required(stdin: true)
+    fn rename(mut io: golem.Io, rename: Map<str, str>, mut stdin: golem.Input, mut stdout: golem.Output) -> u32
+        fails { golem.Cancelled, golem.InputFailed }
+
+    /// Counts the lines of a file of the calling agent.
+    fn count(path: str) -> u32 fails { golem.InvalidInput }
+
+    /// Joins the words with spaces. Without words, it reads them from the standard input.
+    @golem.arg.tail(words: true)
+    @golem.arg.accepts_stdio(words: true)
+    fn join(mut io: golem.Io, words: Vec<str>, mut stdin: golem.Input) -> str
+        fails { golem.Cancelled, golem.InputFailed }
+}
+```
+
+- `@golem.Tool(groups: "filter (f): ..")` describes the group of commands `filter`, with the alias `f` and a text for `--help`. Several groups go on lines of their own.
+- `@golem.Tool(needs_files: true)` says that the tool reads files: `count` reads the files of the calling agent, so `lines count /n.txt` in the `bash` of an agent counts the lines of that agent's `/n.txt`. Golem refuses the deployment until the binding allows it: `tool requires filesystem access but no files are provisioned; set filesystemAccess: allowed`. The binding goes under the component, or under an agent:
+
+```yaml
+components:
+  app:main:
+    tools:
+      lines: {filesystemAccess: allowed}
+```
+
+- `only_delimited(words: true)` takes the values of a `Vec` only in one option with delimiters: `--words cat,dog` works, and `--words cat --words dog` fails with `--words cannot be repeated`.
+- `verbatim(words: true)` keeps values that start with `-` as they are: `lines filter drop -- -x` drops the lines with `-x`.
+- `last_wins(rename: true)` lets a key of a `Map` come twice, and the last value counts: `--rename cat=dog --rename cat=cow` renames `cat` to `cow`. Without it, Golem refuses a repeated key with `duplicate key for --rename`.
+- `accepts_stdio(words: true)` tells callers that the values of a tail or a positional may come from the standard input instead. Golem only puts it into the description: the command needs a `stdin` parameter and reads it itself, as `join` does when it gets no words. Without a `stdin` parameter, Golem refuses a call with an input: `stdin declaration does not match the supplied attachment`.
 
 ## Golem checks the rules first
 

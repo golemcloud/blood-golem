@@ -6,7 +6,7 @@
 
 After `./golem-blood add sql`:
 
-<!-- snippet: docs/snippets/tools/src/sessions.blood#sessions -->
+<!-- snippet: docs/snippets/tools/sessions/src/sessions.blood#sessions -->
 ```blood
 /// A row of `docs_sessions`. Ignite answers with the names of the columns in
 /// capital letters.
@@ -62,53 +62,67 @@ pub layer Sessions.Live: Sessions needs { golem.Api, sql.Db, golem.sql.Ignite } 
 }
 ```
 
-The layer goes into `dispatch`, around the agents that use it:
+The layer goes into `dispatch`, in one `provide` with the agent:
 
-<!-- snippet: docs/snippets/tools/src/main.blood#dispatch -->
+<!-- snippet: docs/snippets/tools/sessions/src/main.blood#main -->
 ```blood
-/// Golem enters the component here. Each layer of a database is a `sql.Db`, and the
-/// agents get the one of the `provide` that they stand in. A connection opens with
-/// the first statement, so agents that use none cost nothing.
+/// The entry point of the component.
+namespace docs_sessions.main;
+
+/// Everything this component offers.
+layer App: golem.Component needs { golem.Api, docs_sessions.Sessions } {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } { docs_sessions.Sessions.serve(mut call)? }
+}
+
+/// The address of the database, from a variable that `golem.yaml` sets for the agent.
+fn address() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("SESSIONS_DATABASE") { .Some(url) => url, .None => "" }
+}
+
+/// Golem enters the component here. `IgniteDb` is the `sql.Db` of the layers inside it.
+/// Its connection opens with the first statement.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
         provide { golem.Machine } {
-            provide { golem.sql.PostgresDb(address("LIBRARY_DATABASE")), docs_tools.Library.Live } {
-                provide { golem.sql.MysqlDb(address("LEDGER_DATABASE")), docs_tools.Ledger.Live } {
-                    provide { golem.sql.IgniteDb(address("SESSIONS_DATABASE")), docs_tools.Sessions.Live } {
-                        provide {
-                            docs_tools.Words.Live,
-                            docs_tools.Editor.Live,
-                            docs_tools.Budget.Live,
-                            docs_tools.Journal.Live,
-                            docs_tools.Shipping.Live,
-                            docs_tools.KiloShipping.Live,
-                            App,
-                        } {
-                            golem.entry.dispatch(export, state, args)
-                        }
-                    }
-                }
+            provide { golem.sql.IgniteDb(address()), docs_sessions.Sessions.Live, App } {
+                golem.entry.dispatch(export, state, args)
             }
         }
     }
 }
 ```
 
+`golem.yaml` sets the variable for the agent. Plain statements need nothing else. Golem cannot read the `with "CACHE_NAME=.."` of `create table`, so this agent needs a card: the default lines, because a card replaces the default one, and one line for what Golem cannot read ([Databases](databases.md#plain-statements-need-no-card) explains it). The agent goes under `agents:` in `golem.yaml`:
+
+<!-- snippet: docs/snippets/tools/golem.yaml#sessions-agent -->
 ```yaml
-agents:
-  Sessions:
-    env:
-      SESSIONS_DATABASE: ignite://127.0.0.1:10800
-    initialCard:
-      lowerBound:
-        positive:
-          - "env(?agent) @ ?agent : read : *"
-          - "rdbms(?env) @ ?agent : * : *.*.*"
-          - "rdbms(?env) @ ?agent : unanalyzed : database(default)"
-        negative: []
-      upperBound: {positive: [], negative: []}
+Sessions:
+  env:
+    SESSIONS_DATABASE: "{{ SESSIONS_DATABASE }}"
+  initialCard:
+    lowerBound:
+      positive:
+        - "filesystem(?agent) @ ?agent : * : /**"
+        - "network() @ ?agent : * : *"
+        - "env(?agent) @ ?agent : * : *"
+        - "oplog(?agent) @ ?agent : * : *"
+        - "config(?agent) @ ?agent : * : *"
+        - "secret(?env) @ ?agent : * : *"
+        - "agent(?env/*/*) @ ?agent : * : *"
+        - "environment(?env) @ ?agent : * : *"
+        - "component(?component) @ ?agent : * : *"
+        - "tool(?env/*/*) @ ?agent : * : *"
+        - "kv(?env) @ ?agent : * : *.**"
+        - "blob(?env) @ ?agent : * : *.**"
+        - "rdbms(?env) @ ?agent : * : *.*.*"
+        - "card(?account) @ ?agent : * : *"
+        - "rdbms(?env) @ ?agent : unanalyzed : database(default)"
+      negative: []
+    upperBound: {positive: [], negative: []}
 ```
+
+Golem fills `{{ SESSIONS_DATABASE }}` from the shell that deploys: `SESSIONS_DATABASE=ignite://127.0.0.1:10800 golem deploy`. The agent still gets an ordinary environment variable.
 
 ```shell
 $ golem agent invoke 'Sessions("main")' open
@@ -136,7 +150,7 @@ Only tables with `"ATOMICITY=TRANSACTIONAL"` take part in transactions. But Igni
 
 Savepoints, `TxMode.Exclusive` and `TxMode.ReadOnly` fail with `sql.Error.Usage`.
 
-::: warning Golem limits
+::: warning A failed commit stops the agent
 - Golem remembers only in memory how an Ignite transaction ended. When the commit itself fails, or a crash of Golem interrupts it, Golem cannot find out, and the agent does not go on.
 - Dates shift by a day when the Ignite server does not run in UTC.
 :::
