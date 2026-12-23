@@ -50,7 +50,8 @@ pub service Mailer {
 // end: mailer
 
 // snippet: read
-/// Reads the settings again for each call, so that a changed value shows up.
+/// Reads the settings of this agent. A new value in golem.yaml reaches it
+/// only after an update; a new secret at the next `reveal`.
 fn mail_settings() -> MailSettings needs { golem.Api } fails { Unconfigured } {
     golem.settings<MailSettings>() catch {
         golem.ConfigError.Denied(setting) => fail Unconfigured { why: "may not read ${setting}" },

@@ -16,7 +16,7 @@ An agent type is a Blood `service` with `@derive(golem.Agent)`. Its implementati
 - Paths use dots (`golem.Cx`, `.Some(x)`), `let` is mutable (`let mut` is an error), text is `str` with `"${x}"`, attributes are `@derive(..)`, and the last expression is the result.
 - Clients, pending calls and promises are linear handles. Close each one: `defer Stock.Client.close(move s)`.
 - A declared failure is an ordinary answer: changes to `mut state` made before `fail` stay. Check first, change afterwards.
-- `assert` or a trap fails the invocation, and Golem then refuses every further call to that agent until somebody runs `golem agent revert`. Refuse bad input with `fail`.
+- `assert` or a trap fails the invocation, and Golem then refuses every further call to that agent until somebody takes the failed call back with `golem agent revert '<id>' --number-of-invocations 1`. Refuse bad input with `fail`.
 - `try f()` gives a `Result` only for one kind of failure; with two or more write `let x: Option<T> = try f()`.
 - Blood 0.0.19 refuses `cx.with_state { .. }` directly in a layer method whose result is exactly `str`, with `unsupported closure: a closure is second-class`. Move the body into a function with `needs { golem.Api }`, or return a struct.
 - Methods may not be called `close`, `bind` or `copy`: the client uses those names.
@@ -39,6 +39,8 @@ pub struct CartState {
     /// Added in a later revision. A snapshot from before has no coupon, and
     /// gets the default.
     pub coupon: Option<str> = .None,
+    /// The number of the last `hold`. An older expiry finds another number.
+    pub holds: u32 = 0,
 }
 
 /// One product in the cart. It is part of the state and a result, so it
@@ -91,8 +93,13 @@ pub service Cart {
     /// Pays, and returns the sum.
     fn pay(mut state: CartState) -> u64 fails { Empty, Refused }
 
-    /// Empties the cart after this many seconds, unless it was paid by then.
-    fn expire(mut cx: golem.Cx<CartState>, seconds: u32) -> bool fails { golem.Cancelled }
+    /// Keeps the cart for this many seconds. Then `expire` empties it, unless it
+    /// was paid. A later `hold` replaces this one.
+    fn hold(mut state: CartState, seconds: u32) fails { golem.RemoteError }
+
+    /// Empties the cart, unless it was paid or held again since `hold` number `of`.
+    /// Golem calls it at the time that `hold` chose.
+    fn expire(mut state: CartState, of: u32) -> bool
 }
 ```
 
@@ -102,13 +109,16 @@ pub service Cart {
 
 <!-- snippet: docs/snippets/agents/src/cart_live.blood#layer -->
 ```blood
+/// The most pieces of one product in a cart.
+const MOST_PIECES: u32 = 20
+
 pub layer Cart.Live: Cart needs { golem.Api } {
     fn new(owner: str) -> CartState {
         CartState { owner: owner.clone(), lines: [], paid: false }
     }
 
     // `mut state` runs from start to end without a pause, so it changes the
-    // state directly.
+    // state directly. It checks first: a change before `fail` would stay.
     fn add(mut state: CartState, sku: str, quantity: u32, cents: u64) -> u32 fails { Refused } {
         if state.paid { fail Refused.AlreadyPaid }
         if quantity > MOST_PIECES { fail Refused.TooMany { most: MOST_PIECES } }
@@ -129,95 +139,80 @@ pub layer Cart.Live: Cart needs { golem.Api } {
         sum_of(state.lines)
     }
 
-    // A method that waits takes `golem.Cx` instead of the state, and reaches the
-    // state only inside `with_state`. Golem 1.6 holds the other calls to this
-    // cart back until the method ends; Golem 2.0 will let them run during the
-    // wait, and then this code stays right.
-    fn expire(mut cx: golem.Cx<CartState>, seconds: u32) -> bool fails { golem.Cancelled } {
-        golem.sleep(mut cx.io, std.time.seconds(seconds.to_i64()))?
+    // The cart does not sleep: it asks Golem to call `expire` later, and takes
+    // other calls in the meantime.
+    fn hold(mut state: CartState, seconds: u32) fails { golem.RemoteError } {
+        let me = Cart.Client.new(state.owner)?
+        defer Cart.Client.close(move me)
 
-        cx.with_state { mut s =>
-            if s.paid {
-                false
-            } else {
-                s.lines.clear()
-                true
-            }
-        }
+        let next = state.holds + 1
+        let when = std.time.Timestamp { ns: golem.now().ns + seconds.to_i64() * 1000000000 }
+        golem.Scheduled.close(me.expire_call(next).at(when)?)
+        state.holds = next
     }
+
+    fn expire(mut state: CartState, of: u32) -> bool {
+        if state.paid || of != state.holds { return false }
+        state.lines.clear()
+        true
+    }
+}
+
+/// The price of all lines, in cents.
+fn sum_of(lines: [Line]) -> u64 {
+    let sum = 0u64
+    for l in lines { sum = sum + l.quantity.to_u64() * l.cents }
+    sum
+}
+```
+
+`hold` does not sleep: it plans a call of `expire` and returns, so the cart takes other calls in between (`golem-schedule-future-call-blood`). A method that waits for something, here another agent, takes `mut cx: golem.Cx<S>`, lists `golem.Cancelled`, and reaches the state through `cx.with_state`:
+
+<!-- snippet: docs/snippets/agents/src/stock.blood#plain-call -->
+```blood
+fn reserve(
+    mut cx: golem.Cx<Vec<str>>,
+    sku: str,
+    pieces: u32,
+) -> u32 fails { golem.Cancelled, golem.RemoteError, OutOfStock } {
+    // A client is a handle: whoever opens it closes it.
+    let stock = Stock.Client.new(sku)?
+    defer Stock.Client.close(move stock)
+
+    // Sends the call and waits for its result. `OutOfStock` from the stock
+    // becomes a failure of this method.
+    let left = stock.take(mut cx.io, pieces)?
+
+    cx.with_state { mut log => log.push("${pieces} ${sku}") }
+    left
 }
 ```
 
 ## Serving it
 
-Each new agent goes into three places: `needs` and `serve` of `App`, and its layer into the last `provide` (here the bundle `Agents`). A missing `serve` line compiles and passes the tests; only `golem deploy` then fails with `Manifest declares an agent that is not exported by any component`.
+`src/main.blood` of a new application serves one agent, `Shelf` in the one below. Each new agent goes into three places: `needs` and `serve` of `App`, and its layer into the last `provide`. For the cart: `docs_agents.Cart` in `needs`, `docs_agents.Cart.serve(mut call)?` in `serve`, `docs_agents.Cart.Live` in `provide`. A missing `serve` line compiles and passes the tests; only `golem deploy` then fails with `Manifest declares an agent that is not exported by any component`.
 
-<!-- snippet: docs/snippets/agents/src/main.blood#app -->
+<!-- snippet: docs/snippets/cli/src/main.blood#main -->
 ```blood
-/// Everything this component offers. Each agent takes the calls that are
-/// meant for it and leaves the others alone.
-layer App: golem.Component needs {
-    golem.Api,
-    docs_agents.Cart,
-    docs_agents.Stock,
-    docs_agents.Checkout,
-    docs_agents.Mailer,
-    docs_agents.Prices,
-    docs_agents.Draft,
-    docs_agents.Desk,
-    docs_agents.Restocker,
-    docs_agents.Batch,
-    docs_agents.Ledger,
-    docs_agents.Inspector,
-    docs_agents.Shelf,
-    docs_agents.Shipping,
-} {
+/// The entry point of the component. For another agent, add it to `needs` and `serve` of
+/// `App`, and its layer to the last `provide`.
+namespace docs_cli.main;
+
+/// Everything this component offers.
+layer App: golem.Component needs { golem.Api, docs_cli.Shelf } {
     fn serve(mut call: golem.Call) fails { golem.Cancelled } {
-        docs_agents.Cart.serve(mut call)?
-        docs_agents.Stock.serve(mut call)?
-        docs_agents.Checkout.serve(mut call)?
-        docs_agents.Mailer.serve(mut call)?
-        docs_agents.Prices.serve(mut call)?
-        docs_agents.Draft.serve(mut call)?
-        docs_agents.Desk.serve(mut call)?
-        docs_agents.Restocker.serve(mut call)?
-        docs_agents.Batch.serve(mut call)?
-        docs_agents.Ledger.serve(mut call)?
-        docs_agents.Inspector.serve(mut call)?
-        docs_agents.Shelf.serve(mut call)?
-        docs_agents.Shipping.serve(mut call)?
+        docs_cli.Shelf.serve(mut call)?
     }
 }
-```
 
-<!-- snippet: docs/snippets/agents/src/main.blood#dispatch -->
-```blood
-/// Golem enters the component here. Each `provide` may only use what the ones
-/// around it provide, so the SDK's runtime comes first and the agents last.
+/// Golem enters the component here.
 @export("blood_dispatch")
 pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
     provide { golem.Rt, golem.raw.Raw } {
-        provide { golem.Machine, Agents, App } {
+        provide { golem.Machine, docs_cli.Shelf.Live, App } {
             golem.entry.dispatch(export, state, args)
         }
     }
-}
-
-/// The layers of all agents.
-bundle Agents = {
-    docs_agents.Cart.Live,
-    docs_agents.Stock.Live,
-    docs_agents.Checkout.Live,
-    docs_agents.Mailer.Live,
-    docs_agents.Prices.Live,
-    docs_agents.Draft.Live,
-    docs_agents.Desk.Live,
-    docs_agents.Restocker.Live,
-    docs_agents.Batch.Live,
-    docs_agents.Ledger.Live,
-    docs_agents.Inspector.Live,
-    docs_agents.Shelf.Live,
-    docs_agents.Shipping.Live,
 }
 ```
 
@@ -232,11 +227,18 @@ agents:
 
 `blood test` runs without Golem. `golem.problems()` finds what Golem would refuse at deployment:
 
-<!-- snippet: docs/snippets/agents/src/main_tests.blood#problems -->
+<!-- snippet: docs/snippets/cli/src/main_tests.blood#problems -->
 ```blood
+namespace docs_cli.main;
+
 test "Golem takes this component" {
     provide { golem.Rt, golem.raw.Raw } {
-        provide { golem.Machine, Agents, App } { assert golem.problems() == [] }
+        provide { golem.Machine, docs_cli.Shelf.Live, App } {
+            let problems = golem.problems()
+            // `blood test` shows these lines when the test fails.
+            for p in problems { dbg(p.clone()) }
+            assert problems == []
+        }
     }
 }
 ```
@@ -265,5 +267,15 @@ test "a cart adds lines and refuses too many pieces" {
 ```
 
 Then `golem build`, `golem deploy --yes`, and try it: `golem agent invoke 'Cart("ana")' add '"tea"' 2 450` prints `{ ok: 1 }`; a failure prints `{ error: { tag: "TooMany", value: { most: 20 } } }`.
+
+## After the next deploy
+
+A deploy makes a new revision of the component, but agents that exist keep running the revision they started with (`Component revision` in `golem agent get '<id>'`). Only new agents get the new code. Move existing ones explicitly:
+
+- One agent: `golem agent update '<id>' --await`. It replays the agent's log with the new code; `golem agent update '<id>' manual --await` hands over a snapshot instead, which works only if the revision the agent runs already took snapshots (`golem-custom-snapshot-blood`).
+- All agents of the deployed components: `golem deploy --yes --update-agents automatic` (or `manual`).
+- State you can throw away: `golem deploy --yes --reset` deploys and then deletes the existing agents.
+
+See `golem-update-running-agents` for when an update fails.
 
 Related: `golem-call-another-agent-blood`, `golem-add-config-blood`, `golem-stateless-agent-blood`.

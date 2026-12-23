@@ -59,11 +59,12 @@ pub service Mailer {
 
 ## Read them when you need them
 
-`golem.settings<T>()` reads the settings from anywhere in the agent. Golem keeps them, so they need no place in the state, and reading them each time lets a changed value show up. It fails with `golem.ConfigError`, which says which setting is missing or of the wrong type. That type is no `golem.Schema`, so a method turns it into a failure of its own:
+`golem.settings<T>()` reads the settings from anywhere in the agent. Golem keeps them, so they need no place in the state. An agent gets its settings from the revision it runs and from the values given at its creation; a changed value in `golem.yaml` reaches an existing agent only when it is updated, with `golem agent update '<id>' --await`. Measured: after a deploy with a new sender, the existing `Mailer("cfg")` still answered `shop@example.com` and a new one `orders@example.com`; after the update, the old one answered `orders@example.com` as well. Only secrets change without an update. It fails with `golem.ConfigError`, which says which setting is missing or of the wrong type. That type is no `golem.Schema`, so a method turns it into a failure of its own:
 
 <!-- snippet: docs/snippets/agents/src/mailer.blood#read -->
 ```blood
-/// Reads the settings again for each call, so that a changed value shows up.
+/// Reads the settings of this agent. A new value in golem.yaml reaches it
+/// only after an update; a new secret at the next `reveal`.
 fn mail_settings() -> MailSettings needs { golem.Api } fails { Unconfigured } {
     golem.settings<MailSettings>() catch {
         golem.ConfigError.Denied(setting) => fail Unconfigured { why: "may not read ${setting}" },
@@ -167,16 +168,22 @@ secretDefaults:
       password: "dev"
 ```
 
-Never put real credentials there; that file is checked in. On a server, use the command line:
+Never put real credentials there; that file is checked in. On a server, use the command line, and keep the value out of the shell history: pipe it in with `--value-stdin`, or leave out the value and type it at the hidden prompt:
 
 ```shell
-golem secret create apiKey --type string --value '"sk-live-0123456789"' --update-existing
-golem secret update apiKey --value '"sk-live-0123456789"'
+printf '%s\n' "\"$API_KEY\"" | golem secret create apiKey --type string --value-stdin --update-existing
+golem secret update apiKey   # asks for the value without showing it
 golem secret list
 ```
 
 - `--type` takes a type name from another SDK, such as `string`. Blood's `str` is refused with `Malformed secret type provided`.
-- Without `--value`, `create` asks for the value without showing it; `--value-stdin` reads it from a pipe.
+- `--value '".."'` also works, but leaves the value in the shell history.
 - `golem secret list` shows `***` instead of values.
 
 A new value reaches running agents at their next `reveal`: after `golem secret update`, the mailer reported a key of 18 characters instead of 11, without a restart.
+
+A secret that the settings require has to exist in each environment where the agent runs. Without it, a new agent does not start: its creation fails with `Required agent secret api_key does not exist`. An agent that exists already fails at its next `reveal` with `No secret for key api_key exists in environment`. That counts as a failed call, and the agent refuses calls until the secret is back and `golem agent revert '<id>' --number-of-invocations 1` takes the call back.
+
+::: warning The oplog keeps request headers
+Golem's log keeps the headers of every outgoing HTTP request, `Authorization` too. A key sent in a header can be read with `golem agent oplog` and by every oplog processor installed on the agent. Treat the oplog and those plugins as sensitive.
+:::

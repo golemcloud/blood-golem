@@ -53,7 +53,10 @@ pub struct Watch {
     pub checks: u64,
     /// Checks in a row that could not reach the stock.
     pub failures: u32,
+    /// Whether a chain of ticks runs.
     pub running: bool,
+    /// The chain that runs. A tick of an older chain does nothing.
+    pub round: u64,
 }
 
 /// Keeps the stock of one product filled: `Restocker("tea")`.
@@ -62,17 +65,17 @@ pub struct Watch {
 pub service Restocker {
     fn new(sku: str) -> Watch
 
-    /// Starts checking every `seconds`.
+    /// Starts checking every `seconds`, unless a chain runs already.
     fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError }
 
-    /// One check. It plans the next one before it ends.
-    fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError }
+    /// One check of the chain `round`. It plans the next one before it ends.
+    fn tick(mut cx: golem.Cx<Watch>, round: u64) fails { golem.Cancelled, golem.RemoteError }
 
-    /// Stops after the check that is planned already.
+    /// Ends the chain. A tick that is planned already does nothing.
     fn stop(mut state: Watch)
 
-    /// How many checks there were.
-    fn checks(state: Watch) -> u64
+    /// How many checks there were, and whether a chain runs.
+    fn status(state: Watch) -> (u64, bool)
 }
 ```
 
@@ -80,13 +83,13 @@ The next round is a call of the agent to itself. That is no deadlock, because th
 
 <!-- snippet: docs/snippets/agents/src/restocker.blood#next-tick -->
 ```blood
-/// Plans the next `tick` of the restocker for `sku`, in `seconds`.
-fn plan_tick(sku: str, seconds: u32) needs { golem.Api } fails { golem.RemoteError } {
+/// Plans the `tick` of chain `round` of the restocker for `sku`, in `seconds`.
+fn plan_tick(sku: str, round: u64, seconds: u32) needs { golem.Api } fails { golem.RemoteError } {
     let me = Restocker.Client.new(sku)?
     defer Restocker.Client.close(move me)
 
     let when = std.time.Timestamp { ns: golem.now().ns + seconds.to_i64() * 1000000000 }
-    golem.Scheduled.close(me.tick_call().at(when)?)
+    golem.Scheduled.close(me.tick_call(round).at(when)?)
 }
 
 /// The pause after `failures` failed checks in a row: twice as long after
@@ -101,16 +104,39 @@ fn pause(every: u32, failures: u32) -> u32 {
 }
 ```
 
+`start` begins a new chain with a new round number, and changes the state only after the first tick is planned:
+
+<!-- snippet: docs/snippets/agents/src/restocker.blood#start -->
+```blood
+fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError } {
+    if state.running { return }
+
+    // A new round number: a tick that `stop` left planned belongs to the old one.
+    // The state changes only after planning succeeded, since a change before
+    // `fail` would stay.
+    let round = state.round + 1
+    plan_tick(state.sku, round, seconds)?
+    state.round = round
+    state.every = seconds
+    state.failures = 0
+    state.running = true
+}
+```
+
+Each tick carries the number of its chain, and plans the next one:
+
 <!-- snippet: docs/snippets/agents/src/restocker.blood#tick -->
 ```blood
-fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError } {
-    let (sku, running) = cx.with_state { mut w => (w.sku.clone(), w.running) }
-    if !running { return }
+fn tick(mut cx: golem.Cx<Watch>, round: u64) fails { golem.Cancelled, golem.RemoteError } {
+    let (sku, current) = cx.with_state { mut w => (w.sku.clone(), w.running && w.round == round) }
+    if !current { return }
 
     // The work. A failure to reach the stock counts, and makes the next pause longer.
     let reached = try { refill_if_low(mut cx.io, sku)? } catch {
-        golem.Cancelled {} => fail golem.Cancelled {},
-        golem.RemoteError.Denied(why) => fail golem.RemoteError.Denied(why),
+        golem.Cancelled {} => {
+            cx.with_state { mut w => w.running = false }
+            fail golem.Cancelled {}
+        },
         _ => false,
     }
 
@@ -120,25 +146,30 @@ fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError } {
         pause(w.every, w.failures)
     }
 
-    // Never drop this failure: without the next tick, the chain ends.
-    plan_tick(sku, next)?
+    // Without the next tick the chain ends, so the state has to say so.
+    let planned = try plan_tick(sku, round, next)
+    if planned is .Err(e) {
+        cx.with_state { mut w => w.running = false }
+        fail e
+    }
 }
 ```
 
-- A failure to plan the next round ends the chain, so `tick` passes it on instead of dropping it.
-- `stop` clears a flag, and the next `tick` ends without planning another. That works whatever is planned already, without keeping a `golem.Scheduled` in the state.
-- `start` checks `running`, so that a second `start` does not start a second chain.
+- Each chain has a round number in the state, and each `tick` gets it as a parameter. `stop` sets `running` to false; a tick that is planned already then finds it, or finds a newer round after `stop` and `start`, and does nothing. So `stop` followed by `start` before the planned tick still gives one chain. Measured: `stop` and then `start` before the planned tick left one chain, and the stale tick changed nothing.
+- `start` sets `running` only after `plan_tick` succeeded. A failure before would leave `running` true with no tick planned, and every later `start` would do nothing.
+- Wherever the chain ends, `tick` sets `running` to false: when it is cancelled, and when planning the next tick fails. The failure is then passed on, not dropped.
+- That works whatever is planned already, without keeping a `golem.Scheduled` in the state.
 - The pause grows after each failure in a row and has a ceiling. `pause` is a plain function, so `blood test` checks it.
 - Every round adds to the agent's log. `snapshot: "every 20"` lets recovery start from a recent state; see [State and updates](./state-and-updates.md#snapshots-save-the-state-as-json).
 
 ```shell
 golem agent invoke 'Stock("salt")' take 8
 golem agent invoke 'Restocker("salt")' start 2
-golem agent invoke 'Restocker("salt")' checks
+golem agent invoke 'Restocker("salt")' status
 golem agent invoke 'Restocker("salt")' stop
 ```
 
-A few seconds after `start`, the stock is back from 2 to 12, and `checks` counts the rounds until `stop`.
+A few seconds after `start`, the stock is back from 2 to 12, and `status` counts the rounds until `stop`, then shows `false`.
 
 ## The command line can schedule calls
 

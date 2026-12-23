@@ -35,7 +35,8 @@ pub struct MailSettings {
 
 <!-- snippet: docs/snippets/agents/src/mailer.blood#read -->
 ```blood
-/// Reads the settings again for each call, so that a changed value shows up.
+/// Reads the settings of this agent. A new value in golem.yaml reaches it
+/// only after an update; a new secret at the next `reveal`.
 fn mail_settings() -> MailSettings needs { golem.Api } fails { Unconfigured } {
     golem.settings<MailSettings>() catch {
         golem.ConfigError.Denied(setting) => fail Unconfigured { why: "may not read ${setting}" },
@@ -68,7 +69,7 @@ fn send(mut state: u32, to: str) -> str fails { Unconfigured, LimitReached } {
 ```
 
 - Reveal the secret where it is used, and do not keep it in the state, a result, a failure or a log line. The state is saved in Golem's oplog and in snapshots.
-- A changed value shows up at the next `reveal`, without a restart.
+- A changed secret shows up at the next `reveal`, without a restart. Ordinary settings do not; see `golem-add-config-blood`.
 - `secret.handle()` gives a `golem.SecretHandle<T>`, which another agent can receive as a parameter and reveal, if Golem lets it.
 
 ## Values
@@ -85,15 +86,19 @@ secretDefaults:
       password: "dev"
 ```
 
-On a server, use the command line. `--type` takes a type name of another language, such as `string`; Blood's `str` is refused with `Malformed secret type provided`. Values are quoted like other Golem values:
+On a server, use the command line, and keep the value out of the shell history: pipe it in with `--value-stdin`, or leave out the value and type it at the hidden prompt. `--type` takes a type name of another language, such as `string`; Blood's `str` is refused with `Malformed secret type provided`. Values are quoted like other Golem values:
 
 ```shell
-golem secret create apiKey --type string --value '"sk-live-0123456789"' --update-existing
-golem secret update apiKey --value '"sk-live-0123456789"'
+printf '%s\n' "\"$API_KEY\"" | golem secret create apiKey --type string --value-stdin --update-existing
+golem secret update apiKey   # asks for the value without showing it
 golem secret list
 ```
 
-`golem secret list` shows `***` in place of the values. Without `--value`, `golem secret create` asks for the value without showing it, and `--value-stdin` reads it from a pipe.
+`golem secret list` shows `***` in place of the values. `--value '".."'` also works, but leaves the value in the shell history.
+
+A secret that the settings require has to exist in each environment where the agent runs. Without it, a new agent does not start: its creation fails with `Required agent secret api_key does not exist`. An agent that exists already fails at its next `reveal` with `No secret for key api_key exists in environment`; Golem counts that as a failed call, and the agent refuses calls until the secret is back and `golem agent revert '<id>' --number-of-invocations 1` takes the call back.
+
+The oplog keeps the headers of every outgoing HTTP request, `Authorization` too. A key sent in a header is therefore readable in `golem agent oplog` and by every oplog processor installed on the agent (`golem-manage-plugins`). Treat the oplog and those processors as sensitive.
 
 ## Check
 

@@ -125,7 +125,7 @@ pub layer Prices.Live: Prices {
 }
 ```
 
-`golem agent invoke 'Prices("EUR")' calls` answers `1` however often it runs. An ephemeral agent may not have read-only methods (`an ephemeral agent has no read-only methods`) or snapshots (`an ephemeral agent has no snapshots`). Use one for converters and request handlers that keep nothing; keep the default, durable agents for anything where one call depends on an earlier one.
+`golem agent invoke 'Prices("EUR")' calls` answers `1` however often it runs. An ephemeral agent may not have read-only methods (`an ephemeral agent has no read-only methods`) or snapshots (`an ephemeral agent has no snapshots`). An ephemeral agent may wait at most one minute at a time (`ephemeral_max_sleep` of the server): a `golem.sleep` of 20 seconds worked, one of 75 seconds failed with `Ephemeral sleep too long`. Use one for converters and request handlers that keep nothing; keep the default, durable agents for anything where one call depends on an earlier one.
 
 ## Agents stay until they are deleted
 

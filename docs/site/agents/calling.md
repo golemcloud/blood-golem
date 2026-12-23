@@ -76,14 +76,16 @@ A call that cannot deliver a result fails with `golem.RemoteError`:
 
 <!-- snippet: docs/snippets/agents/src/restocker.blood#tick -->
 ```blood
-fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError } {
-    let (sku, running) = cx.with_state { mut w => (w.sku.clone(), w.running) }
-    if !running { return }
+fn tick(mut cx: golem.Cx<Watch>, round: u64) fails { golem.Cancelled, golem.RemoteError } {
+    let (sku, current) = cx.with_state { mut w => (w.sku.clone(), w.running && w.round == round) }
+    if !current { return }
 
     // The work. A failure to reach the stock counts, and makes the next pause longer.
     let reached = try { refill_if_low(mut cx.io, sku)? } catch {
-        golem.Cancelled {} => fail golem.Cancelled {},
-        golem.RemoteError.Denied(why) => fail golem.RemoteError.Denied(why),
+        golem.Cancelled {} => {
+            cx.with_state { mut w => w.running = false }
+            fail golem.Cancelled {}
+        },
         _ => false,
     }
 
@@ -93,8 +95,12 @@ fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError } {
         pause(w.every, w.failures)
     }
 
-    // Never drop this failure: without the next tick, the chain ends.
-    plan_tick(sku, next)?
+    // Without the next tick the chain ends, so the state has to say so.
+    let planned = try plan_tick(sku, round, next)
+    if planned is .Err(e) {
+        cx.with_state { mut w => w.running = false }
+        fail e
+    }
 }
 ```
 
@@ -227,15 +233,17 @@ pub layer Batch.Live: Batch needs { golem.Api } {
         let numbers = cx.with_state { mut s => s.clone() }
         let half = numbers.len() / 2
 
-        // The copy tells the original its result through a promise.
+        // The copy tells the original its result through a promise. Both copies
+        // know its id, a `golem.PromiseId`.
         let promise = golem.Promise.new()
         defer golem.Promise.close(move promise)
+        let id: golem.PromiseId = promise.id()
 
         let which = golem.fork() catch { _ => fail golem.RemoteError.Internal("Golem cannot fork this agent") }
         match which {
             // The copy is a phantom of its own, which goes on from here.
             .Copy(_) => {
-                let _ = golem.complete_json(promise.id(), add_up(numbers.slice(half, numbers.len())))
+                let _ = golem.complete_json(id, add_up(numbers.slice(half, numbers.len())))
                 0
             },
             .Original(_) => {

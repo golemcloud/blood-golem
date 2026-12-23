@@ -45,6 +45,7 @@ pub layer Prices.Live: Prices {
 - Parameters of `new` still matter: `Prices("EUR")` and `Prices("USD")` start with different states.
 - An ephemeral agent may not have read-only methods: the deriver says `an ephemeral agent has no read-only methods`. It takes no snapshots either: `snapshot:` gives `an ephemeral agent has no snapshots`.
 - It can call other agents and wait, with `mut cx: golem.Cx<S>` as usual (see `golem-call-another-agent-blood`).
+- Golem caps each wait of an ephemeral agent at one minute (`ephemeral_max_sleep` of the server). A longer `golem.sleep` fails with `Ephemeral sleep too long`. Long waits belong in a durable agent.
 
 Register and serve it like any other agent (`golem-add-agent-blood`). Try it:
 

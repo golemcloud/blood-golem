@@ -11,7 +11,10 @@ pub struct Watch {
     pub checks: u64,
     /// Checks in a row that could not reach the stock.
     pub failures: u32,
+    /// Whether a chain of ticks runs.
     pub running: bool,
+    /// The chain that runs. A tick of an older chain does nothing.
+    pub round: u64,
 }
 
 /// Keeps the stock of one product filled: `Restocker("tea")`.
@@ -20,17 +23,17 @@ pub struct Watch {
 pub service Restocker {
     fn new(sku: str) -> Watch
 
-    /// Starts checking every `seconds`.
+    /// Starts checking every `seconds`, unless a chain runs already.
     fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError }
 
-    /// One check. It plans the next one before it ends.
-    fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError }
+    /// One check of the chain `round`. It plans the next one before it ends.
+    fn tick(mut cx: golem.Cx<Watch>, round: u64) fails { golem.Cancelled, golem.RemoteError }
 
-    /// Stops after the check that is planned already.
+    /// Ends the chain. A tick that is planned already does nothing.
     fn stop(mut state: Watch)
 
-    /// How many checks there were.
-    fn checks(state: Watch) -> u64
+    /// How many checks there were, and whether a chain runs.
+    fn status(state: Watch) -> (u64, bool)
 }
 // end: restocker
 
@@ -41,13 +44,13 @@ const LOW: u32 = 5
 const LONGEST_PAUSE: u32 = 3600
 
 // snippet: next-tick
-/// Plans the next `tick` of the restocker for `sku`, in `seconds`.
-fn plan_tick(sku: str, seconds: u32) needs { golem.Api } fails { golem.RemoteError } {
+/// Plans the `tick` of chain `round` of the restocker for `sku`, in `seconds`.
+fn plan_tick(sku: str, round: u64, seconds: u32) needs { golem.Api } fails { golem.RemoteError } {
     let me = Restocker.Client.new(sku)?
     defer Restocker.Client.close(move me)
 
     let when = std.time.Timestamp { ns: golem.now().ns + seconds.to_i64() * 1000000000 }
-    golem.Scheduled.close(me.tick_call().at(when)?)
+    golem.Scheduled.close(me.tick_call(round).at(when)?)
 }
 
 /// The pause after `failures` failed checks in a row: twice as long after
@@ -63,24 +66,37 @@ fn pause(every: u32, failures: u32) -> u32 {
 // end: next-tick
 
 pub layer Restocker.Live: Restocker needs { golem.Api } {
-    fn new(sku: str) -> Watch { Watch { sku: sku.clone(), every: 60, checks: 0, failures: 0, running: false } }
-
-    fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError } {
-        if state.running { return }
-        state.every = seconds
-        state.running = true
-        plan_tick(state.sku, seconds)?
+    fn new(sku: str) -> Watch {
+        Watch { sku: sku.clone(), every: 60, checks: 0, failures: 0, running: false, round: 0 }
     }
 
+    // snippet: start
+    fn start(mut state: Watch, seconds: u32) fails { golem.RemoteError } {
+        if state.running { return }
+
+        // A new round number: a tick that `stop` left planned belongs to the old one.
+        // The state changes only after planning succeeded, since a change before
+        // `fail` would stay.
+        let round = state.round + 1
+        plan_tick(state.sku, round, seconds)?
+        state.round = round
+        state.every = seconds
+        state.failures = 0
+        state.running = true
+    }
+    // end: start
+
     // snippet: tick
-    fn tick(mut cx: golem.Cx<Watch>) fails { golem.Cancelled, golem.RemoteError } {
-        let (sku, running) = cx.with_state { mut w => (w.sku.clone(), w.running) }
-        if !running { return }
+    fn tick(mut cx: golem.Cx<Watch>, round: u64) fails { golem.Cancelled, golem.RemoteError } {
+        let (sku, current) = cx.with_state { mut w => (w.sku.clone(), w.running && w.round == round) }
+        if !current { return }
 
         // The work. A failure to reach the stock counts, and makes the next pause longer.
         let reached = try { refill_if_low(mut cx.io, sku)? } catch {
-            golem.Cancelled {} => fail golem.Cancelled {},
-            golem.RemoteError.Denied(why) => fail golem.RemoteError.Denied(why),
+            golem.Cancelled {} => {
+                cx.with_state { mut w => w.running = false }
+                fail golem.Cancelled {}
+            },
             _ => false,
         }
 
@@ -90,14 +106,18 @@ pub layer Restocker.Live: Restocker needs { golem.Api } {
             pause(w.every, w.failures)
         }
 
-        // Never drop this failure: without the next tick, the chain ends.
-        plan_tick(sku, next)?
+        // Without the next tick the chain ends, so the state has to say so.
+        let planned = try plan_tick(sku, round, next)
+        if planned is .Err(e) {
+            cx.with_state { mut w => w.running = false }
+            fail e
+        }
     }
     // end: tick
 
     fn stop(mut state: Watch) { state.running = false }
 
-    fn checks(state: Watch) -> u64 { state.checks }
+    fn status(state: Watch) -> (u64, bool) { (state.checks, state.running) }
 }
 
 /// Refills the stock when it runs low. Returns whether it reached the stock.

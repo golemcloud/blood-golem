@@ -59,6 +59,31 @@ pub layer Shelf.Live: Shelf needs { golem.Api } {
 - `m.fetch(remote, mut io, params)` calls with a JSON object and returns `std.json.Value`. A method that can fail answers `{"ok": ..}` or `{"err": ..}`; one that returns nothing gives `null`. `m.call(..)` prepares the call for `start` and `MethodType.wait`, as with typed clients.
 - `golem.Remote.bind("", id)` opens any agent by its id; `golem.parse_agent_id(id)` takes an id apart, and `kind.agent_id(params, phantom)` builds one.
 - `kind.set(options, "path", json)` replaces a setting of a new agent with a JSON value.
+- `golem.Remote.bind_with(type, id, options)` is `bind` with `golem.NewOptions` settings, for an agent that may not exist yet.
+- Values with streams or other handles: `golem.Remote.open_tree(type, args, options)`, `golem.Invocation.of_tree(remote, method, args)` and `pending.wait_tree(mut io)` take and give `golem.core.types.SchemaValueTree` instead of JSON.
+- For tools, `command.with_defaults(params)` of a `golem.CommandType` adds the defaults of the arguments that a JSON object leaves out.
+
+## Finding agents
+
+- `golem.self_id()` and `golem.self_metadata()`: the running agent's id and metadata (status, revision, settings, environment). `golem.metadata_of(id)` gives another agent's, or `.None`.
+- `golem.component_id("app:component")` finds a component. `golem.agent_id(component, "Cart(\"ana\")")` builds an id whether or not the agent exists; `golem.existing_agent_id` gives `.None` for a missing one.
+- `golem.find_agents(component, queries, precise)` lists agents. Each `golem.AgentQuery` is conditions that all hold (`name`, `status`, `revision`, `created`, `env`, `config`); any query may match, and none matches all. `precise: true` reads the current status, slower.
+
+<!-- snippet: docs/snippets/agents/src/inspector.blood#find -->
+```blood
+fn find(state: u32, prefix: str) -> (str, u64, bool) fails { Unknown } {
+    let me = golem.self_id() catch { _ => fail unknown("Golem does not say who this is") }
+    let .Some(component) = golem.component_id("docs:agents") else { fail unknown("no component docs:agents") }
+
+    // Each query is a list of conditions that all hold; any query may match.
+    let query = golem.AgentQuery.new().name(.StartsWith, prefix)
+    let found = golem.find_agents(component, [query], false) catch { _ => fail unknown("cannot list agents") }
+
+    // `agent_id` would give the id whether or not the agent exists.
+    let ana = golem.existing_agent_id("docs:agents", "Cart(\"ana\")")
+    (me.agent_id.clone(), found.len(), ana.is_some())
+}
+```
 
 <!-- snippet: docs/snippets/agents/src/inspector.blood#lookup -->
 ```blood
