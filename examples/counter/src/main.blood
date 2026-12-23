@@ -9,6 +9,7 @@ layer App: golem.Component needs { golem.Api, counter.Counter } {
     }
 }
 
+// snippet: home-entry
 /// Golem enters the component here. Each `provide` may only use what the ones
 /// around it provide, so the SDK's runtime comes first and the agents last.
 @export("blood_dispatch")
@@ -19,3 +20,4 @@ pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
         }
     }
 }
+// end: home-entry

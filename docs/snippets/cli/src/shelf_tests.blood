@@ -1,0 +1,65 @@
+/// Tests that need no Golem: `blood test`.
+namespace docs_cli;
+
+fn tea(count: u32) -> Item { Item { name: "tea", count, keep: .Dry, note: .None } }
+
+// snippet: unit
+test "a shelf counts what is put on it and taken off" {
+    provide { golem.Rt, golem.raw.Raw, std.Log.Null, std.sys.Env.Empty, std.sys.MemFs } {
+        provide { Shelf.Live } {
+            let state = Shelf.new("pantry")
+            assert Shelf.put(mut state, tea(3)) == 3
+            assert Shelf.put(mut state, tea(2)) == 5
+            assert Shelf.take(mut state, "tea", 4)? == 1
+
+            let short = try { Shelf.take(mut state, "tea", 2)?; 0 } catch { Short { left, .. } => left }
+            assert short == 1
+            assert Shelf.find(state, "rice") == .None
+        }
+    }
+}
+// end: unit
+
+// snippet: machine
+test "a shelf reads its district and its rules" {
+    provide { golem.Rt, golem.raw.Raw, std.Log.Null, std.sys.MemFs, std.sys.Env.Test } {
+        provide { Shelf.Live } {
+            std.sys.Env.TestControl.set("SHELF_DISTRICT", "north")
+            std.sys.Fs.make_dir_all("/data")?
+            std.sys.Fs.write("/data/rules.txt", std.bytes.of_str("Cold items go at the bottom.\n"))?
+
+            let state = Shelf.new("pantry")
+            assert Shelf.district(state) == .Some("north")
+            assert Shelf.rules(state)? == "Cold items go at the bottom.\n"
+            assert Shelf.label(mut state, "tea")? == ["tea"]
+            assert Shelf.label(mut state, "rice")? == ["tea", "rice"]
+        }
+    }
+}
+// end: machine
+
+// snippet: property
+test "taking what was put leaves the shelf as it was" {
+    provide { golem.Rt, golem.raw.Raw, std.Log.Null, std.sys.Env.Empty, std.sys.MemFs } {
+        provide { Shelf.Live } {
+            verify.property(seed: 7, trials: 200) { mut t =>
+                let state = Shelf.new("pantry")
+                let before = t.pick(1000).to_u32()
+                let added = t.pick(1000).to_u32()
+                let _ = Shelf.put(mut state, tea(before))
+                let _ = Shelf.put(mut state, tea(added))
+
+                let left = Shelf.take(mut state, "tea", added) catch { _ => return false }
+                left == before
+            }
+        }
+    }
+}
+// end: property
+
+// snippet: json
+test "an item reads the same from JSON as it was written" {
+    let item = Item { name: "peas", count: 2, keep: .Frozen { below: -18 }, note: .Some("garden") }
+    assert golem.from_json<Item>(golem.to_json(item)?)? == item
+}
+// end: json

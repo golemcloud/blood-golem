@@ -1,0 +1,79 @@
+/// A shopping cart: the first agent of the documentation.
+///
+/// This file is all that a caller needs to know: the types and the methods.
+/// `cart_live.blood` says how the cart works, and `main.blood` puts it into
+/// the component.
+namespace docs_agents;
+
+// snippet: state
+/// What a cart remembers. Golem keeps it through crashes and restarts, and
+/// `std.Json` lets the SDK save it in snapshots.
+@derive(std.Json)
+pub struct CartState {
+    pub owner: str,
+    pub lines: Vec<Line>,
+    pub paid: bool,
+    /// Added in a later revision. A snapshot from before has no coupon, and
+    /// gets the default.
+    pub coupon: Option<str> = .None,
+    /// The number of the last `hold`. An older expiry finds another number.
+    pub holds: u32 = 0,
+}
+
+/// One product in the cart. It is part of the state and a result, so it
+/// derives both `std.Json` and `golem.Schema`.
+@derive(std.Json, golem.Schema, Eq, Show)
+pub struct Line {
+    pub sku: str,
+    pub quantity: u32,
+    /// The price of one piece, in cents.
+    pub cents: u64,
+}
+// end: state
+
+// snippet: failures
+/// The cart has nothing to pay for.
+@derive(golem.Schema, Eq, Show)
+pub struct Empty {}
+
+/// Why the cart does not take a change.
+@derive(golem.Schema, Eq, Show)
+pub enum Refused {
+    AlreadyPaid,
+    TooMany { most: u32 },
+}
+// end: failures
+
+// snippet: service
+/// A customer's cart. Each owner has one: `Cart("ana")`.
+@derive(golem.Agent)
+@golem.Agent(snapshot: "every 5", mount: "/carts/{owner}")
+pub service Cart {
+    /// Starts an empty cart.
+    fn new(owner: str) -> CartState
+
+    /// Puts a product into the cart, and returns the number of lines.
+    @golem.prompt(text: "Put a product into the customer's cart")
+    fn add(mut state: CartState, sku: str, quantity: u32, cents: u64) -> u32 fails { Refused }
+
+    /// What is in the cart.
+    @golem.read_only
+    fn lines(state: CartState) -> Vec<Line>
+
+    /// The sum of all lines, in cents.
+    @golem.read_only
+    @golem.get(path: "/total")
+    fn total(state: CartState) -> u64
+
+    /// Pays, and returns the sum.
+    fn pay(mut state: CartState) -> u64 fails { Empty, Refused }
+
+    /// Keeps the cart for this many seconds. Then `expire` empties it, unless it
+    /// was paid. A later `hold` replaces this one.
+    fn hold(mut state: CartState, seconds: u32) fails { golem.RemoteError }
+
+    /// Empties the cart, unless it was paid or held again since `hold` number `of`.
+    /// Golem calls it at the time that `hold` chose.
+    fn expire(mut state: CartState, of: u32) -> bool
+}
+// end: service

@@ -1,0 +1,43 @@
+/// Tests of the code on the page "Blood in ten terms".
+namespace docs_cli.terms;
+
+// snippet: provide
+test "a label uses the scale that the test provides" {
+    provide { Scale.Fixed } {
+        assert label("tea") == "tea: 250 g"
+    }
+}
+// end: provide
+
+test "a portion fails for zero ways, and the callers handle it" {
+    provide { Scale.Fixed } {
+        assert portion_label("tea", 2)? == "tea: 125 g each"
+        assert portion_or_all("tea", 0) == 250
+        assert portion_or_zero("tea", 0) == 0
+        assert unchecked_portion("tea", 5) == 50
+
+        let refused = try portion("tea", 0)
+        assert refused is .Err(_)
+    }
+}
+
+test "labels end up in a file" {
+    provide { Scale.Fixed, std.sys.MemFs } {
+        write_label("/labels.txt", "tea")?
+        append_label("/labels.txt", "rice")?
+        assert std.sys.Fs.read_text("/labels.txt")? == "tea: 250 g\nrice: 250 g\n"
+    }
+}
+
+test "a weight is shown only up to 5000 grams" {
+    provide { Scale.Fixed } {
+        assert shown("tea") is .Some(_)
+        assert Grams.check(5001) is .None
+    }
+}
+
+test "weights compare and show" {
+    let w = Weight { item: "tea", grams: 250 }
+    assert w == Weight { item: "tea", grams: 250 }
+    assert std.text.show(w).len() > 0
+}

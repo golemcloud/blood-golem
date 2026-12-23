@@ -1,0 +1,97 @@
+/// How a shelf works. Its interface is in `shelf.blood`.
+namespace docs_cli;
+
+const LABELS: str = "/shelf/labels.txt"
+
+fn broken(e: std.sys.IoError) -> Broken { Broken { why: std.text.show(e) } }
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path } => fail broken(std.sys.io(kind, path)),
+        std.Malformed { .. } => fail Broken { why: "${path} is not text" },
+    }
+}
+
+/// The place of the item called `name`, if the shelf has it.
+fn position(state: Stock, name: str) -> Option<u64> {
+    for i in 0..state.items.len() {
+        if state.items[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+// snippet: layer
+pub layer Shelf.Live: Shelf needs { golem.Api, std.Log, std.sys.Env, std.sys.Fs } {
+    fn new(name: str) -> Stock { Stock { items: [] } }
+
+    fn put(mut state: Stock, item: Item) -> u32 {
+        std.Log.info("put", [.Str("item", item.name), .Uint("count", item.count.to_u64())])
+        if position(state, item.name) is .Some(i) {
+            state.items[i].count = state.items[i].count + item.count
+            return state.items[i].count
+        }
+        state.items.push(item.clone())
+        item.count
+    }
+    // end: layer
+
+    fn take(mut state: Stock, item: str, count: u32) -> u32 fails { Short } {
+        let i = position(state, item) ?? fail Short { name: item.clone(), left: 0 }
+        let left = state.items[i].count
+        if left < count {
+            std.Log.warn("not enough", [.Str("item", item), .Uint("left", left.to_u64())])
+            fail Short { name: item.clone(), left }
+        }
+        state.items[i].count = left - count
+        left - count
+    }
+
+    fn restock(mut state: Stock, names: Vec<str>, each: u32) -> u32 {
+        for name in names {
+            if position(state, name) is .Some(i) { state.items[i].count = state.items[i].count + each }
+        }
+        count_of(state)
+    }
+
+    fn find(state: Stock, item: str) -> Option<Item> {
+        match position(state, item) {
+            .Some(i) => .Some(state.items[i].clone()),
+            .None => .None,
+        }
+    }
+
+    fn items(state: Stock) -> Vec<Item> { state.items.clone() }
+
+    // snippet: env-and-files
+    fn district(state: Stock) -> Option<str> { std.sys.Env.var("SHELF_DISTRICT") }
+
+    fn rules(state: Stock) -> str fails { Broken } { read_text("/data/rules.txt")? }
+    // end: env-and-files
+
+    fn inventory(mut cx: golem.Cx<Stock>, seconds: u32) -> u32 fails { golem.Cancelled } {
+        golem.sleep(mut cx.io, std.time.Duration { ns: seconds.to_i64() * 1000000000 })?
+        cx.with_state { mut s => count_of(s) }
+    }
+
+    fn label(mut state: Stock, text: str) -> Vec<str> fails { Broken } {
+        std.sys.Fs.make_dir_all("/shelf") catch { e => fail broken(e) }
+        let file = std.sys.Fs.open(LABELS, .Append) catch { e => fail broken(e) }
+        let written = try {
+            std.sys.Fs.write_all(file, std.bytes.of_str("${text}\n"))?
+            Result<(), std.sys.IoError>.Ok(())
+        } catch { e => Result<(), std.sys.IoError>.Err(e) }
+        std.sys.Fs.close_quiet(move file)
+        if written is .Err(e) { fail broken(e) }
+
+        let lines = read_text(LABELS)?.split("\n")
+        let _ = lines.try_pop()
+        lines
+    }
+}
+
+/// The number of items on the shelf.
+fn count_of(state: Stock) -> u32 {
+    let total: u32 = 0
+    for item in state.items { total = total + item.count }
+    total
+}

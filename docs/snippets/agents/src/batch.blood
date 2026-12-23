@@ -1,0 +1,59 @@
+/// Forking: an agent that copies itself to share the work.
+namespace docs_agents;
+
+// snippet: fork
+/// Adds up a long list of numbers: `Batch("june")`.
+@derive(golem.Agent)
+pub service Batch {
+    fn new(name: str) -> Vec<u64>
+
+    /// Adds numbers to the list, and returns how many there are.
+    fn load(mut state: Vec<u64>, numbers: Vec<u64>) -> u64
+
+    /// The sum of all numbers. A copy of this agent adds up the second half.
+    fn sum(mut cx: golem.Cx<Vec<u64>>) -> u64 fails { golem.Cancelled, golem.RemoteError }
+}
+
+pub layer Batch.Live: Batch needs { golem.Api } {
+    fn new(name: str) -> Vec<u64> { [] }
+
+    fn load(mut state: Vec<u64>, numbers: Vec<u64>) -> u64 {
+        for n in numbers { state.push(n) }
+        state.len()
+    }
+
+    fn sum(mut cx: golem.Cx<Vec<u64>>) -> u64 fails { golem.Cancelled, golem.RemoteError } {
+        let numbers = cx.with_state { mut s => s.clone() }
+        let half = numbers.len() / 2
+
+        // The copy tells the original its result through a promise. Both copies
+        // know its id, a `golem.PromiseId`.
+        let promise = golem.Promise.new()
+        defer golem.Promise.close(move promise)
+        let id: golem.PromiseId = promise.id()
+
+        let which = golem.fork() catch { _ => fail golem.RemoteError.Internal("Golem cannot fork this agent") }
+        match which {
+            // The copy is a phantom of its own, which goes on from here.
+            .Copy(_) => {
+                let _ = golem.complete_json(id, add_up(numbers.slice(half, numbers.len())))
+                0
+            },
+            .Original(_) => {
+                let first = add_up(numbers.slice(0, half))
+                let second: u64 = promise.wait_json<u64>(mut cx.io) catch {
+                    golem.BadValue { reason } => fail golem.RemoteError.Unexpected(reason),
+                    _ => ?,
+                }
+                first + second
+            },
+        }
+    }
+}
+// end: fork
+
+fn add_up(numbers: [u64]) -> u64 {
+    let sum = 0u64
+    for n in numbers { sum = sum + n }
+    sum
+}

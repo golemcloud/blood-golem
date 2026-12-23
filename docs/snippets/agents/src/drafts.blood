@@ -1,0 +1,87 @@
+/// Phantoms: several agents with the same parameters, told apart by an id.
+namespace docs_agents;
+
+// snippet: draft
+/// A draft of a letter. Many drafts can have the same title, so each one is a
+/// phantom: `Draft("Offer")[a09f61a8-..]`.
+@derive(golem.Agent)
+pub service Draft {
+    fn new(title: str) -> Vec<str>
+
+    /// Adds a paragraph, and returns how many there are.
+    fn write(mut state: Vec<str>, text: str) -> u64
+
+    /// Which draft this is: its phantom id, or `.None` for the one that is no phantom.
+    fn which(state: Vec<str>) -> Option<std.Uuid> fails { golem.RemoteError }
+}
+// end: draft
+
+pub layer Draft.Live: Draft needs { golem.Api } {
+    fn new(title: str) -> Vec<str> { [] }
+
+    fn write(mut state: Vec<str>, text: str) -> u64 {
+        state.push(text.clone())
+        state.len()
+    }
+
+    // snippet: phantom-id
+    fn which(state: Vec<str>) -> Option<std.Uuid> fails { golem.RemoteError } {
+        golem.phantom_id() catch { _ => fail golem.RemoteError.Internal("Golem does not say who this is") }
+    }
+    // end: phantom-id
+}
+
+// snippet: desk
+/// Starts drafts and finds them again.
+@derive(golem.Agent)
+pub service Desk {
+    fn new(name: str) -> u32
+
+    /// Starts a new draft with this title, and returns its id.
+    fn start(mut cx: golem.Cx<u32>, title: str, text: str) -> str fails { golem.Cancelled, golem.RemoteError }
+
+    /// Adds a paragraph to the draft with this id.
+    fn add(mut cx: golem.Cx<u32>, id: str, text: str) -> u64 fails { golem.Cancelled, golem.RemoteError }
+}
+// end: desk
+
+pub layer Desk.Live: Desk needs { golem.Api } {
+    fn new(name: str) -> u32 { 0 }
+
+    // Blood 0.0.19 refuses `cx.with_state { .. }` directly in a method that
+    // returns `str`, so the body is a function of its own.
+    fn start(mut cx: golem.Cx<u32>, title: str, text: str) -> str fails { golem.Cancelled, golem.RemoteError } {
+        start_draft(mut cx, title, text)?
+    }
+
+    // snippet: bind
+    fn add(mut cx: golem.Cx<u32>, id: str, text: str) -> u64 fails { golem.Cancelled, golem.RemoteError } {
+        // `bind` takes an id such as `Draft("Offer")[a09f61a8-..]`, phantom or not.
+        let draft = Draft.Client.bind(id)?
+        defer Draft.Client.close(move draft)
+        draft.write(mut cx.io, text)?
+    }
+    // end: bind
+}
+
+// snippet: new-phantom
+fn start_draft(
+    mut cx: golem.Cx<u32>,
+    title: str,
+    text: str,
+) -> str needs { golem.Api } fails { golem.Cancelled, golem.RemoteError } {
+    // A new id makes a new agent, even though the title is the same.
+    let options = golem.NewOptions.new().phantom(golem.new_uuid())
+    let draft = Draft.Client.new_call(move options, title)?
+    defer Draft.Client.close(move draft)
+
+    // Every call that starts tells which agent it went to.
+    let call = draft.write_call(text).start()
+    defer golem.Pending.close(move call)
+    let id = call.info().agent
+    let _ = call.wait(mut cx.io)?
+
+    cx.with_state { mut started => started = started + 1 }
+    id
+}
+// end: new-phantom

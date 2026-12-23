@@ -1,0 +1,72 @@
+/// A custom snapshot: a state that saves itself in a format of its own.
+namespace docs_agents;
+
+// snippet: ledger
+/// Bookings in cents. The balance is kept as well, so that it costs nothing to read.
+pub struct Book {
+    pub bookings: Vec<i64>,
+    pub balance: i64,
+}
+
+/// Books money in and out: `Ledger("shop")`.
+@derive(golem.Agent)
+@golem.Agent(custom_snapshot: true, snapshot: "every 3")
+pub service Ledger {
+    fn new(name: str) -> Book
+
+    /// Books an amount, and returns the balance.
+    fn book(mut state: Book, cents: i64) -> i64
+
+    fn balance(state: Book) -> i64
+
+    fn bookings(state: Book) -> u64
+}
+
+pub layer Ledger.Live: Ledger {
+    fn new(name: str) -> Book { Book { bookings: [], balance: 0 } }
+
+    fn book(mut state: Book, cents: i64) -> i64 {
+        state.bookings.push(cents)
+        state.balance = state.balance + cents
+        state.balance
+    }
+
+    fn balance(state: Book) -> i64 { state.balance }
+
+    fn bookings(state: Book) -> u64 { state.bookings.len() }
+}
+// end: ledger
+
+// snippet: snapshot
+/// The first byte of a snapshot: the version of its format.
+const BOOK_FORMAT: u8 = 1
+
+impl golem.Snapshot for Book {
+    /// A version byte, then each booking as 8 bytes, the highest first.
+    fn save(state: Book) -> Vec<u8> {
+        let out: Vec<u8> = [BOOK_FORMAT]
+        for b in state.bookings {
+            let bits = b.to_u64()
+            for i in 0..8 { out.push(((bits >> ((7 - i) * 8)) & 255).to_u8()) }
+        }
+        out
+    }
+
+    /// Rebuilds the balance with the same sum that `book` makes.
+    fn load(bytes: [u8]) -> Book fails { golem.BadValue } {
+        if bytes.len() == 0 || bytes[0] != BOOK_FORMAT { fail golem.expected("a book of format 1") }
+        if (bytes.len() - 1) % 8 != 0 { fail golem.expected("whole bookings") }
+
+        let book = Book { bookings: [], balance: 0 }
+        let at = 1u64
+        while at < bytes.len() {
+            let bits = 0u64
+            for i in 0..8 { bits = (bits << 8) | bytes[at + i].to_u64() }
+            book.bookings.push(bits.to_i64())
+            book.balance = book.balance + bits.to_i64()
+            at = at + 8
+        }
+        book
+    }
+}
+// end: snapshot

@@ -1,0 +1,216 @@
+/// Sagas: a trip is a flight and a hotel, or nothing.
+namespace docs_host;
+
+/// The airline or the hotel said no.
+@derive(golem.Schema, Eq, Show)
+pub struct Refused { pub why: str }
+
+// ---------------------------------------------------------------------------
+// The services that a trip uses. Each is an agent of its own.
+// ---------------------------------------------------------------------------
+
+/// Sells seats on its flights.
+@derive(golem.Agent)
+pub service Airline {
+    fn new(name: str) -> Vec<str>
+
+    /// Books the seat with this code, which the caller chose. A code that is
+    /// booked already stays as it is, so a repeated call does no harm.
+    fn book(mut state: Vec<str>, code: str)
+
+    /// Gives a seat back. A code that is gone already is fine.
+    fn cancel(mut state: Vec<str>, code: str)
+
+    /// The codes of all booked seats.
+    fn seats(state: Vec<str>) -> Vec<str>
+}
+
+/// Has a few rooms.
+@derive(golem.Agent)
+pub service Hotel {
+    fn new(city: str) -> Vec<str>
+
+    /// Books the room with this code, unless all three are taken. A code that
+    /// is booked already stays as it is.
+    fn book(mut state: Vec<str>, code: str) fails { Refused }
+
+    fn cancel(mut state: Vec<str>, code: str)
+    fn rooms(state: Vec<str>) -> Vec<str>
+}
+
+pub layer Airline.Live: Airline needs { golem.Api } {
+    fn new(name: str) -> Vec<str> { [] }
+
+    fn book(mut state: Vec<str>, code: str) {
+        if !state.contains(code) { state.push(code.clone()) }
+    }
+
+    fn cancel(mut state: Vec<str>, code: str) { state.retain { c => c != code } }
+    fn seats(state: Vec<str>) -> Vec<str> { state.clone() }
+}
+
+pub layer Hotel.Live: Hotel needs { golem.Api } {
+    fn new(city: str) -> Vec<str> { [] }
+
+    fn book(mut state: Vec<str>, code: str) fails { Refused } {
+        if state.contains(code) { return }
+        if state.len() >= 3 { fail Refused { why: "no room left" } }
+        state.push(code.clone())
+    }
+
+    fn cancel(mut state: Vec<str>, code: str) { state.retain { c => c != code } }
+    fn rooms(state: Vec<str>) -> Vec<str> { state.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// The trip
+// ---------------------------------------------------------------------------
+
+/// How a booking ended.
+@derive(golem.Schema, Eq, Show)
+pub enum Booking {
+    /// The seat and the room.
+    Booked { seat: str, room: str },
+    /// Something was refused, and every step was taken back.
+    Undone(str),
+    /// Taking back a step failed, so `left` steps are still in place.
+    Stuck { why: str, left: u64 },
+}
+
+/// Books trips for one traveler.
+@derive(golem.Agent)
+pub service TripPlanner {
+    fn new(traveler: str) -> str
+
+    /// Books a seat with `airline` and a room in `city`, or neither.
+    fn book(mut cx: golem.Cx<str>, airline: str, city: str) -> Booking fails { golem.Cancelled }
+
+    /// The same, but starts over after a refusal, as often as the retry
+    /// policy for sagas allows.
+    fn book_until_done(mut cx: golem.Cx<str>, airline: str, city: str) -> Booking fails { golem.Cancelled }
+}
+
+// snippet: undo
+/// How to take back each kind of step.
+enum Undo {
+    FreeSeat { airline: str, code: str },
+    FreeRoom { city: str, code: str },
+}
+
+/// Takes back one step. Its errors are answers, so that the saga can report them.
+fn take_back(mut io: golem.Io, step: Undo) -> Result<(), str> needs { golem.Api } fails { golem.Cancelled } {
+    let done = try {
+        match step {
+            .FreeSeat { airline, code } => {
+                let it = Airline.Client.new(airline)?
+                defer Airline.Client.close(move it)
+                it.cancel(mut io, code)?
+            },
+            .FreeRoom { city, code } => {
+                let it = Hotel.Client.new(city)?
+                defer Hotel.Client.close(move it)
+                it.cancel(mut io, code)?
+            },
+        }
+    } catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => return .Err(std.text.show(e)),
+    }
+    .Ok(done)
+}
+// end: undo
+
+/// The first part of a key, as a short code.
+fn code_of(key: std.Uuid) -> str {
+    let text = std.text.show(key)
+    text[0..8].clone()
+}
+
+// snippet: steps
+/// The steps of a trip. The planner chooses the code of each booking, and calls
+/// `steps.done` with its undo before it books. So a booking whose answer got
+/// lost is taken back as well: cancelling a code that was never booked is fine.
+/// An `.Err` makes the saga take back what is recorded.
+fn trip_steps(
+    mut io: golem.Io,
+    mut steps: golem.Steps<Undo>,
+    traveler: str,
+    airline: str,
+    city: str,
+) -> Result<(str, str), str> needs { golem.Api } fails { golem.Cancelled } {
+    let flights = Airline.Client.new(airline) catch { e => return .Err(std.text.show(e)) }
+    defer Airline.Client.close(move flights)
+    // Golem records the key, so it stays the same when the agent recovers.
+    let seat = "seat-${traveler}-${code_of(golem.idempotency_key())}"
+    steps.done(Undo.FreeSeat { airline: airline.clone(), code: seat.clone() })
+    flights.book(mut io, seat) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        e => return .Err(std.text.show(e)),
+    }
+
+    let hotel = Hotel.Client.new(city) catch { e => return .Err(std.text.show(e)) }
+    defer Hotel.Client.close(move hotel)
+    let room = "room-${traveler}-${code_of(golem.idempotency_key())}"
+    steps.done(Undo.FreeRoom { city: city.clone(), code: room.clone() })
+    hotel.book(mut io, room) catch {
+        golem.Cancelled {} => fail golem.Cancelled {},
+        Refused { why } => return .Err(why.clone()),
+        e => return .Err(std.text.show(e)),
+    }
+
+    .Ok((seat, room))
+}
+// end: steps
+
+// snippet: saga
+fn book_trip(mut io: golem.Io, traveler: str, airline: str, city: str) -> Booking
+    needs { golem.Api }
+    fails { golem.Cancelled }
+{
+    let out = golem.saga<Undo, (str, str), str>(mut io, { mut io, mut steps =>
+        trip_steps(mut io, mut steps, traveler, airline, city)?
+    }, { mut io, step =>
+        take_back(mut io, step)?
+    })?
+
+    match out {
+        .Ok((seat, room)) => .Booked { seat: seat.clone(), room: room.clone() },
+        .Err(.Undone(why)) => .Undone(why.clone()),
+        .Err(.Stuck { failure, undo, left }) => .Stuck { why: "${failure}, then ${undo}", left },
+    }
+}
+// end: saga
+
+// snippet: repeat
+fn book_trip_until_done(mut io: golem.Io, traveler: str, airline: str, city: str) -> Booking
+    needs { golem.Api }
+    fails { golem.Cancelled }
+{
+    let out = golem.repeat_saga<Undo, (str, str), str>(mut io, { mut io, mut steps =>
+        trip_steps(mut io, mut steps, traveler, airline, city)?
+    }, { mut io, step =>
+        take_back(mut io, step)?
+    })?
+
+    match out {
+        .Ok((seat, room)) => .Booked { seat: seat.clone(), room: room.clone() },
+        .Err(.GaveUp(why)) => .Undone("gave up: ${why}"),
+        .Err(.BadPolicy { failure, reason }) => .Undone("${failure}, and the policy is broken: ${reason}"),
+        .Err(.Stuck { failure, undo, left }) => .Stuck { why: "${failure}, then ${undo}", left },
+    }
+}
+// end: repeat
+
+pub layer TripPlanner.Live: TripPlanner needs { golem.Api } {
+    fn new(traveler: str) -> str { traveler.clone() }
+
+    fn book(mut cx: golem.Cx<str>, airline: str, city: str) -> Booking fails { golem.Cancelled } {
+        let traveler = cx.with_state { mut s => s.clone() }
+        book_trip(mut cx.io, traveler, airline, city)?
+    }
+
+    fn book_until_done(mut cx: golem.Cx<str>, airline: str, city: str) -> Booking fails { golem.Cancelled } {
+        let traveler = cx.with_state { mut s => s.clone() }
+        book_trip_until_done(mut cx.io, traveler, airline, city)?
+    }
+}

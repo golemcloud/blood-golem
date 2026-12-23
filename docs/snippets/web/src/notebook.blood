@@ -1,0 +1,79 @@
+/// Endpoints for people who signed in, and for pages of other sites.
+namespace docs_web;
+
+// snippet: types
+/// Who may sign in: `golem.yaml` names the provider of the sessions.
+@derive(golem.Config)
+pub struct NotebookConfig { pub issuer: str }
+
+/// A notebook belongs to one person: the subject `owner` at the provider `issuer`.
+@derive(std.Json)
+pub struct Notes {
+    pub owner: str,
+    pub issuer: str,
+    pub lines: Vec<str>,
+}
+
+/// The caller is not the owner of the notebook.
+@derive(golem.Schema, Eq, Show)
+pub struct NotYours { pub who: str }
+// end: types
+
+// snippet: notebook
+/// Notes that only their owner may read and write. Pages of `https://app.example.com`
+/// may call every endpoint from a browser.
+@derive(golem.Agent)
+@golem.Agent(mount: "/notebooks/{owner}", auth: true, cors: "https://app.example.com")
+pub service Notebook {
+    fn new(owner: str, settings: golem.Settings<NotebookConfig>) -> Notes
+
+    /// Needs a session, as the mount says. Golem fills `who` in; callers do not pass it.
+    @golem.post(path: "/notes")
+    fn write(mut notes: Notes, who: golem.agent.common.Principal, text: str) -> u32 fails { NotYours }
+
+    @golem.get(path: "/notes")
+    fn read(notes: Notes, who: golem.agent.common.Principal) -> Vec<str> fails { NotYours }
+
+    /// Open to everybody, and to pages of one more site.
+    @golem.get(path: "/health", auth: false, cors: "https://status.example.com")
+    fn health(notes: Notes) -> str
+}
+// end: notebook
+
+// snippet: principal
+/// Lets only the owner through. A session proves who somebody is, nothing more:
+/// every person who can sign in at the provider has one.
+fn check_owner(notes: Notes, who: golem.agent.common.Principal) fails { NotYours } {
+    match who {
+        .Oidc(user) => {
+            if user.issuer != notes.issuer || user.sub != notes.owner {
+                fail NotYours { who: "${user.sub} at ${user.issuer}" }
+            }
+        },
+        .Agent(_) => fail NotYours { who: "an agent" },
+        .GolemUser(_) => fail NotYours { who: "a developer" },
+        .Anonymous => fail NotYours { who: "nobody" },
+    }
+}
+
+pub layer Notebook.Live: Notebook needs { golem.Api } {
+    fn new(owner: str, settings: golem.Settings<NotebookConfig>) -> Notes {
+        // Without a setting nobody matches, so the notebook stays closed.
+        let issuer = try { settings.get()?.issuer } catch { _ => "" }
+        Notes { owner: owner.clone(), issuer, lines: [] }
+    }
+
+    fn write(mut notes: Notes, who: golem.agent.common.Principal, text: str) -> u32 fails { NotYours } {
+        check_owner(notes, who)?
+        notes.lines.push(text.clone())
+        notes.lines.len().to_u32()
+    }
+
+    fn read(notes: Notes, who: golem.agent.common.Principal) -> Vec<str> fails { NotYours } {
+        check_owner(notes, who)?
+        notes.lines.clone()
+    }
+
+    fn health(notes: Notes) -> str { "ok" }
+}
+// end: principal

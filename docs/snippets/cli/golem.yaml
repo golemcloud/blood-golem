@@ -1,0 +1,33 @@
+manifestVersion: 1.6.0
+app: docs-cli
+environments:
+  local:
+    server: local
+components:
+  docs-cli:main:
+    dir: .
+    build:
+      - command: ../../../sdk/build-component.sh . golem-temp/cli.wasm
+        sources: [src, ../../../sdk/src, ../../../sdk/bindings]
+        targets: [golem-temp/cli.wasm]
+    componentWasm: golem-temp/cli.wasm
+agents:
+  Shelf:
+    env:
+      SHELF_DISTRICT: north
+    files:
+      - sourcePath: ./files/rules.txt
+        targetPath: /data/rules.txt
+        permissions: read-only
+httpApi:
+  deployments:
+    local:
+      - subdomain: docs-cli
+        agents:
+          Shelf: {}
+mcp:
+  deployments:
+    local:
+      - subdomain: docs-cli
+        agents:
+          Shelf: {}

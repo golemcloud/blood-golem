@@ -1,14 +1,12 @@
 /// Values that say more than their Blood type alone: limits, units, files,
 /// flags, unions and mixed content. Golem checks them before a method runs.
 namespace features;
-
 /// How much is taken off, in percent.
 pub type Percent = u8 where self <= 100;
 
 /// Boxes are packed in pairs. Golem has no words for this rule, so it is the
 /// agent that refuses odd numbers.
 pub type Pairs = u32 where self % 2 == 0 && self <= 1000;
-
 @derive(Copy, std.BitFlags, golem.Schema)
 pub enum Handling { Fragile, Cooled, Express }
 
@@ -56,7 +54,6 @@ pub service Parcels {
 
     @golem.post(path: "/send")
     fn send(office: str, parcel: Parcel) -> str
-
     fn pack(office: str, boxes: Pairs, off: Percent) -> u32
 
     @golem.post(path: "/origin")

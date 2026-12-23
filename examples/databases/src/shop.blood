@@ -110,6 +110,7 @@ fn try_both(first: str, second: str) -> (bool, bool) needs { sql.Db } {
     ((try try_one(first)).is_ok(), (try try_one(second)).is_ok())
 }
 
+// snippet: home-sql
 fn try_one(name: str) needs { sql.Db } fails { sql.Error } {
     sql.savepoint() {
         let _ = sql"insert into blood_sales select id, 1 from blood_goods where name = ${name}".exec()?
@@ -117,6 +118,7 @@ fn try_one(name: str) needs { sql.Db } fails { sql.Error } {
         let _ = sql"update blood_goods set stock = stock - 1 where name = ${name}".exec()?
     }?
 }
+// end: home-sql
 
 pub layer Shop.Live: Shop needs { golem.Api, sql.Db, golem.sql.Postgres } {
     fn new(name: str) -> u64 { 0 }

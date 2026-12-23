@@ -1,2 +1,87 @@
-/// The code that the documentation quotes about: host.
-namespace docs_host;
+/// The entry point of the component that the documentation of host features
+/// quotes from.
+namespace docs_host.main;
+
+/// Everything this component offers.
+layer App: golem.Component needs {
+    golem.Api,
+    docs_host.Checkout,
+    docs_host.Airline,
+    docs_host.Hotel,
+    docs_host.TripPlanner,
+    docs_host.MailServer,
+    docs_host.Mailer,
+    docs_host.Expense,
+    docs_host.Manager,
+    docs_host.Parcel,
+    docs_host.Notebook,
+    docs_host.Catalog,
+    docs_host.Storefront,
+    docs_host.Thermostat,
+    docs_host.Summarizer,
+    docs_host.Editor,
+    docs_host.Fetcher,
+    docs_host.Gatekeeper,
+    docs_host.Ledger,
+    docs_host.Auditor,
+    docs_host.Converter,
+} {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        docs_host.Checkout.serve(mut call)?
+        docs_host.Airline.serve(mut call)?
+        docs_host.Hotel.serve(mut call)?
+        docs_host.TripPlanner.serve(mut call)?
+        docs_host.MailServer.serve(mut call)?
+        docs_host.Mailer.serve(mut call)?
+        docs_host.Expense.serve(mut call)?
+        docs_host.Manager.serve(mut call)?
+        docs_host.Parcel.serve(mut call)?
+        docs_host.Notebook.serve(mut call)?
+        docs_host.Catalog.serve(mut call)?
+        docs_host.Storefront.serve(mut call)?
+        docs_host.Thermostat.serve(mut call)?
+        docs_host.Summarizer.serve(mut call)?
+        docs_host.Editor.serve(mut call)?
+        docs_host.Fetcher.serve(mut call)?
+        docs_host.Gatekeeper.serve(mut call)?
+        docs_host.Ledger.serve(mut call)?
+        docs_host.Auditor.serve(mut call)?
+        docs_host.Converter.serve(mut call)?
+    }
+}
+
+// snippet: machine
+/// Golem enters the component here. `golem.Machine` connects Blood's own
+/// services, such as `std.Log` and `std.sys.Fs`, to Golem.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide {
+            golem.Machine,
+            docs_host.Checkout.Live,
+            docs_host.Airline.Live,
+            docs_host.Hotel.Live,
+            docs_host.TripPlanner.Live,
+            docs_host.MailServer.Live,
+            docs_host.Mailer.Live,
+            docs_host.Expense.Live,
+            docs_host.Manager.Live,
+            docs_host.Parcel.Live,
+            docs_host.Notebook.Live,
+            docs_host.Catalog.Live,
+            docs_host.Storefront.Live,
+            docs_host.Thermostat.Live,
+            docs_host.Summarizer.Live,
+            docs_host.Editor.Live,
+            docs_host.Fetcher.Live,
+            docs_host.Gatekeeper.Live,
+            docs_host.Ledger.Live,
+            docs_host.Auditor.Live,
+            docs_host.Converter.Live,
+            App,
+        } {
+            golem.entry.dispatch(export, state, args)
+        }
+    }
+}
+// end: machine

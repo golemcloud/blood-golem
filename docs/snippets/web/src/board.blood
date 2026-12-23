@@ -1,0 +1,126 @@
+/// A task board that people use over HTTP: `/boards/<name>/tasks` and below.
+namespace docs_web;
+
+// snippet: types
+/// One task on a board.
+@derive(golem.Schema, Eq, Show)
+pub struct Task {
+    pub id: u32,
+    pub title: str,
+    pub done: bool,
+}
+
+/// There is no task with this number.
+@derive(golem.Schema, Eq, Show)
+pub struct NoTask { pub id: u32 }
+// end: types
+
+// snippet: board
+/// A list of tasks. Each board name is an agent of its own.
+@derive(golem.Agent)
+@golem.Agent(mount: "/boards/{name}")
+pub service Board {
+    /// `{name}` in the mount path is this parameter.
+    fn new(name: str) -> Vec<Task>
+
+    /// GET /boards/<name>/tasks
+    @golem.get(path: "/tasks")
+    fn list(tasks: Vec<Task>) -> Vec<Task>
+
+    /// POST /boards/<name>/tasks with the body {"title": "..."}
+    @golem.post(path: "/tasks")
+    fn add(mut tasks: Vec<Task>, title: str) -> Task
+
+    /// 404 when there is no such task.
+    @golem.get(path: "/tasks/{id}")
+    fn find(tasks: Vec<Task>, id: u32) -> Option<Task>
+
+    /// 500 with the failure as JSON when there is no such task.
+    @golem.post(path: "/tasks/{id}/done")
+    fn finish(mut tasks: Vec<Task>, id: u32) -> Task fails { NoTask }
+
+    /// 204, since nothing comes back.
+    @golem.delete(path: "/tasks/{id}")
+    fn remove(mut tasks: Vec<Task>, id: u32)
+}
+// end: board
+
+// snippet: live
+pub layer Board.Live: Board {
+    fn new(name: str) -> Vec<Task> { [] }
+
+    fn list(tasks: Vec<Task>) -> Vec<Task> { tasks.clone() }
+
+    fn add(mut tasks: Vec<Task>, title: str) -> Task {
+        let last = if tasks.is_empty() { 0u32 } else { tasks[tasks.len() - 1].id }
+        let task = Task { id: last + 1, title: title.clone(), done: false }
+        tasks.push(task.clone())
+        task
+    }
+
+    fn find(tasks: Vec<Task>, id: u32) -> Option<Task> {
+        for t in tasks { if t.id == id { return .Some(t.clone()) } }
+        .None
+    }
+
+    fn finish(mut tasks: Vec<Task>, id: u32) -> Task fails { NoTask } {
+        for t in mut tasks {
+            if t.id == id {
+                t.done = true
+                return t.clone()
+            }
+        }
+        fail NoTask { id }
+    }
+
+    fn remove(mut tasks: Vec<Task>, id: u32) {
+        tasks = [t.clone() for t in tasks if t.id != id]
+    }
+}
+// end: live
+
+// snippet: phantom
+/// Every request gets a new agent of its own, so requests run in parallel, and Golem
+/// keeps nothing of it afterwards. Its state starts fresh each time.
+@derive(golem.Agent)
+@golem.Agent(mount: "/previews/{page}", ephemeral: true)
+pub service Preview {
+    fn new(page: str) -> u32
+
+    @golem.post(path: "/render")
+    fn render(mut renders: u32, text: str) -> str
+}
+
+pub layer Preview.Live: Preview {
+    fn new(page: str) -> u32 { 0 }
+
+    fn render(mut renders: u32, text: str) -> str {
+        renders = renders + 1
+        "<p>${text}</p> (render ${renders})"
+    }
+}
+// end: phantom
+
+// snippet: desk
+/// The desks of one office. `?desk=<uuid>` chooses a phantom of its own for that
+/// desk, which stays and keeps its count. A request without `desk` goes to the
+/// office itself. The value has to be a UUID.
+@derive(golem.Agent)
+@golem.Agent(mount: "/offices/{office}", phantom_id: "?desk", phantom_id_optional: true)
+pub service Desk {
+    fn new(office: str) -> u64
+
+    /// The next ticket of this desk.
+    @golem.post(path: "/tickets")
+    fn ticket(mut issued: u64) -> u64
+}
+
+pub layer Desk.Live: Desk {
+    fn new(office: str) -> u64 { 0 }
+
+    fn ticket(mut issued: u64) -> u64 {
+        issued = issued + 1
+        issued
+    }
+}
+// end: desk

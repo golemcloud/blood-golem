@@ -1,0 +1,31 @@
+# Skills for coding agents
+
+The SDK comes with skills: short instructions that a coding agent, such as Claude Code or Amp, loads when a task needs them. They tell the agent how to use each feature of Golem in Blood, and what it would otherwise get wrong, since neither Blood nor this SDK is in its training data.
+
+## A skill is a folder with a SKILL.md
+
+Each skill is a folder with a file `SKILL.md`. Its frontmatter has a `name` and a `description`, and the agent reads the descriptions to pick the skill that fits the task. The rest of the file is the instruction, with code that is compiled and tested in the SDK's repository.
+
+The skills cover the same ground as the official Golem skills for Rust, Go and MoonBit. A skill about one language keeps its official name with the ending `-blood`, such as `golem-add-agent-blood`. A skill that is the same for every language, such as `golem-deploy`, keeps its name.
+
+## `golem-blood` installs them into the application
+
+`./golem-blood new` puts the skills into the new application, and two commands renew them later:
+
+| Command | What it does with the skills |
+| --- | --- |
+| `golem-blood new DIR` | Copies every skill of the SDK to `DIR/.agents/skills/NAME`. |
+| `./golem-blood skills` | Copies the skills of the SDK version in `package.lock` again. |
+| `./golem-blood update TAG` | Moves the application to another release of the SDK, and then copies its skills. |
+
+Each copy replaces the folder of a skill of the same name, and leaves other folders in `.agents/skills` alone. So a skill of your own survives, but a change to a skill of the SDK is lost at the next `skills` or `update`: give your version another name.
+
+Claude Code looks for skills in `.claude/skills`. When the application has no `.claude` folder, `golem-blood` creates one with a link `.claude/skills` to `../.agents/skills`, so both kinds of agents find the same files.
+
+The `AGENTS.md` of a new application tells an agent to read the skill that fits before it uses a feature of Golem, and to run `blood guide` before it writes Blood.
+
+## The skills in this version
+
+This list is read from the SDK when the site is built:
+
+<SkillList />

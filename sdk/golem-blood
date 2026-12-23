@@ -14,7 +14,7 @@
 set -eu
 
 # Where `new` gets the SDK. Both can be set from outside.
-SDK=${GOLEM_BLOOD_SDK:-https://github.com/vigoo/blood-golem.git}
+SDK=${GOLEM_BLOOD_SDK:-https://github.com/golemcloud/blood-golem.git}
 TAG=${GOLEM_BLOOD_TAG:-v0.1.0}
 
 say() { echo "golem-blood: $*" >&2; }
@@ -79,6 +79,7 @@ component() {
 skills() {
   sdk=$1
   for skill in "$sdk"/skills/*/; do
+    [ -d "$skill" ] || continue
     to=.agents/skills/$(basename "$skill")
     rm -rf "$to" && mkdir -p "$to" && cp -R "$skill." "$to" && chmod -R u+w "$to"
   done
@@ -167,7 +168,7 @@ case $command in
       if found=$("$@" 2> /dev/null | head -1) && [ -n "$found" ]; then echo "ok       $name: $found"
       else echo "missing  $name: $why"; missing=1; fi
     }
-    check golem "https://golem.cloud, 1.6.5 or a later 1.6" golem --version
+    check golem "https://golem.cloud, 1.6.6 or a later 1.6" golem --version
     check blood "https://github.com/anomalyco/blood#get-started" blood --version
     check clang "Clang 16 or later, from your package manager (on macOS: brew install llvm)" clang --version
     check wasm-ld "part of LLD, from your package manager (on macOS: brew install lld)" wasm-ld --version

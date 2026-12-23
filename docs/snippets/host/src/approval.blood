@@ -1,0 +1,172 @@
+/// Waiting for people: promises, deadlines and webhooks.
+///
+/// Golem 1.6 runs the invocations of one agent one after another. While a
+/// method waits, every other call to the same agent waits in the queue. So the
+/// promise of an expense is completed by another agent, the manager.
+namespace docs_host;
+
+// snippet: decision
+/// What a manager decided about an expense.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct Decision { pub approved: bool, pub by: str }
+// end: decision
+
+/// How a claim ended.
+@derive(golem.Schema, Eq, Show)
+pub enum Verdict { Approved(str), Rejected(str), NoAnswer }
+
+// snippet: service
+/// An expense that a manager has to approve.
+@derive(golem.Agent)
+pub service Expense {
+    fn new(id: str) -> str
+
+    /// Asks `manager` for approval and waits for it, at most `wait_seconds`.
+    fn submit(
+        mut cx: golem.Cx<str>,
+        manager: str,
+        amount: u64,
+        wait_seconds: u64,
+    ) -> Verdict fails { golem.Cancelled, golem.RemoteError }
+}
+
+/// Decides about expenses. A person calls `decide`.
+@derive(golem.Agent)
+pub service Manager {
+    fn new(name: str) -> Desk
+
+    /// Puts an expense on the desk, with the promise that waits for the answer.
+    fn review(mut state: Desk, expense: str, amount: u64, answer: golem.PromiseId)
+
+    /// The expenses that wait for a decision.
+    fn pending(state: Desk) -> Vec<(str, u64)>
+
+    /// Decides about an expense. Returns false when it does not wait any more.
+    fn decide(mut state: Desk, expense: str, approved: bool) -> bool
+}
+// end: service
+
+/// One expense on a manager's desk.
+@derive(std.Json)
+pub struct Review { pub expense: str, pub amount: u64, pub answer: golem.PromiseId }
+
+/// What a manager remembers.
+@derive(std.Json)
+pub struct Desk { pub name: str, pub reviews: Vec<Review> }
+
+// snippet: wait
+/// Creates a promise, hands its id to the manager, and waits for the decision
+/// or the deadline, whichever comes first. A long wait costs nothing: Golem
+/// suspends the agent and wakes it up when the answer arrives.
+fn ask_for_approval(mut io: golem.Io, expense: str, manager: str, amount: u64, wait_seconds: u64) -> Verdict
+    needs { golem.Api }
+    fails { golem.Cancelled, golem.RemoteError }
+{
+    let promise = golem.Promise.new()
+    defer golem.Promise.close(move promise)
+
+    // `trigger` does not wait for the manager. The answer comes through the promise.
+    let desk = Manager.Client.new(manager)?
+    defer Manager.Client.close(move desk)
+    desk.review_call(expense, amount, promise.id()).trigger()?
+
+    let answer = promise.start()
+    defer golem.PromiseWait.close(move answer)
+    let deadline = golem.Timer.after(std.time.seconds(wait_seconds.to_i64()))
+    defer golem.Timer.close(move deadline)
+
+    if io.any([answer.op(), deadline.op()])? == 1 { return .NoAnswer }
+
+    let decided = try golem.read_json<Decision>(answer.wait(mut io)?)
+    match decided {
+        .Ok(d) => if d.approved { .Approved(d.by.clone()) } else { .Rejected(d.by.clone()) },
+        .Err(_) => .Rejected("an unreadable answer"),
+    }
+}
+// end: wait
+
+pub layer Expense.Live: Expense needs { golem.Api } {
+    fn new(id: str) -> str { id.clone() }
+
+    fn submit(
+        mut cx: golem.Cx<str>,
+        manager: str,
+        amount: u64,
+        wait_seconds: u64,
+    ) -> Verdict fails { golem.Cancelled, golem.RemoteError } {
+        let expense = cx.with_state { mut s => s.clone() }
+        ask_for_approval(mut cx.io, expense, manager, amount, wait_seconds)?
+    }
+}
+
+pub layer Manager.Live: Manager needs { golem.Api } {
+    fn new(name: str) -> Desk { Desk { name: name.clone(), reviews: [] } }
+
+    fn review(mut state: Desk, expense: str, amount: u64, answer: golem.PromiseId) {
+        state.reviews.push(Review { expense: expense.clone(), amount, answer: answer.clone() })
+    }
+
+    fn pending(state: Desk) -> Vec<(str, u64)> { [(r.expense.clone(), r.amount) for r in state.reviews] }
+
+    // snippet: complete
+    fn decide(mut state: Desk, expense: str, approved: bool) -> bool {
+        let done = false
+        for r in state.reviews {
+            if r.expense == expense {
+                // False when the promise was completed already.
+                done = golem.complete_json(r.answer, Decision { approved, by: state.name.clone() })
+            }
+        }
+        state.reviews.retain { r => r.expense != expense }
+        done
+    }
+    // end: complete
+}
+
+// ---------------------------------------------------------------------------
+// Webhooks
+// ---------------------------------------------------------------------------
+
+// snippet: webhook-service
+/// Waits for a courier service to report a delivery. A webhook needs the
+/// agent to have an HTTP mount.
+@derive(golem.Agent)
+@golem.Agent(mount: "/parcels/{id}")
+pub service Parcel {
+    fn new(id: str) -> str
+
+    /// Makes a webhook, waits until the courier posts to it, and returns the body.
+    fn track(mut cx: golem.Cx<str>) -> Report fails { golem.Cancelled, Refused }
+}
+// end: webhook-service
+
+/// What the courier posted.
+@derive(golem.Schema, Eq, Show)
+pub struct Report { pub body: str }
+
+// snippet: webhook
+fn wait_for_courier_post(mut io: golem.Io) -> Report
+    needs { golem.Api, std.Log }
+    fails { golem.Cancelled, Refused }
+{
+    let hook = golem.Webhook.new() catch {
+        golem.agent.host.WebhookError.PermissionDenied => fail Refused { why: "no webhooks allowed" },
+        golem.agent.host.WebhookError.InternalError(why) => fail Refused { why: why.clone() },
+    }
+    defer golem.Webhook.close(move hook)
+
+    // A real agent sends the address to the courier service. Here it goes to
+    // the log, which `golem agent invoke` and `golem agent stream` show.
+    std.Log.info("waiting for a POST", [.Str("url", hook.url())])
+
+    Report { body: std.text.from_utf8_lossy(hook.wait(mut io)?) }
+}
+// end: webhook
+
+pub layer Parcel.Live: Parcel needs { golem.Api, std.Log } {
+    fn new(id: str) -> str { id.clone() }
+
+    fn track(mut cx: golem.Cx<str>) -> Report fails { golem.Cancelled, Refused } {
+        wait_for_courier_post(mut cx.io)?
+    }
+}

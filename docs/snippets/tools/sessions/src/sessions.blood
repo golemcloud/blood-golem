@@ -1,0 +1,60 @@
+/// Sessions of users in Apache Ignite.
+namespace docs_sessions;
+
+@derive(golem.Schema, Eq, Show)
+pub struct SessionTrouble { pub why: str }
+
+// snippet: sessions
+/// A row of `docs_sessions`. Ignite answers with the names of the columns in
+/// capital letters.
+@derive(golem.Schema, sql.Row, Eq, Show)
+pub struct Session {
+    @sql.Row(column: "ID") pub id: str,
+    @sql.Row(column: "USER_NAME") pub user_name: str,
+}
+
+@derive(golem.Agent)
+pub service Sessions {
+    fn new(name: str) -> u64
+
+    fn open(state: u64) fails { SessionTrouble }
+    fn start(state: u64, user: str, id: str) fails { SessionTrouble }
+    fn finish(state: u64, id: str) -> bool fails { SessionTrouble }
+    fn of(state: u64, user: str) -> Vec<Session> fails { SessionTrouble }
+}
+
+fn session_trouble(e: sql.Error) -> SessionTrouble needs { golem.sql.Ignite } {
+    SessionTrouble { why: match golem.sql.Ignite.last_problem() { .Some(p) => p.text(), .None => std.text.show(e) } }
+}
+
+/// A table of Ignite needs the name of its cache.
+const SESSIONS_TABLE: str = """
+    create table if not exists docs_sessions (id varchar primary key, user_name varchar not null)
+    with "CACHE_NAME=docs_sessions"
+"""
+
+pub layer Sessions.Live: Sessions needs { golem.Api, sql.Db, golem.sql.Ignite } {
+    fn new(name: str) -> u64 { 0 }
+
+    fn open(state: u64) fails { SessionTrouble } {
+        let _ = sql.exec(SESSIONS_TABLE, []) catch { e => fail session_trouble(e) }
+    }
+
+    fn start(state: u64, user: str, id: str) fails { SessionTrouble } {
+        let _ = sql"insert into docs_sessions (id, user_name) values (${id}, ${user})".exec() catch {
+            e => fail session_trouble(e)
+        }
+    }
+
+    fn finish(state: u64, id: str) -> bool fails { SessionTrouble } {
+        let removed = sql"delete from docs_sessions where id = ${id}".exec() catch { e => fail session_trouble(e) }
+        removed > 0
+    }
+
+    fn of(state: u64, user: str) -> Vec<Session> fails { SessionTrouble } {
+        sql"select id, user_name from docs_sessions where user_name = ${user} order by id".query_as<Session>() catch {
+            e => fail session_trouble(e)
+        }
+    }
+}
+// end: sessions

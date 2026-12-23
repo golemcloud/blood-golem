@@ -329,7 +329,7 @@ pub enum RetryError<X> {
 /// ```
 ///
 /// Golem picks and records each delay, so an agent that recovers goes on with
-/// the attempt it was at. Other invocations can run during the delay.
+/// the attempt it was at. Other invocations of the agent wait until the last attempt.
 ///
 /// Only an answered `.Err` is tried again. A failure that leaves `work` with `?`
 /// goes on to the caller at once.

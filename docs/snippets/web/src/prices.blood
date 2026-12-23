@@ -1,0 +1,186 @@
+/// Requests to other servers with `golem.HttpRequest`.
+namespace docs_web;
+
+// snippet: types
+/// An item of a shop, as its server sends it: `{"name": "lamp", "price": 30}`.
+@derive(std.Json, golem.Schema, Eq, Show)
+pub struct Item {
+    pub name: str,
+    pub price: u32,
+}
+
+/// A request that did not give the expected answer.
+@derive(golem.Schema, Eq, Show)
+pub struct FetchFailed { pub why: str }
+
+/// Says what went wrong, in words for the caller.
+fn fetch_failed(e: golem.HttpError) -> FetchFailed {
+    FetchFailed {
+        why: match e {
+            .BadUrl(url) => "not a URL: ${url}",
+            .TimedOut(phase) => "no answer in time: ${phase}",
+            .NoConnection(why) | .Untrusted(why) | .BadResponse(why) | .BadRequest(why) | .Failed(why) => why.clone(),
+            .Denied => "this agent may not reach the server",
+        },
+    }
+}
+// end: types
+
+// snippet: service
+/// Watches the prices of a shop.
+@derive(golem.Agent)
+pub service PriceCheck {
+    fn new(shop: str) -> u32
+
+    /// GETs an item as JSON.
+    fn item(mut cx: golem.Cx<u32>, url: str) -> Item fails { golem.Cancelled, FetchFailed }
+
+    /// POSTs an item as JSON with a token, and returns the answer as text.
+    fn report(mut cx: golem.Cx<u32>, url: str, token: str, item: Item) -> str fails { golem.Cancelled, FetchFailed }
+
+    /// Asks several servers at once, and returns their statuses.
+    fn statuses(mut cx: golem.Cx<u32>, urls: Vec<str>) -> Vec<u16> fails { golem.Cancelled, FetchFailed }
+
+    /// Reads a large answer part by part, and returns its size.
+    fn size(mut cx: golem.Cx<u32>, url: str) -> u64 fails { golem.Cancelled, FetchFailed }
+
+    /// Sends the lines as one body, bit by bit, and returns the answer as text.
+    fn upload(mut cx: golem.Cx<u32>, url: str, lines: Vec<str>) -> str fails { golem.Cancelled, FetchFailed }
+
+    /// Counts the bytes of the body that arrive within `ms` milliseconds after its head.
+    fn size_within(mut cx: golem.Cx<u32>, url: str, ms: u64) -> u64 fails { golem.Cancelled, FetchFailed }
+}
+// end: service
+
+pub layer PriceCheck.Live: PriceCheck needs { golem.Api } {
+    fn new(shop: str) -> u32 { 0 }
+
+    // snippet: get
+    fn item(mut cx: golem.Cx<u32>, url: str) -> Item fails { golem.Cancelled, FetchFailed } {
+        try {
+            let answer = golem.HttpRequest.get(url)
+                .header("Accept", "application/json")
+                .within(std.time.Duration { ns: 10_000_000_000 })
+                .send(mut cx.io)?
+            // The body stays open until it is closed.
+            defer golem.HttpResponse.close(move answer)
+
+            // A status such as 404 is an answer, not a failure.
+            if !answer.is_ok() { fail FetchFailed { why: "the shop answered ${answer.status}" } }
+            answer.read_json<Item>(mut cx.io)?
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            FetchFailed { why } => fail FetchFailed { why: why.clone() },
+            golem.BadValue { reason } => fail FetchFailed { why: reason.clone() },
+            e => fail fetch_failed(e),
+        }
+    }
+    // end: get
+
+    // snippet: post
+    fn report(mut cx: golem.Cx<u32>, url: str, token: str, item: Item) -> str fails { golem.Cancelled, FetchFailed } {
+        try {
+            let answer = golem.HttpRequest.post(url)
+                .header("Authorization", "Bearer ${token}")
+                .json(item)
+                .send(mut cx.io)?
+            defer golem.HttpResponse.close(move answer)
+            answer.read_text(mut cx.io)?
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+    }
+    // end: post
+
+    // snippet: parallel
+    fn statuses(mut cx: golem.Cx<u32>, urls: Vec<str>) -> Vec<u16> fails { golem.Cancelled, FetchFailed } {
+        try {
+            // All requests are on their way before the first answer is awaited.
+            let calls = Vec.new_linear<golem.HttpCall>()
+            defer Vec.drain_with(move calls) { move c => golem.HttpCall.close(move c) }
+            for url in urls { calls.push_linear(golem.HttpRequest.get(url).start()?) }
+
+            let out: Vec<u16> = []
+            for i in 0..calls.len() {
+                let answer = calls[i].wait(mut cx.io)?
+                out.push(answer.status)
+                golem.HttpResponse.close(move answer)
+            }
+            out
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+    }
+    // end: parallel
+
+    // snippet: parts
+    fn size(mut cx: golem.Cx<u32>, url: str) -> u64 fails { golem.Cancelled, FetchFailed } {
+        try {
+            let answer = golem.HttpRequest.get(url).send(mut cx.io)?
+            defer golem.HttpResponse.close(move answer)
+
+            let total = 0u64
+            while answer.next(mut cx.io)? is .Some(part) { total = total + part.len() }
+            total
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+    }
+    // end: parts
+
+    // snippet: upload
+    fn upload(mut cx: golem.Cx<u32>, url: str, lines: Vec<str>) -> str fails { golem.Cancelled, FetchFailed } {
+        // The body goes out while it is written: nothing waits for all of it.
+        let upload = golem.HttpRequest.post(url).header("Content-Type", "text/plain").upload() catch {
+            e => fail fetch_failed(e)
+        }
+        try {
+            for line in lines {
+                // `false`: the server wants no more, and may have answered already.
+                if !upload.write(mut cx.io, std.bytes.of_str("${line}\n"))? { break }
+            }
+        } catch {
+            golem.Cancelled {} => {
+                golem.HttpUpload.close(move upload)
+                fail golem.Cancelled {}
+            },
+        }
+
+        // Ends the body and waits for the answer.
+        let answer = golem.HttpUpload.finish(move upload, mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+        defer golem.HttpResponse.close(move answer)
+        answer.read_text(mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+    }
+    // end: upload
+
+    // snippet: deadline
+    fn size_within(mut cx: golem.Cx<u32>, url: str, ms: u64) -> u64 fails { golem.Cancelled, FetchFailed } {
+        try {
+            let answer = golem.HttpRequest.get(url).send(mut cx.io)?
+            defer golem.HttpResponse.close(move answer)
+            let timer = golem.Timer.after(std.time.Duration { ns: ms.to_i64() * 1_000_000 })
+            defer golem.Timer.close(move timer)
+
+            // Counts what arrives until the body ends or the time is up.
+            let total = 0u64
+            loop {
+                if cx.io.any([answer.op(), timer.op()])? == 1 { break }
+                match answer.next(mut cx.io)? { .Some(part) => total = total + part.len(), .None => break }
+            }
+            total
+        } catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            e => fail fetch_failed(e),
+        }
+    }
+    // end: deadline
+}

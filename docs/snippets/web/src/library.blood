@@ -1,0 +1,124 @@
+/// Where the parameters of a method come from: the path, the query, headers and the body.
+namespace docs_web;
+
+/// A book in a library.
+@derive(golem.Schema, Eq, Show)
+pub struct Book {
+    pub title: str,
+    pub year: u32,
+    pub shelf: Shelf,
+}
+
+// snippet: shelf
+/// An enum without values can be a part of a path: `/shelves/Fiction/books`, with the name of the case.
+@derive(golem.Schema, Copy, Eq, Show)
+pub enum Shelf { Fiction, Science, History }
+// end: shelf
+
+// snippet: library
+@derive(golem.Agent)
+@golem.Agent(mount: "/libraries/{city}")
+pub service Library {
+    fn new(city: str) -> Vec<Book>
+
+    /// GET .../books?q=moon&limit=5&tag=new&tag=old
+    /// A missing `limit` is `.None`, and `tag` may come several times.
+    @golem.get(path: "/books?q={query}&limit={limit}&tag={tags}")
+    fn search(books: Vec<Book>, query: str, limit: Option<u32>, tags: Vec<str>) -> Vec<Book>
+
+    /// POST .../shelves/Science/books with `X-Librarian: Ada` and the body
+    /// {"title": "...", "year": 1905}: the path, a header, and two fields of the body.
+    @golem.post(path: "/shelves/{shelf}/books", headers: "X-Librarian=librarian")
+    fn shelve(mut books: Vec<Book>, shelf: Shelf, librarian: str, title: str, year: u32) -> str
+
+    /// GET .../files/maps/old/harbour.txt: `{*path}` takes the rest of the path.
+    @golem.get(path: "/files/{*path}")
+    fn file(books: Vec<Book>, path: str) -> str
+
+    /// Two paths for one method, with a comma between them.
+    @golem.get(path: "/count, /books/count")
+    fn count(books: Vec<Book>) -> u32
+}
+// end: library
+
+pub layer Library.Live: Library {
+    fn new(city: str) -> Vec<Book> { [] }
+
+    fn search(books: Vec<Book>, query: str, limit: Option<u32>, tags: Vec<str>) -> Vec<Book> {
+        let most = (limit ?? 10).to_u64()
+        let found: Vec<Book> = []
+        for b in books {
+            if found.len() < most && b.title.contains(query) { found.push(b.clone()) }
+        }
+        found
+    }
+
+    fn shelve(mut books: Vec<Book>, shelf: Shelf, librarian: str, title: str, year: u32) -> str {
+        books.push(Book { title: title.clone(), year, shelf })
+        "${librarian} shelved ${title}"
+    }
+
+    fn file(books: Vec<Book>, path: str) -> str { "you asked for ${path}" }
+
+    fn count(books: Vec<Book>) -> u32 { books.len().to_u32() }
+}
+
+// snippet: press
+/// Texts and pictures as they are, not in JSON. It also serves two files: one that
+/// comes with the component, and one that `edition` writes.
+@derive(golem.Agent)
+@golem.Agent(
+    mount: "/press/{name}",
+    cors: "*",
+    files: "/about.txt=/web/about.txt, /today.txt=/press/today.txt",
+    file_headers: "X-Publisher: Daily Press",
+)
+pub service Press {
+    fn new(name: str) -> u32
+
+    /// The whole body is the text: `Content-Type: text/plain`, and `Content-Language`
+    /// may name one of the languages.
+    @golem.post(path: "/articles")
+    @golem.param.languages(article: "en, de")
+    fn words(state: u32, article: golem.Text) -> u32
+
+    /// The whole body is a PNG picture of at most 100 kB. The answer is raw bytes too.
+    @golem.post(path: "/pictures")
+    @golem.param.mime_types(picture: "image/png")
+    @golem.param.max_length(picture: 100000)
+    fn flip(state: u32, picture: golem.Binary) -> golem.Binary
+
+    /// A text answer, with `Content-Language: en`.
+    @golem.get(path: "/motto")
+    fn motto(state: u32) -> golem.Text
+
+    /// Writes the file that `/today.txt` serves. Returns the number of the edition.
+    @golem.post(path: "/editions")
+    fn edition(mut count: u32, headline: str) -> u32 fails { FetchFailed }
+}
+
+pub layer Press.Live: Press needs { std.sys.Fs } {
+    fn new(name: str) -> u32 { 0 }
+
+    fn words(state: u32, article: golem.Text) -> u32 {
+        [w.clone() for w in article.text.split(" ") if !w.trim().is_empty()].len().to_u32()
+    }
+
+    fn flip(state: u32, picture: golem.Binary) -> golem.Binary {
+        let out: Vec<u8> = []
+        for i in 0..picture.bytes.len() { out.push(picture.bytes[picture.bytes.len() - 1 - i]) }
+        golem.Binary { bytes: out, mime_type: picture.mime_type.clone() }
+    }
+
+    fn motto(state: u32) -> golem.Text { golem.Text { text: "All the news", language: .Some("en") } }
+
+    fn edition(mut count: u32, headline: str) -> u32 fails { FetchFailed } {
+        count = count + 1
+        try {
+            std.sys.Fs.make_dir_all("/press")?
+            std.sys.Fs.write("/press/today.txt", std.bytes.of_str("Edition ${count}: ${headline}\n"))?
+        } catch { _ => fail FetchFailed { why: "the edition could not be written" } }
+        count
+    }
+}
+// end: press

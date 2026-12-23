@@ -1,0 +1,63 @@
+// snippet: processor
+/// A plugin that tells a web server which methods the agents have started.
+namespace docs_tools_processor;
+
+/// What the processor remembers between two batches. Golem saves it now and then.
+@derive(std.Json)
+pub struct Seen { pub batches: u64 }
+
+/// One report to the server.
+@derive(std.Json)
+pub struct Report {
+    pub agent: str,
+    /// The number of the first entry: with `agent` it tells a repeated report apart.
+    pub first: u64,
+    pub started: Vec<str>,
+}
+
+@derive(golem.LogProcessor)
+pub service Activity {
+    fn new() -> Seen
+    fn process(mut cx: golem.Cx<Seen>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed }
+}
+
+/// The method that an entry starts, if it starts one.
+pub fn started(entry: golem.api.oplog.PublicOplogEntry) -> Option<str> {
+    match entry {
+        .AgentInvocationStarted(start) => match start.invocation {
+            .AgentMethodInvocation(call) => .Some(call.method_name.clone()),
+            .AgentInitialization(_) => .Some("new"),
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+fn refused(reason: str) -> golem.NotProcessed { golem.NotProcessed { reason: reason.clone() } }
+
+pub layer Activity.Live: Activity needs { golem.Api } {
+    fn new() -> Seen { Seen { batches: 0 } }
+
+    fn process(mut cx: golem.Cx<Seen>, mut batch: golem.LogBatch) fails { golem.Cancelled, golem.NotProcessed } {
+        // The parameters of the plugin, from `golem.yaml`.
+        let .Some(url) = batch.setting("url") else { fail refused("the plugin needs the parameter `url`") }
+
+        let methods: Vec<str> = []
+        batch.read() { _, entry => if started(entry) is .Some(m) { methods.push(m.clone()) } } catch {
+            e => fail refused("the log cannot be read: ${std.text.show(e)}")
+        }
+        cx.with_state { mut seen => seen.batches = seen.batches + 1 }
+        if methods.is_empty() { return }
+
+        let report = Report { agent: batch.agent().agent_id, first: batch.first, started: methods }
+        let answer = golem.HttpRequest.post(url).json(report).send(mut cx.io) catch {
+            golem.Cancelled {} => fail golem.Cancelled {},
+            _ => fail refused("the server does not answer"),
+        }
+        // A failure does not bring the batch back: Golem goes on with the next one.
+        let status = answer.status
+        golem.HttpResponse.close(move answer)
+        if status < 200 || status >= 300 { fail refused("the server answers with ${status}") }
+    }
+}
+// end: processor

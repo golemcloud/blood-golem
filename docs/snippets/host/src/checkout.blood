@@ -1,0 +1,175 @@
+/// Durable steps, cancellation and waiting without `cx`.
+namespace docs_host;
+
+// snippet: types
+/// The bank refused the payment.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct Declined { pub reason: str }
+
+/// The proof that the bank took the money.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct Receipt { pub id: str, pub cents: u64 }
+
+/// The log of the agent does not fit its code any more. Somebody has to look at
+/// the payment by hand.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct CannotRecover { pub why: str }
+// end: types
+
+/// What a checkout remembers.
+@derive(std.Json)
+pub struct Basket { pub order: str, pub receipts: Vec<str>, pub notes: Vec<str> }
+
+/// Takes the payment for one order.
+@derive(golem.Agent)
+pub service Checkout {
+    fn new(order: str) -> Basket
+
+    /// Charges the card, then waits `pause_seconds` before it answers.
+    fn pay(
+        mut cx: golem.Cx<Basket>,
+        cents: u64,
+        pause_seconds: u64,
+    ) -> Receipt fails { golem.Cancelled, Declined, CannotRecover }
+
+    /// Waits for the courier, and writes down how the wait ended.
+    fn hand_over(mut cx: golem.Cx<Basket>, wait_seconds: u64) -> str fails { golem.Cancelled }
+
+    /// The price with tax, from a library that cannot wait on its own.
+    fn quote(state: Basket, cents: u64) -> u64
+
+    /// The receipts and notes so far.
+    fn history(state: Basket) -> Vec<str>
+}
+
+// snippet: charge
+/// What the bank gets: the amount, and a key that the bank uses to recognize a
+/// payment that it has taken already.
+@derive(golem.Schema, Eq, Show)
+pub struct Charge { pub key: str, pub cents: u64 }
+
+/// Asks the bank for the money. A real agent would send an HTTP request here,
+/// with `charge.key` as its idempotency key.
+fn charge_card(mut io: golem.Io, order: str, charge: Charge) -> Result<Receipt, Declined>
+    needs { golem.Api, std.Log }
+    fails { golem.Cancelled }
+{
+    golem.sleep(mut io, std.time.millis(20))?
+    if charge.cents > 100000 { return .Err(Declined { reason: "over the limit" }) }
+
+    let id = "${order}-${charge.key}"
+    std.Log.info("charged ${charge.cents} cents", [.Str("receipt", id)])
+    .Ok(Receipt { id, cents: charge.cents })
+}
+
+/// Charges the card. Once the step has ended, its receipt comes from the log,
+/// and the bank is not asked again. A crash before the end runs the step again,
+/// so the key is made outside of it: the second attempt sends the same key.
+fn pay_once(mut io: golem.Io, order: str, cents: u64) -> Receipt
+    needs { golem.Api, std.Log }
+    fails { golem.Cancelled, Declined, CannotRecover }
+{
+    let charge = Charge { key: std.text.show(golem.idempotency_key()), cents }
+    let options = golem.DurableOptions { effect: .WriteRemote, commit: true }
+
+    let answer = golem.durable<Charge, Result<Receipt, Declined>>(mut io, "charge", charge, options, { mut io =>
+        charge_card(mut io, order, charge)?
+    }) catch {
+        // The log holds another step here: the code changed since it was
+        // written. The bank may have the money already, so this is no `Declined`.
+        golem.BadValue { reason } => fail CannotRecover { why: reason.clone() },
+        _ => ?,
+    }
+
+    match answer {
+        .Ok(receipt) => receipt.clone(),
+        .Err(declined) => fail declined.clone(),
+    }
+}
+// end: charge
+
+// snippet: shield
+/// Waits for the courier. Whatever happens, the warehouse hears how it ended:
+/// the shield lets that last call run even when the invocation is cancelled.
+fn wait_for_courier(mut io: golem.Io, wait_seconds: u64) -> str
+    needs { golem.Api, std.Log }
+    fails { golem.Cancelled }
+{
+    let ended = try {
+        golem.sleep(mut io, std.time.seconds(wait_seconds.to_i64()))?
+        "handed over"
+    } catch {
+        golem.Cancelled {} => "cancelled",
+    }
+
+    io.shield(5000, { mut io =>
+        // Stands in for a call to the warehouse.
+        golem.sleep(mut io, std.time.millis(1))?
+        std.Log.info("told the warehouse", [.Str("ended", ended)])
+    })?
+
+    if ended == "cancelled" { fail golem.Cancelled {} }
+    ended
+}
+// end: shield
+
+// snippet: blocking
+/// A library function with no `Io`. It needs to wait, so `golem.blocking`
+/// lends it one. Every other invocation of the agent waits until it is done.
+fn price_with_tax(cents: u64) -> u64 needs { golem.Api } fails { golem.Cancelled } {
+    golem.blocking { mut io =>
+        // Stands in for a lookup of the tax rate.
+        golem.sleep(mut io, std.time.millis(10))?
+        cents * 108 / 100
+    }?
+}
+// end: blocking
+
+// Blood 0.0.19 refuses a closure in a layer operation whose result is a plain
+// `str`, so this body is a function of its own.
+fn hand_over_and_note(mut cx: golem.Cx<Basket>, wait_seconds: u64) -> str
+    needs { golem.Api, std.Log }
+    fails { golem.Cancelled }
+{
+    let ended = wait_for_courier(mut cx.io, wait_seconds)?
+    cx.with_state { mut s => s.notes.push(ended.clone()) }
+    ended
+}
+
+pub layer Checkout.Live: Checkout needs { golem.Api, std.Log } {
+    fn new(order: str) -> Basket { Basket { order: order.clone(), receipts: [], notes: [] } }
+
+    // snippet: pay
+    fn pay(
+        mut cx: golem.Cx<Basket>,
+        cents: u64,
+        pause_seconds: u64,
+    ) -> Receipt fails { golem.Cancelled, Declined, CannotRecover } {
+        let order = cx.with_state { mut s => s.order.clone() }
+        let receipt = pay_once(mut cx.io, order, cents)?
+
+        // Crash the agent during this pause: the answer has the same receipt.
+        golem.sleep(mut cx.io, std.time.seconds(pause_seconds.to_i64()))?
+
+        cx.with_state { mut s => s.receipts.push(receipt.id.clone()) }
+        receipt
+    }
+    // end: pay
+
+    fn hand_over(mut cx: golem.Cx<Basket>, wait_seconds: u64) -> str fails { golem.Cancelled } {
+        hand_over_and_note(mut cx, wait_seconds)?
+    }
+
+    // snippet: quote
+    fn quote(state: Basket, cents: u64) -> u64 {
+        // A method without `cx` cannot pass `golem.Cancelled` on.
+        price_with_tax(cents) catch { golem.Cancelled {} => 0 }
+    }
+    // end: quote
+
+    fn history(state: Basket) -> Vec<str> {
+        let out = state.receipts.clone()
+        for n in state.notes { out.push(n.clone()) }
+        out
+    }
+}

@@ -5,8 +5,8 @@
 /// See tests/README.md. The tests themselves are in the files `*_tests.blood`.
 namespace live;
 
-/// Where a case of `tools.refused.main` is while it runs. A killed run leaves it behind.
-const PROBE: str = "sdk/src/tests/refused_probe_tests.blood"
+/// Where the cases of `tools.refused.main` are while it runs. A killed run leaves it behind.
+const PROBE: str = "sdk/src/tests/refused_probe"
 
 const USAGE: str = """
     usage: blood run live.main -- [OPTION..] [TEXT..]
@@ -132,7 +132,7 @@ fn run_all(options: Options) -> u8 needs { Machine, std.sys.Signals } fails { Wr
 fn clean_up() needs { Machine } fails { Wrong } {
     // Programs of an interrupted run can still be at work, and start others before they end.
     until("the end of the programs of the last run", 60) { stop_programs() == 0 }?
-    if exists(PROBE) { std.sys.Fs.remove(PROBE) catch { e => fail wrong(std.text.show(e)) } }
+    if exists(PROBE) { std.sys.Fs.remove_tree(PROBE) catch { e => fail wrong(std.text.show(e)) } }
     if exists(STATE) {
         let s = suite()?
         s.kill()?

@@ -1,2 +1,46 @@
-/// The code that the documentation quotes about: tools.
-namespace docs_tools;
+// snippet: main
+/// The entry point of the component. Tools and middleware go into `App` like agents.
+namespace docs_tools.main;
+
+/// Everything this component offers. Each part takes the calls that are meant for it.
+layer App: golem.Component needs {
+    golem.Api,
+    docs_tools.Words,
+    docs_tools.Lines,
+    docs_tools.Editor,
+    docs_tools.Budget,
+    docs_tools.Journal,
+    docs_tools.Shipping,
+    docs_tools.KiloShipping,
+} {
+    fn serve(mut call: golem.Call) fails { golem.Cancelled } {
+        docs_tools.Words.serve(mut call)?
+        docs_tools.Lines.serve(mut call)?
+        docs_tools.Editor.serve(mut call)?
+        docs_tools.Budget.serve(mut call)?
+        docs_tools.Journal.serve(mut call)?
+        docs_tools.Shipping.serve(mut call)?
+        docs_tools.KiloShipping.serve(mut call)?
+    }
+}
+
+/// Golem enters the component here.
+@export("blood_dispatch")
+pub fn dispatch(export: u32, state: u64, args: u32) -> u32 {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide {
+            golem.Machine,
+            docs_tools.Words.Live,
+            docs_tools.Lines.Live,
+            docs_tools.Editor.Live,
+            docs_tools.Budget.Live,
+            docs_tools.Journal.Live,
+            docs_tools.Shipping.Live,
+            docs_tools.KiloShipping.Live,
+            App,
+        } {
+            golem.entry.dispatch(export, state, args)
+        }
+    }
+}
+// end: main

@@ -1,0 +1,60 @@
+/// How the cart works. Its interface is in `cart.blood`.
+namespace docs_agents;
+
+// snippet: layer
+/// The most pieces of one product in a cart.
+const MOST_PIECES: u32 = 20
+
+pub layer Cart.Live: Cart needs { golem.Api } {
+    fn new(owner: str) -> CartState {
+        CartState { owner: owner.clone(), lines: [], paid: false }
+    }
+
+    // `mut state` runs from start to end without a pause, so it changes the
+    // state directly. It checks first: a change before `fail` would stay.
+    fn add(mut state: CartState, sku: str, quantity: u32, cents: u64) -> u32 fails { Refused } {
+        if state.paid { fail Refused.AlreadyPaid }
+        if quantity > MOST_PIECES { fail Refused.TooMany { most: MOST_PIECES } }
+
+        state.lines.push(Line { sku: sku.clone(), quantity, cents })
+        state.lines.len().to_u32()
+    }
+
+    fn lines(state: CartState) -> Vec<Line> { state.lines.clone() }
+
+    fn total(state: CartState) -> u64 { sum_of(state.lines) }
+
+    fn pay(mut state: CartState) -> u64 fails { Empty, Refused } {
+        if state.paid { fail Refused.AlreadyPaid }
+        if state.lines.is_empty() { fail Empty {} }
+
+        state.paid = true
+        sum_of(state.lines)
+    }
+
+    // The cart does not sleep: it asks Golem to call `expire` later, and takes
+    // other calls in the meantime.
+    fn hold(mut state: CartState, seconds: u32) fails { golem.RemoteError } {
+        let me = Cart.Client.new(state.owner)?
+        defer Cart.Client.close(move me)
+
+        let next = state.holds + 1
+        let when = std.time.Timestamp { ns: golem.now().ns + seconds.to_i64() * 1000000000 }
+        golem.Scheduled.close(me.expire_call(next).at(when)?)
+        state.holds = next
+    }
+
+    fn expire(mut state: CartState, of: u32) -> bool {
+        if state.paid || of != state.holds { return false }
+        state.lines.clear()
+        true
+    }
+}
+
+/// The price of all lines, in cents.
+fn sum_of(lines: [Line]) -> u64 {
+    let sum = 0u64
+    for l in lines { sum = sum + l.quantity.to_u64() * l.cents }
+    sum
+}
+// end: layer
