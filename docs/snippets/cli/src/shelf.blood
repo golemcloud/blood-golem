@@ -1,0 +1,78 @@
+/// A shelf in a pantry. The pages about the command line invoke it, look at its files and its
+/// log, crash it and update it.
+namespace docs_cli;
+
+// snippet: types
+/// How an item has to be kept.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub enum Keep {
+    Dry,
+    Cold,
+    /// In a freezer, below this many degrees Celsius.
+    Frozen { below: i32 },
+}
+
+/// One kind of item on the shelf.
+@derive(golem.Schema, std.Json, Eq, Show)
+pub struct Item {
+    pub name: str,
+    pub count: u32,
+    pub keep: Keep,
+    pub note: Option<str>,
+}
+// end: types
+
+/// What a shelf remembers.
+@derive(std.Json)
+pub struct Stock { pub items: Vec<Item> }
+
+/// There are fewer items than the caller wanted.
+@derive(golem.Schema, Eq, Show)
+pub struct Short { pub name: str, pub left: u32 }
+
+/// A file could not be read or written.
+@derive(golem.Schema, Eq, Show)
+pub struct Broken { pub why: str }
+
+// snippet: agent
+/// A shelf, named by the caller. Golem keeps what is on it.
+@derive(golem.Agent)
+@golem.Agent(mount: "/shelves/{name}")
+pub service Shelf {
+    /// Starts empty.
+    fn new(name: str) -> Stock
+
+    /// Puts items on the shelf, and returns how many of that kind there are now.
+    @golem.post(path: "/put")
+    fn put(mut state: Stock, item: Item) -> u32
+
+    /// Takes `count` of `item` off the shelf, and returns how many are left.
+    fn take(mut state: Stock, item: str, count: u32) -> u32 fails { Short }
+
+    /// Adds `each` to every item in `names`, and returns the number of items on the shelf.
+    fn restock(mut state: Stock, names: Vec<str>, each: u32) -> u32
+
+    /// The item called `item`, if the shelf has it.
+    @golem.read_only
+    fn find(state: Stock, item: str) -> Option<Item>
+
+    /// Everything on the shelf.
+    @golem.read_only
+    @golem.get(path: "/items")
+    fn items(state: Stock) -> Vec<Item>
+
+    /// The district from the environment variable `SHELF_DISTRICT`.
+    @golem.read_only
+    fn district(state: Stock) -> Option<str>
+
+    /// The house rules, from a file that `golem.yaml` puts into every shelf.
+    @golem.read_only
+    fn rules(state: Stock) -> str fails { Broken }
+
+    /// Counts the items slowly: waits `seconds`, then returns how many items there are.
+    fn inventory(mut cx: golem.Cx<Stock>, seconds: u32) -> u32 fails { golem.Cancelled }
+
+    /// Writes a label into `/shelf/labels.txt`, and returns all labels.
+    fn label(mut state: Stock, text: str) -> Vec<str> fails { Broken }
+}
+// end: agent

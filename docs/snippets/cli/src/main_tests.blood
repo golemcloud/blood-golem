@@ -1,0 +1,14 @@
+// snippet: problems
+namespace docs_cli.main;
+
+test "Golem takes this component" {
+    provide { golem.Rt, golem.raw.Raw } {
+        provide { golem.Machine, docs_cli.Shelf.Live, App } {
+            let problems = golem.problems()
+            // `blood test` shows these lines when the test fails.
+            for p in problems { dbg(p.clone()) }
+            assert problems == []
+        }
+    }
+}
+// end: problems
