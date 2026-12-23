@@ -1,0 +1,223 @@
+# Durability
+
+Every agent is durable: Golem writes down what the agent does, and after a crash it brings the agent back to the same point with the same state. Ordinary code gets this without any extra work. Durable steps, `Io.shield` and `golem.blocking` are there for the few places where you need more control.
+
+## A durable step runs once
+
+A checkout charges a card. The charge is a durable step: Golem records its result, and after a crash the agent gets the recorded receipt instead of asking the bank again.
+
+<!-- snippet: docs/snippets/host/src/checkout.blood#charge -->
+```blood
+/// Asks the bank for the money. A real agent would send an HTTP request here.
+fn charge(mut io: golem.Io, order: str, cents: u64) -> Result<Receipt, Declined>
+    needs { golem.Api, std.Log }
+    fails { golem.Cancelled }
+{
+    golem.sleep(mut io, std.time.millis(20))?
+    if cents > 100000 { return .Err(Declined { reason: "over the limit" }) }
+
+    let id = "${order}-${golem.new_uuid()}"
+    std.Log.info("charged ${cents} cents", [.Str("receipt", id)])
+    .Ok(Receipt { id, cents })
+}
+
+/// Charges once. After a crash the agent gets the recorded receipt, and the
+/// bank is not asked again.
+fn pay_once(mut io: golem.Io, order: str, cents: u64) -> Receipt
+    needs { golem.Api, std.Log }
+    fails { golem.Cancelled, Declined }
+{
+    let options = golem.DurableOptions { effect: .WriteRemote, commit: true }
+
+    let answer = golem.durable<u64, Result<Receipt, Declined>>(mut io, "charge", cents, options, { mut io =>
+        charge(mut io, order, cents)?
+    }) catch {
+        // The log holds another step here: the code changed since it was written.
+        golem.BadValue { reason } => fail Declined { reason: "cannot recover: ${reason}" },
+        _ => ?,
+    }
+
+    match answer {
+        .Ok(receipt) => receipt.clone(),
+        .Err(declined) => fail declined.clone(),
+    }
+}
+```
+
+The method waits after the charge, so that you can crash the agent in the middle:
+
+<!-- snippet: docs/snippets/host/src/checkout.blood#pay -->
+```blood
+fn pay(
+    mut cx: golem.Cx<Basket>,
+    cents: u64,
+    pause_seconds: u64,
+) -> Receipt fails { golem.Cancelled, Declined } {
+    let order = cx.with_state { mut s => s.order.clone() }
+    let receipt = pay_once(mut cx.io, order, cents)?
+
+    // Crash the agent during this pause: the answer has the same receipt.
+    golem.sleep(mut cx.io, std.time.seconds(pause_seconds.to_i64()))?
+
+    cx.with_state { mut s => s.receipts.push(receipt.id.clone()) }
+    receipt
+}
+```
+
+Start a payment with a pause of 10 seconds, and crash the agent from a second terminal while it waits:
+
+```shell
+golem agent invoke 'Checkout("order-17")' pay 2500 10
+golem agent simulate-crash 'Checkout("order-17")'
+```
+
+The invocation still finishes, and its answer has the receipt that the log line shows. The bank was asked once:
+
+```text
+[INFO    ] [] charged 2500 cents receipt=order-17-7dfc1765-5976-5876-ace1-1e9438510ea0
+{ ok: { id: "order-17-7dfc1765-5976-5876-ace1-1e9438510ea0", cents: 2500 } }
+```
+
+## Golem replays the agent's code, not its effects
+
+Golem keeps a log of each agent, the oplog. It holds every invocation with its arguments, and the result of every call that the agent makes to its host: the clock, random numbers and UUIDs, HTTP requests, calls to other agents, storage, promises.
+
+After a crash, Golem starts the agent again and runs its code from the start, or from the last snapshot. Each host call that is in the log gets its recorded result at once and does not happen again. So the agent ends up in the same state, with the same random numbers, and it writes no log line twice.
+
+A host call that was running at the moment of the crash has no result in the log, so Golem makes it again. An HTTP request can therefore reach a server twice. Send `golem.idempotency_key()` with it: the key is recorded too, so the repeated request carries the same key, and the server can recognize it.
+
+`golem agent oplog 'Checkout("order-17")'` shows the log. The step of the example is a `START charge` entry, the host calls inside it, and an `END` with the result.
+
+## What a durable step is for
+
+Most code needs no durable steps, because Golem records every host call anyway. A step with `golem.durable` adds these things:
+
+- It turns several host calls into one recorded result. Once the step has ended, its function never runs again for this agent, not even when its code changes.
+- It has a name, and the input shows up in the oplog. In recovery, Golem checks that the log has a step with the same name and effect at this place. When the code took another way since the log was written, the step fails with `golem.BadValue`.
+- `commit: true` waits until the result is stored safely before the agent goes on. Use it before an effect that others can see.
+- `effect` says what the step does: `.ReadLocal`, `.WriteLocal`, `.ReadRemote`, or `.WriteRemote`, which is the default. Golem keeps it in the log.
+
+A crash inside a step does not start the step over. The host calls that had ended come from the log, and only the call that was running is made again, as anywhere else.
+
+## A step reports failures as results
+
+Let the function of a step return a `Result`, as `charge` does. Golem records the `.Err` like any other result, and the agent goes on.
+
+A failure that leaves the function with `?` cannot be recorded. The SDK then stops the agent for good, with this line in its log:
+
+```text
+[ERROR] [golem] the durable step `brittle` failed without a result, so the agent stops. Let the step return a `Result`
+```
+
+The agent stays `Failed` until you take back the invocation with `golem agent revert '<agent>' --number-of-invocations 1`. Only `golem.Cancelled` may leave a step with `?`.
+
+A step cannot read or write a `golem.Stream`. Trying stops the agent, because Golem would repeat the stream operations while the step does not run again.
+
+## Cancellation: `golem.Cancelled` and `Io.shield`
+
+Every wait can fail with `golem.Cancelled`: `golem.sleep`, a call to another agent, a promise, the cache. A method that waits takes `mut cx: golem.Cx<S>`, lists `golem.Cancelled` among its failures, and passes it on with `?`. The SDK refuses a waiting method that does not list it.
+
+When something has to happen even after a cancellation, run it inside `io.shield(grace_ms, ..)`. Waits inside the shield keep working for at most `grace_ms` after the cancellation:
+
+<!-- snippet: docs/snippets/host/src/checkout.blood#shield -->
+```blood
+/// Waits for the courier. Whatever happens, the warehouse hears how it ended:
+/// the shield lets that last call run even when the invocation is cancelled.
+fn wait_for_courier(mut io: golem.Io, wait_seconds: u64) -> str
+    needs { golem.Api, std.Log }
+    fails { golem.Cancelled }
+{
+    let ended = try {
+        golem.sleep(mut io, std.time.seconds(wait_seconds.to_i64()))?
+        "handed over"
+    } catch {
+        golem.Cancelled {} => "cancelled",
+    }
+
+    io.shield(5000, { mut io =>
+        // Stands in for a call to the warehouse.
+        golem.sleep(mut io, std.time.millis(1))?
+        std.Log.info("told the warehouse", [.Str("ended", ended)])
+    })?
+
+    if ended == "cancelled" { fail golem.Cancelled {} }
+    ended
+}
+```
+
+Sagas use a shield of 30 seconds to take back their steps. See [Sagas](./sagas.md).
+
+::: warning Golem 1.6.5 does not cancel a running invocation
+`Pending.cancel` only drops a call that still waits for its turn. `golem agent interrupt` is no cancellation either: the call that started the invocation gets an error, but the invocation goes on after `golem agent resume` and finishes normally. The code above was tested for the normal path. Write cancellation handling anyway, so that the agent is ready for a Golem that cancels.
+:::
+
+## Waiting without `cx`: `golem.blocking`
+
+Only a method with `mut cx: golem.Cx<S>` has `cx.io`, the permission to wait. Code without it, such as a method that takes `state: S` or a library behind one of Blood's interfaces, can borrow one from `golem.blocking`:
+
+<!-- snippet: docs/snippets/host/src/checkout.blood#blocking -->
+```blood
+/// A library function with no `Io`. It needs to wait, so `golem.blocking`
+/// lends it one. Every other invocation of the agent waits until it is done.
+fn price_with_tax(cents: u64) -> u64 needs { golem.Api } fails { golem.Cancelled } {
+    golem.blocking { mut io =>
+        // Stands in for a lookup of the tax rate.
+        golem.sleep(mut io, std.time.millis(10))?
+        cents * 108 / 100
+    }?
+}
+```
+
+Its waits hold up the whole agent. In Golem 1.6 every wait does that anyway, because the invocations of an agent run one after another. Prefer `cx.io` where you have it, so the code keeps working when Golem overlaps invocations.
+
+A method without `cx` cannot list `golem.Cancelled`, so it has to catch it:
+
+<!-- snippet: docs/snippets/host/src/checkout.blood#quote -->
+```blood
+fn quote(state: Basket, cents: u64) -> u64 {
+    // A method without `cx` cannot pass `golem.Cancelled` on.
+    price_with_tax(cents) catch { golem.Cancelled {} => 0 }
+}
+```
+
+## Durable, ephemeral, or durable with snapshots
+
+An agent is durable unless it says otherwise. An ephemeral agent keeps nothing between calls: each call gets a fresh agent.
+
+<!-- snippet: docs/snippets/host/src/converter.blood#ephemeral -->
+```blood
+/// Converts prices. It keeps nothing between calls: each call gets a fresh
+/// agent, so `calls` is always 1.
+@derive(golem.Agent)
+@golem.Agent(ephemeral: true)
+pub service Converter {
+    fn new() -> u32
+
+    /// The price in another currency, and how many calls this agent has seen.
+    fn convert(mut state: u32, cents: u64, rate_percent: u64) -> (u64, u32)
+}
+```
+
+`golem agent invoke 'Converter()' convert 1000 92` answers `[920, 1]` every time.
+
+A durable agent whose log grows long can ask for snapshots. Recovery then starts from the last snapshot instead of the first entry. The state has to implement `std.Json`, or the agent sets `custom_snapshot: true` and implements `golem.Snapshot`. `snapshot` takes `"default"`, `"every 5"` invocations, or a time such as `"every 5m"`:
+
+<!-- snippet: docs/snippets/host/src/ledger.blood#snapshot -->
+```blood
+/// Keeps the balance of an account. Golem saves a snapshot of the state, as
+/// JSON, after every 5 invocations, and a recovery starts from the last one.
+@derive(golem.Agent)
+@golem.Agent(snapshot: "every 5")
+pub service Ledger {
+    fn new(account: str) -> u64
+
+    /// Adds to the balance and writes it to the log.
+    fn deposit(mut state: u64, cents: u64) -> u64
+    fn balance(state: u64) -> u64
+
+    /// Copies this agent. Both copies go on from here, each with its own answer.
+    fn branch(mut state: u64) -> str fails { Refused }
+}
+```
+
+Snapshots shorten recovery. The oplog still keeps every entry.

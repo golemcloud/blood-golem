@@ -1,0 +1,24 @@
+/// Durable, ephemeral, and durable with snapshots.
+namespace docs_host;
+
+// snippet: ephemeral
+/// Converts prices. It keeps nothing between calls: each call gets a fresh
+/// agent, so `calls` is always 1.
+@derive(golem.Agent)
+@golem.Agent(ephemeral: true)
+pub service Converter {
+    fn new() -> u32
+
+    /// The price in another currency, and how many calls this agent has seen.
+    fn convert(mut state: u32, cents: u64, rate_percent: u64) -> (u64, u32)
+}
+// end: ephemeral
+
+pub layer Converter.Live: Converter needs { golem.Api } {
+    fn new() -> u32 { 0 }
+
+    fn convert(mut state: u32, cents: u64, rate_percent: u64) -> (u64, u32) {
+        state = state + 1
+        (cents * rate_percent / 100, state)
+    }
+}
