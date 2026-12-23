@@ -50,8 +50,11 @@ jobs:
           path: ~/.cache/golem-blood
           key: tools-${{ runner.os }}-${{ hashFiles('sdk/tools.sh') }}
 
+      # Ubuntu's default is 18, which cannot read what Blood writes. 19 is the oldest that can.
       - name: Install Clang and LLD
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends clang lld
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends clang-19 lld-19
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
 
       - name: Install Blood
         env:

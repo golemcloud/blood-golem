@@ -9,8 +9,9 @@ Lines that start with `blood |` come from `golem-blood build` (Blood, `clang`, `
 
 ## Tools
 
-`blood run .golem-blood.blood -- doctor` prints `ok`, `missing` or `wrong` for golem, blood, clang, wasm-ld and curl, and exits with 1 when one is missing or wrong (a Golem that is not a 1.6, or a Clang without WebAssembly such as Apple's).
+`blood run .golem-blood.blood -- doctor` prints `ok`, `missing` or `wrong` for golem, blood, clang, wasm-ld and curl, and exits with 1 when one is missing or wrong (a Golem that is not a 1.6, a Clang older than 19, or one without WebAssembly such as Apple's).
 
+- `error: expected type` below `getelementptr nuw`: Clang is older than 19. Ubuntu 24.04 has 18 by default; install `clang-19 lld-19` and put `/usr/lib/llvm-19/bin` first on the `PATH`.
 - `could not start wasm-ld` with `hint: wasm-ld was not found`: install LLD, or set `BLOOD_WASM_LD`.
 - `Program 'blood' not found on PATH`: Blood is not on the `PATH` of the shell that runs `golem`.
 - `golem-blood: could not download https://github.com/WebAssembly/binaryen/...`: the first build downloads Binaryen and wasm-tools with `curl`. Set `WASM_OPT` and `WASM_TOOLS` to installed copies to skip that.

@@ -8,10 +8,17 @@ To write Golem actors in Blood you need four tools: the Golem CLI, the Blood com
 |---|---|---|
 | `golem` 1.6.6 or a later 1.6 | deploys and calls actors, and runs a local server | [golem.cloud](https://golem.cloud) |
 | `blood` 0.0.19 | compiles and tests the Blood code | [Blood: get started](https://github.com/anomalyco/blood#get-started) |
-| `clang` 16 or later, `wasm-ld` | Blood uses them to produce WebAssembly | your package manager (`clang`, `lld`); on macOS `brew install llvm lld` |
+| `clang` 19 or later, `wasm-ld` | Blood uses them to produce WebAssembly | your package manager (`clang`, `lld`); on macOS `brew install llvm lld` |
 | `curl` | the first build downloads two WebAssembly tools | your package manager |
 
 The first build downloads Binaryen (`wasm-opt`, `wasm-merge`) and `wasm-tools` once, in fixed versions with checked checksums, into `~/.cache/golem-blood`. To use installed copies instead, set `WASM_OPT` and `WASM_TOOLS` to their paths; `wasm-merge` must lie next to `wasm-opt`.
+
+On Ubuntu 24.04 the packages `clang` and `lld` are version 18, which is too old. Install version 19 and put it first on the `PATH`:
+
+```shell
+sudo apt install clang-19 lld-19
+export PATH="/usr/lib/llvm-19/bin:$PATH"
+```
 
 Node.js and npm are only needed for `golem repl` and for TypeScript clients of your actors.
 
@@ -34,7 +41,7 @@ ok       wasm-ld: LLD 23.1.7
 ok       curl: curl 8.24.0 (x86_64-pc-linux-gnu) ...
 ```
 
-A missing tool shows as `missing`, with where to get it, a Golem that is not a 1.6 as `wrong`, and `doctor` then exits with 1. A Clang that cannot compile for WebAssembly, such as the one of Apple, counts as missing.
+A tool that is not there shows as `missing`, with where to get it. A Golem that is not a 1.6 shows as `wrong`, and so does a Clang that is older than 19 or cannot compile for WebAssembly, such as the one of Apple. In both cases `doctor` exits with 1.
 
 ## A local Golem
 

@@ -4,6 +4,8 @@
 
 Write durable actors for [Golem](https://golem.cloud) in [Blood](https://blood-lang.org). An actor keeps its state and its place in the code through crashes and restarts, and the compiler checks what it may fail with, what it may wait for, and what it has to close.
 
+**[Read the documentation](https://golemcloud.github.io/blood-golem/)**: [install the tools](https://golemcloud.github.io/blood-golem/start/install.html), write [your first application](https://golemcloud.github.io/blood-golem/start/first-app.html), or look up a feature.
+
 ## What Golem does for your code
 
 Golem runs WebAssembly, on your machine with one binary, on your own servers, or on [Golem Cloud](https://golem.cloud/cloud/). An application has two building blocks. An **actor** is an object with methods, private memory and files of its own, and it keeps them between calls. A **function** is stateless, like a command on a command line, and every call of it gets a fresh sandbox. Older texts about Golem call them agents and tools, and `golem.yaml` still has the keys `agents` and `tools`.
@@ -88,7 +90,7 @@ pub layer Order.Live: Order needs { golem.Api } {
 
 ## Start an application
 
-You need [Golem](https://golem.cloud) 1.6.6, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 16 or later with `wasm-ld`, and `curl`.
+You need [Golem](https://golem.cloud) 1.6.6, [Blood](https://github.com/anomalyco/blood#get-started) 0.0.19, Clang 19 or later with `wasm-ld`, and `curl`.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/golemcloud/blood-golem/main/sdk/.golem-blood.blood
@@ -149,7 +151,7 @@ test "an order counts its entries" {
 
 The SDK covers what Golem's official SDKs do, apart from embedded databases and the AI libraries: HTTP endpoints and routers, actor and durable streams, Golem functions and their middleware, sagas, retry policies, promises and webhooks, schedules, secrets, quotas, permission cards, files, key-value and blob storage, Postgres, MySQL and Ignite, WebSockets, tracing, snapshots and updates, reflection, and log processor plugins.
 
-It is young, and so are the things below it: Blood is an early pre-alpha version. The [compatibility page](docs/site/reference/compatibility.md) lists the versions and the known limits, and [What is temporary](docs/site/reference/temporary-parts.md) explains the workarounds that we want to get rid of.
+It is young, and so are the things below it: Blood is an early pre-alpha version. The [compatibility page](https://golemcloud.github.io/blood-golem/reference/compatibility.html) lists the versions and the known limits, and [What is temporary](https://golemcloud.github.io/blood-golem/reference/temporary-parts.html) explains the workarounds that we want to get rid of.
 
 ## Work on the SDK
 

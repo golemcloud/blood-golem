@@ -201,18 +201,16 @@ fn golem_blood(all: Vec<str>, mut undo: Undo) -> u8 needs { Os } fails { Stop, s
             let tools: Vec<(str, str, str)> = [
                 ("golem", "https://golem.cloud, 1.6.6 or a later 1.6", " 1.6."),
                 ("blood", "https://github.com/anomalyco/blood#get-started", ""),
-                ("clang", "Clang 16 or later that compiles for WebAssembly, from your package manager (on macOS: brew install llvm)", ""),
+                ("clang", "Clang 19 or later that compiles for WebAssembly, from your package manager (on macOS: brew install llvm)", ""),
                 ("wasm-ld", "part of LLD, from your package manager (on macOS: brew install lld)", ""),
                 ("curl", "from your package manager", ""),
             ]
             for (name, why, wanted) in tools {
                 let found = version_of(name)
-                // Apple's Clang cannot compile for WebAssembly.
-                if name == "clang" && !compiles_wasm() { found = "" }
                 if found.is_empty() {
                     out("missing  $name: $why\n")?
                     missing = 1
-                } else if !found.contains(wanted) {
+                } else if !found.contains(wanted) || (name == "clang" && !compiles_wasm()) {
                     out("wrong    $name: $found, but needs $why\n")?
                     missing = 1
                 } else {
@@ -271,8 +269,11 @@ fn version_of(program: str) -> str needs { Os } {
     output.stdout.lines().get_cloned(0) ?? ""
 }
 
+/// Whether Clang takes what Blood writes. Apple's Clang has no WebAssembly, and versions before
+/// 19 do not know `getelementptr nuw`.
 fn compiles_wasm() -> bool needs { Os } {
-    let _ = run(".", ["clang", "--target=wasm32-unknown-unknown", "-c", "-x", "c", "/dev/null", "-o", "/dev/null"]) catch { _ => return false }
+    let code = "define ptr @f(ptr %p) { %q = getelementptr nuw i8, ptr %p, i32 1 ret ptr %q }"
+    let _ = run(".", ["sh", "-c", "echo '$code' | clang --target=wasm32-unknown-unknown -c -x ir - -o /dev/null 2>/dev/null"]) catch { _ => return false }
     true
 }
 

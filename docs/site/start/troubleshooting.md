@@ -6,10 +6,11 @@ Find the failing step first. Lines that start with `blood |` come from `golem-bl
 
 ## Missing tools stop the build
 
-`blood run .golem-blood.blood -- doctor` prints `ok`, `missing` or `wrong` for `golem`, `blood`, `clang`, `wasm-ld` and `curl`, and exits with 1 when a tool is missing or wrong. A Clang without WebAssembly, such as the one of Apple, counts as missing. Run it first when a build fails before it compiles anything.
+`blood run .golem-blood.blood -- doctor` prints `ok`, `missing` or `wrong` for `golem`, `blood`, `clang`, `wasm-ld` and `curl`, and exits with 1 when a tool is missing or wrong. A Clang that is older than 19, or has no WebAssembly, such as the one of Apple, counts as wrong. Run it first when a build fails before it compiles anything.
 
 | Message | Fix |
 |---|---|
+| `error: expected type` below `getelementptr nuw` | Clang is older than 19. [Install](./install.md#the-tools) a newer one, and put it first on the `PATH`. |
 | `could not start wasm-ld` with `hint: wasm-ld was not found` | Install LLD, or set `BLOOD_WASM_LD` to its path. |
 | `Program 'blood' not found on PATH` | Put Blood on the `PATH` of the shell that runs `golem`. |
 | `blood: ./package.blood: ...` before anything else | `blood run .golem-blood.blood` reads the `package.blood` of its folder first. Repair that file. |
