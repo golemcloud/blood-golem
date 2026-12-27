@@ -48,7 +48,7 @@ pub service Desk {
 pub layer Desk.Live: Desk needs { golem.Api } {
     fn new(name: str) -> u32 { 0 }
 
-    // Blood 0.0.19 refuses `cx.with_state { .. }` directly in a method that
+    // Blood 0.0.25 refuses `cx.with_state { .. }` directly in a method that
     // returns `str`, so the body is a function of its own.
     fn start(mut cx: golem.Cx<u32>, title: str, text: str) -> str fails { golem.Cancelled, golem.RemoteError } {
         start_draft(mut cx, title, text)?

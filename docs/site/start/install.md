@@ -7,7 +7,7 @@ To write Golem actors in Blood you need four tools: the Golem CLI, the Blood com
 | Tool | Why | Where |
 |---|---|---|
 | `golem` 1.6.6 or a later 1.6 | deploys and calls actors, and runs a local server | [Golem's releases](https://github.com/golemcloud/golem/releases/tag/v1.6.6) |
-| `blood` 0.0.19 | compiles and tests the Blood code | [Blood: get started](https://github.com/anomalyco/blood#get-started) |
+| `blood` 0.0.25 | compiles and tests the Blood code | [Blood: get started](https://github.com/anomalyco/blood#get-started) |
 | `clang` 19 or later, `wasm-ld` | Blood uses them to produce WebAssembly | your package manager (`clang`, `lld`); on macOS `brew install llvm lld` |
 | `curl` | the first build downloads two WebAssembly tools | your package manager |
 
@@ -24,7 +24,7 @@ Blood's installer takes the latest release if you do not name one:
 
 ```shell
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.19
+sh install.sh --version 0.0.25
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
@@ -52,7 +52,7 @@ blood run .golem-blood.blood -- doctor
 
 ```text
 ok       golem: golem 1.6.6
-ok       blood: blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)
+ok       blood: blood 0.0.25 (store vintage #e480e909)
 ok       curl: curl 8.24.0 (x86_64-pc-linux-gnu) ...
 ok       clang and wasm-ld: Blood compiles for WebAssembly
 ```

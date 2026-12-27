@@ -200,7 +200,7 @@ fn golem_blood(all: Vec<str>, mut undo: Undo) -> u8 needs { Os } fails { Stop, s
             // What each tool is for, and what its version has to contain.
             let tools: Vec<(str, str, str)> = [
                 ("golem", "https://golem.cloud, 1.6.6 or a later 1.6", " 1.6."),
-                ("blood", "https://github.com/anomalyco/blood#get-started, 0.0.19 (sh install.sh --version 0.0.19)", ""),
+                ("blood", "https://github.com/anomalyco/blood#get-started, 0.0.25 (sh install.sh --version 0.0.25)", ""),
                 ("curl", "from your package manager", ""),
             ]
             for (name, why, wanted) in tools {
