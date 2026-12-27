@@ -37,6 +37,8 @@ test "libraries/tours" {
     provide { std.sys.Host, Watched("libraries/tours") } {
         let slow = address("/slow")?
         let t = traveler()?
+        // The first call of a new component waits until Golem has compiled it.
+        t.expect("visit", [address("/item")?], "[200, 26, 1]")?
         let began = std.time.Timer.start()
         let urls = "[${slow}, ${slow}, ${slow}, ${address("/item")?}, ${address("/nowhere")?}, \"ftp://x\"]"
         let got = items(t.call("tour", [urls, "0"])?)?
