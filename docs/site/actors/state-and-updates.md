@@ -75,8 +75,8 @@ Golem 1.6 runs the calls of one actor strictly one after another. While a method
 
 Never let a method wait for something that another method of the same actor provides; that is a deadlock. What ends a wait comes from outside: a timer, another actor, a promise completed through Golem's API, a webhook. Golem 2.0 is going to run calls during such waits, and code that uses `with_state` stays right then.
 
-::: warning Blood 0.0.19 refuses some `with_state` calls
-In a layer method whose result type is exactly `str`, a direct `cx.with_state { .. }` is refused with `unsupported closure: a closure is second-class: pass a closure literal directly as a call argument`. Other result types work. Move the body into a function with `needs { golem.Api }` and call it from the method, or return a struct.
+::: warning Blood 0.0.25 refuses some `with_state` calls
+In a layer method whose result type is exactly `str`, a direct `cx.with_state { .. }` is refused with `unsupported closure: a closure or function can be stored or returned only as ..`. Other result types work. Move the body into a function with `needs { golem.Api }` and call it from the method, or return a struct.
 :::
 
 <!-- snippet: docs/snippets/actors/src/drafts.blood#new-phantom -->

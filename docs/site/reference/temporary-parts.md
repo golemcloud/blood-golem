@@ -76,4 +76,4 @@ Golem has to find an exported function in your program, and in Blood only the ap
 
 ## A bug of the compiler limits methods that return str
 
-Blood 0.0.19 and 0.0.20 refuse a closure, such as the one of `cx.with_state`, directly in a method that returns `str`. The message is "a closure is second-class". Move the body into a function, or return a struct. The bug is [known](https://github.com/anomalyco/blood/issues/395), and a fix has been proposed. [Troubleshooting](../start/troubleshooting.md) shows the workaround.
+Blood 0.0.19 to 0.0.25 refuse a closure, such as the one of `cx.with_state`, directly in a method that returns `str`. The message is "a closure or function can be stored or returned only as ..". Move the body into a function, or return a struct. The bug is [known](https://github.com/anomalyco/blood/issues/395), and a fix has been proposed. [Troubleshooting](../start/troubleshooting.md) shows the workaround.

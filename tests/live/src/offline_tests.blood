@@ -6,7 +6,7 @@ fn succeeds(args: [str]) -> str needs { Machine } fails { Wrong } { succeeds_in(
 
 fn succeeds_in(place: str, args: [str]) -> str needs { Machine } fails { Wrong } {
     let s = Suite.find()?
-    let e = run(place, 3600, args, s.env())?
+    let e = run(place, 3600, args, if place == "." { s.env() } else { s.outside_env() })?
     if e.code != 0 {
         let whole = e.out.concat(e.err)
         let from = if whole.len() > 6000 { whole.floor_char_boundary(whole.len() - 6000) } else { 0 }

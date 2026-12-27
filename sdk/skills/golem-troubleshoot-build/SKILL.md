@@ -19,7 +19,7 @@ Lines that start with `blood |` come from `golem-blood build` (Blood, `clang`, `
 ## Errors in the code
 
 - `missing_provider: layer App needs X, which nothing provides here`: the layer of actor `X` is missing from the last `provide { .. }` in `src/main.blood`. Every actor needs three entries there: in `needs` of `App`, a `X.serve(mut call)?` line, and `X.Live` in `provide`.
-- `unsupported closure: a closure is second-class` at a call such as `cx.with_state { mut s => .. }`: a bug of Blood 0.0.19 when the closure call stands directly in a layer method whose result type is exactly `str`. Move the body into a free function with `needs { golem.Api }` and call that, or return a struct.
+- `unsupported closure: a closure or function can be stored or returned only as ..` at a call such as `cx.with_state { mut s => .. }`: a bug of Blood 0.0.25 when the closure call stands directly in a layer method whose result type is exactly `str`. Move the body into a free function with `needs { golem.Api }` and call that, or return a struct.
 - `external package 'regex' collides with item 'golem.param.regex'`: this SDK cannot be used together with Blood's `regex` package.
 - `wasm-ld: error: ... undefined symbol: secp256k1_context_create` (or another C name): the Blood package wraps a C library. It links natively, not in WebAssembly. Load `golem-add-blood-package`.
 

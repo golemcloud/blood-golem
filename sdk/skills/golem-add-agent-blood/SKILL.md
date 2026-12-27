@@ -18,7 +18,7 @@ An actor type is a Blood `service` with `@derive(golem.Actor)`. Its implementati
 - A declared failure is an ordinary answer: changes to `mut state` made before `fail` stay. Check first, change afterwards.
 - `assert` or a trap fails the invocation, and Golem then refuses every further call to that actor until somebody takes the failed call back with `golem actor revert '<id>' --number-of-invocations 1`. Refuse bad input with `fail`.
 - `try f()` gives a `Result` only for one kind of failure; with two or more write `let x: Option<T> = try f()`.
-- Blood 0.0.19 refuses `cx.with_state { .. }` directly in a layer method whose result is exactly `str`, with `unsupported closure: a closure is second-class`. Move the body into a function with `needs { golem.Api }`, or return a struct.
+- Blood 0.0.25 refuses `cx.with_state { .. }` directly in a layer method whose result is exactly `str`, with `unsupported closure: a closure or function can be stored or returned only as ..`. Move the body into a function with `needs { golem.Api }`, or return a struct.
 - Methods may not be called `close`, `bind` or `copy`: the client uses those names.
 
 ## Golem 1.6 runs one call of an actor at a time

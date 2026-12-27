@@ -7,6 +7,8 @@ struct Job {
     /// The example that is deployed, or nothing.
     app: str = "",
     group: Option<Group> = .None,
+    /// Where Blood keeps its work. See `Run.free_store`.
+    store: str,
     running: Running,
     began: std.time.Timer,
     /// Tests of which the runner has said that they started.
@@ -64,11 +66,25 @@ fn Run.start_groups(mut run: Run) needs { Machine } fails { Wrong } {
             continue
         }
         if g.server || !g.apps.is_empty() { start_server()? }
+        let store = run.free_store()?
         run.groups += 1
         announce("[${run.groups}/${run.all_groups}] ${g.name}: ${g.tests.len()} tests")
-        run.jobs.push(Job { group: .Some(g.clone()), running: start_tests(g)?, began: std.time.Timer.start() })
+        run.jobs.push(Job { group: .Some(g.clone()), store: store.clone(), running: start_tests(g, store)?, began: std.time.Timer.start() })
     }
     run.waiting = later
+}
+
+/// A store for Blood that no other job uses. In a store, one `blood test` waits for the end
+/// of the other, and a build can end the build of another example. Blood takes none inside of
+/// a checkout, so they are in the user's cache, below the path of this checkout.
+fn Run.free_store(run: Run) -> str needs { Machine } fails { Wrong } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/tmp"
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${home}/.cache"
+    for i in 0..run.most {
+        let store = "${cache}/blood-golem-tests${absolute(".")?}/${i}"
+        if !run.jobs.any({ j => j.store == store }) { return store }
+    }
+    fail wrong("there are more than ${run.most} jobs")
 }
 
 /// `before` are the groups that have to wait and come before `g`.
@@ -96,11 +112,12 @@ fn Run.start_deployments(mut run: Run) needs { Machine } fails { Wrong } {
         for app in g.apps {
             if run.begun.contains(app) || run.jobs.len() >= run.most { continue }
             start_server()?
+            let store = run.free_store()?
             run.begun.push(app.clone())
             announce("START deploy/${app}")
             let began = std.time.Timer.start()
-            match (try begin_deploy(app)) {
-                .Ok(running) => run.jobs.push(Job { app: app.clone(), running, began }),
+            match (try begin_deploy(app, store)) {
+                .Ok(running) => run.jobs.push(Job { app: app.clone(), store: store.clone(), running, began }),
                 .Err(e) => run.deployed(app, "FAIL", e.why, 0),
             }
         }
@@ -161,11 +178,12 @@ fn Run.look_at_logs(mut run: Run, mut job: Job, g: Group) needs { Machine } {
     }
 }
 
-fn start_tests(g: Group) -> Running needs { Machine } fails { Wrong } {
+fn start_tests(g: Group, store: str) -> Running needs { Machine } fails { Wrong } {
     let s = suite()?
     let args: Vec<str> = [s.blood.clone(), "--json", "test", "--show-output", "--timeout", "1200"]
     for name in g.tests { args.push("live.${name}") }
     let env = s.env()
+    env.push("BLOOD_DB=${store}")
     // The result depends on more than the code.
     env.push("BLOOD_NO_VERDICT_CACHE=1")
     env.push(if g.serial { "BLOOD_JOBS=1" } else { "BLOOD_JOBS=6" })

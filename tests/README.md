@@ -38,8 +38,8 @@ of a bug in Golem.
 
 **Another version of Blood or Golem.** Name them, and run everything:
 
-    blood toolchain install 0.0.20
-    BLOOD_TOOLCHAIN=0.0.20 GOLEM=~/Downloads/golem blood run live.main
+    blood toolchain install 0.0.26
+    BLOOD_TOOLCHAIN=0.0.26 GOLEM=~/Downloads/golem blood run live.main
 
 If that works, change `tests/versions.env`, which the workflow reads. `sdk/tools.sh` has the versions
 of wasm-tools and Binaryen. The workflow also tries the latest releases each Monday.

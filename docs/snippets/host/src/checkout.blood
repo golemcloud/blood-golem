@@ -125,7 +125,7 @@ fn price_with_tax(cents: u64) -> u64 needs { golem.Api } fails { golem.Cancelled
 }
 // end: blocking
 
-// Blood 0.0.19 refuses a closure in a layer operation whose result is a plain
+// Blood 0.0.25 refuses a closure in a layer operation whose result is a plain
 // `str`, so this body is a function of its own.
 fn hand_over_and_note(mut cx: golem.Cx<Basket>, wait_seconds: u64) -> str
     needs { golem.Api, std.Log }

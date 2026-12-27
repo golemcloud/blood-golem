@@ -49,13 +49,13 @@ fn heat_up(room: str, from: i32, to: i32) -> str needs { golem.Api, std.Log } {
     // An attribute that is known only at the end: `golem.with_span` can set it.
     golem.with_span("check") { span => span.set("steps", "${steps}") }
 
-    golem.current_span().trace_id.to_hex()
+    if golem.current_span() is .Some(here) { here.trace_id.to_hex() } else { "" }
 }
 ```
 
 Fields of `std.Log.span` and `end_with` become attributes, as does `span.set` in `golem.with_span`. The export of the example holds the spans `heat`, three `step` and `check` with the attribute `steps`.
 
-- `golem.current_span()` answers the trace id and span id as a `std.log.SpanContext`; `.trace_id.to_hex()` prints it.
+- `golem.current_span()` answers the trace id and span id as an `Option<std.log.SpanContext>`; `.trace_id.to_hex()` prints the trace id.
 - `golem.span_ids()`, `golem.span_attributes(inherited)` and `golem.span_attribute(name)` read the open spans.
 - `golem.trace_headers()` answers the `traceparent` header to send with a message. `golem.with_trace_headers(false) { .. }` runs code whose HTTP requests go without the trace headers that Golem adds.
 

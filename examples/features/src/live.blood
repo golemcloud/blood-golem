@@ -37,7 +37,7 @@ enum Undo { FreeSeat(u32), FreeRoom(u32) }
 
 fn seconds(n: i64) -> std.time.Duration { std.time.Duration { ns: n * 1000000000 } }
 
-// Blood 0.0.19 refuses closures in a layer's operation whose result is a plain
+// Blood 0.0.25 refuses closures in a layer's operation whose result is a plain
 // `str`, so the bodies of `step` and `listen` are functions of their own.
 
 /// Golem records the result of a durable step. When the actor recovers, it gets

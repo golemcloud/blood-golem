@@ -147,7 +147,7 @@ fn clean_up() needs { Machine } fails { Wrong } {
         for c in s.containers { let _ = run(".", 60, ["docker", "rm", "-f", "-v", c.clone()], s.env())? }
         std.sys.Fs.remove(STATE) catch { e => fail wrong(std.text.show(e)) }
     }
-    std.sys.Fs.remove_tree("${WORK}/data") catch { _ => () }
+    for d in ["data", "tmp"] { std.sys.Fs.remove_tree("${WORK}/${d}") catch { _ => () } }
 }
 
 /// Returns how many programs had not ended yet.

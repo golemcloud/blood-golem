@@ -347,7 +347,7 @@ pub service W {
     fn go(state: str, move request: golem.WebRequest) -> golem.WebResponse
 }
 
-== `@golem.Router` has no `snapshot`
+== unknown attribute key snapshot
 @derive(golem.Router)
 @golem.Router(mount: "/a", snapshot: "default")
 pub service W { fn new() -> str }

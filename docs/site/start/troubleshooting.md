@@ -57,10 +57,10 @@ A missing `serve` line shows only at the deployment: the component compiles, and
 
 ## A closure in a method that returns str does not compile
 
-Blood 0.0.19 has a bug: a closure call such as `cx.with_state { mut s => .. }` that stands directly in a layer method whose return type is exactly `str` is refused:
+Blood 0.0.25 has a bug: a closure call such as `cx.with_state { mut s => .. }` that stands directly in a layer method whose return type is exactly `str` is refused:
 
 ```text
-[access] unsupported closure: a closure is second-class: ...
+[access] unsupported closure: a closure or function can be stored or returned only as a `fn(T) -> R`, ...
 ```
 
 The method in question looks like this (not compiled, because it fails):
