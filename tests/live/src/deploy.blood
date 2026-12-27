@@ -27,14 +27,15 @@ pub fn manifest(s: Suite, app: str) -> str needs { Machine } fails { Wrong } {
         .replace(ORDER_IN_MANIFEST, "agents:\n  Order: {env: {PAYMENTS: '${helper_url("/watched")?}'}}\n")
 }
 
-/// Starts to build an example with the installed tools, and to deploy it.
-pub fn begin_deploy(app: str) -> Running needs { Machine } fails { Wrong } {
+/// Starts to build an example with the installed tools, and to deploy it. `store` is where
+/// Blood keeps its work.
+pub fn begin_deploy(app: str, store: str) -> Running needs { Machine } fails { Wrong } {
     if app == "databases" {
         let s = suite()?
         s.open_databases()?
     }
     write_file("${WORK}/apps/${app}/golem.yaml", manifest(suite()?, app)?)?
-    begin_golem(app, 1800, ["deploy", "--force-build"])?
+    begin_golem(app, 1800, ["deploy", "--force-build"], ["BLOOD_DB=${store}"])?
 }
 
 pub fn end_deploy(app: str, r: Running) needs { Machine } fails { Wrong } {

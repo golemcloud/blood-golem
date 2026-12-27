@@ -53,10 +53,10 @@ pub fn Suite.env(s: Suite) -> Vec<str> needs { std.sys.Env } {
 }
 
 /// The environment of somebody who uses a release of the SDK: nothing in it leads to this
-/// checkout. The release can be at a place on this machine.
+/// checkout, nor to the store of Blood for it. The release can be at a place on this machine.
 pub fn Suite.outside_env(s: Suite) -> Vec<str> needs { std.sys.Env } {
     let env = s.env()
-    let out = [v.clone() for v in env if !v.starts_with("GIT_") && !v.starts_with("WASM_")]
+    let out = [v.clone() for v in env if !v.starts_with("GIT_") && !v.starts_with("WASM_") && !v.starts_with("BLOOD_DB=")]
     out.push("BLOOD_PKG_ALLOW_LOCAL=1")
     out.push("GIT_CONFIG_GLOBAL=/dev/null")
     for who in ["AUTHOR", "COMMITTER"] {
