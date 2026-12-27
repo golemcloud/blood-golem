@@ -44,10 +44,19 @@ pub layer Log: std.Log needs { golem.Api } {
         if target.len() > 0 { golem.api.context.Span.set_attribute(span, "target", .String(target.clone())) }
         span_fields(span, fields)
 
-        // `std.Log` keeps this token until the span ends. The start time in it is
-        // only for the layer, so it can carry the handle of Golem's span instead.
-        let handle = golem.api.context.Span.into_raw(move span)
-        .Some(std.log.SpanOpen.new(current_span(), .None, handle.to_u64()))
+        match current_span() {
+            // `std.Log` keeps this token until the span ends. The start time in it is
+            // only for the layer, so it can carry the handle of Golem's span instead.
+            .Some(context) => {
+                let handle = golem.api.context.Span.into_raw(move span)
+                .Some(std.log.SpanOpen.new(context, .None, handle.to_u64()))
+            },
+            .None => {
+                golem.api.context.Span.finish(span)
+                golem.api.context.Span.close(move span)
+                .None
+            },
+        }
     }
 
     fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
@@ -115,22 +124,14 @@ fn span_fields(span: golem.api.context.Span, fields: [std.log.Field]) needs { go
     for f in fields { golem.api.context.Span.set_attribute(span, f.key(), .String(field_text(f))) }
 }
 
-/// The trace and the span that this code runs in.
-pub fn current_span() -> std.log.SpanContext needs { golem.Api } {
+/// The trace and the span that this code runs in, or nothing if Golem has no valid ids for them.
+pub fn current_span() -> Option<std.log.SpanContext> needs { golem.Api } {
     let cx = golem.api.context.current_context()
     defer golem.api.context.InvocationContext.close(move cx)
 
-    std.log.SpanContext {
-        trace_id: match std.log.TraceId.from_hex(cx.trace_id()) {
-            .Some(id) => id,
-            .None => std.log.TraceId.zero(),
-        },
-        span_id: match std.log.SpanId.from_hex(cx.span_id()) {
-            .Some(id) => id,
-            .None => std.log.SpanId.zero(),
-        },
-        flags: 1,
-    }
+    let trace_id = std.log.TraceId.from_hex(cx.trace_id()) ?? return .None
+    let span_id = std.log.SpanId.from_hex(cx.span_id()) ?? return .None
+    .Some(std.log.SpanContext { trace_id: trace_id, span_id: span_id, flags: 1 })
 }
 
 /// A span that `with_span` opened.

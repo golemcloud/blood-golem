@@ -62,6 +62,11 @@ pub fn write_journal(line: str) -> Vec<str> needs { std.sys.Fs } fails { Broken 
     lines
 }
 
+/// The ids of the trace and of the span that this code runs in.
+fn ids_here() -> (str, str) needs { golem.Api } {
+    if golem.current_span() is .Some(here) { (here.trace_id.to_hex(), here.span_id.to_hex()) } else { ("", "") }
+}
+
 pub layer Station.Live: Station needs { golem.Api, std.Log, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     fn new(name: str) -> str { name.clone() }
 
@@ -80,13 +85,13 @@ pub layer Station.Live: Station needs { golem.Api, std.Log, std.sys.Fs, std.sys.
     fn traced(state: str) -> (str, str, str) {
         let outer = std.Log.span("inspect", [.Str("station", state)])
         defer outer.end()
-        let one = golem.current_span()
+        let one = ids_here()
 
         let inner = std.Log.span("measure")
-        let two = golem.current_span()
+        let two = ids_here()
         inner.end_with(.Ok, [.Uint("samples", 3)])
 
-        (one.trace_id.to_hex(), one.span_id.to_hex(), two.span_id.to_hex())
+        (one.0, one.1, two.1)
     }
 
     fn trace_headers(state: str) -> Vec<(str, str)> { golem.trace_headers() }

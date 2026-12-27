@@ -77,12 +77,12 @@ fn heat_up(room: str, from: i32, to: i32) -> str needs { golem.Api, std.Log } {
     // An attribute that is known only at the end: `golem.with_span` can set it.
     golem.with_span("check") { span => span.set("steps", "${steps}") }
 
-    golem.current_span().trace_id.to_hex()
+    if golem.current_span() is .Some(here) { here.trace_id.to_hex() } else { "" }
 }
 ```
 
 - `golem.with_span(name) { span => .. }` runs a block in a span. `span.set(name, value)` adds an attribute while the work goes on, and `span.started()` tells when it began.
-- `golem.current_span()` is the trace and the span that the code runs in, as a `std.log.SpanContext`.
+- `golem.current_span()` is the trace and the span that the code runs in, as an `Option<std.log.SpanContext>`. It is `.None` if Golem has no valid ids for them.
 - `golem.span_ids()` lists the open spans from the innermost one out, and `golem.span_attributes(inherited)` and `golem.span_attribute(name)` read attributes.
 
 ## Passing the trace on

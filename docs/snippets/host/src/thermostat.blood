@@ -46,7 +46,7 @@ fn heat_up(room: str, from: i32, to: i32) -> str needs { golem.Api, std.Log } {
     // An attribute that is known only at the end: `golem.with_span` can set it.
     golem.with_span("check") { span => span.set("steps", "${steps}") }
 
-    golem.current_span().trace_id.to_hex()
+    if golem.current_span() is .Some(here) { here.trace_id.to_hex() } else { "" }
 }
 // end: spans
 
